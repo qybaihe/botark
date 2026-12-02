@@ -32,6 +32,7 @@ import * as hermesStore from '../hermes/hermesStore'
 import { proxyFetch } from '../proxyTransport'
 import {
   allocateToolPrefix,
+  findClaudeProjectEntries,
   normalizeServerInput,
   MAX_MCP_CONFIG_BYTES,
   parseHermesYamlMcpServers,
@@ -1081,9 +1082,11 @@ async function scanConfigCandidates(
             raw && typeof raw === 'object' && raw['projects'] && typeof raw['projects'] === 'object'
               ? (raw['projects'] as Record<string, unknown>)
               : undefined
-          if (root && projects?.[root]) {
+          const projectEntries = root && projects ? findClaudeProjectEntries(projects, root) : []
+          for (const projectEntry of projectEntries) {
+            if (!projectEntry) continue
             try {
-              for (const s of parseMcpConfigObject(projects[root], { workspaceRoot: root, skipLoopbackUrls })) {
+              for (const s of parseMcpConfigObject(projectEntry, { workspaceRoot: root, skipLoopbackUrls })) {
                 if (!seenNames.has(s.name)) {
                   seenNames.add(s.name)
                   collected.push(s)

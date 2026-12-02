@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   allocateToolPrefix,
+  findClaudeProjectEntries,
   MAX_MCP_CONFIG_BYTES,
   parseHermesYamlMcpServers,
   parseMcpConfigText,
@@ -181,6 +182,26 @@ mcp_servers:
     })
     expect(parsed).toHaveLength(1)
     expect(parsed[0]?.name).toBe('context7')
+  })
+
+  it('finds a ~/.claude.json project however Windows spells its path', () => {
+    const current = { mcpServers: { projtool: { command: 'node', args: ['tool.js'] } } }
+    const legacy = { mcpServers: { oldtool: { command: 'node' } } }
+    // `root` comes from realpath; Claude Code on Windows writes the key with forward slashes.
+    const root = 'C:\\Users\\me\\app'
+    for (const key of ['C:/Users/me/app', 'c:/users/Me/app/', 'C:\\Users\\me\\app\\']) {
+      expect(findClaudeProjectEntries({ [key]: current }, root, 'win32'), key).toEqual([current])
+    }
+    // A project keyed both ways yields both entries, the exact key first.
+    expect(findClaudeProjectEntries({ 'C:/Users/me/app': current, [root]: legacy }, root, 'win32')).toEqual([
+      legacy,
+      current
+    ])
+    expect(findClaudeProjectEntries({ 'C:/Users/me/app-2': current }, root, 'win32')).toEqual([])
+
+    // Elsewhere paths are case-sensitive and only the exact key matches.
+    expect(findClaudeProjectEntries({ '/home/me/app': current }, '/home/me/app', 'linux')).toEqual([current])
+    expect(findClaudeProjectEntries({ '/home/me/App': current, '/home/me/app/': current }, '/home/me/app', 'linux')).toEqual([])
   })
 })
 import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'

@@ -1,6 +1,6 @@
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { basename, win32 } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import type { McpServerConfigInput, McpTransportType } from '@shared/workspace'
 
@@ -450,6 +450,28 @@ function isLoopbackBotarkUrl(url: string | undefined, skipUrls?: Set<string>): b
     /* ignore */
   }
   return false
+}
+
+/**
+ * The entries for `root` in the `projects` map of `~/.claude.json`, the exact key first. On Windows, Claude Code
+ * keys a project by its path with forward slashes (`C:/Users/me/app`), older versions with backslashes, while
+ * `root` comes from `realpath` (`C:\Users\me\app`). There keys are compared as Windows paths: either separator,
+ * any case, with or without a trailing slash, so a project keyed both ways yields both entries. Elsewhere only
+ * the exact key matches.
+ */
+export function findClaudeProjectEntries(
+  projects: Record<string, unknown>,
+  root: string,
+  platform: NodeJS.Platform = process.platform
+): unknown[] {
+  const exact = Object.hasOwn(projects, root) ? [projects[root]] : []
+  if (platform !== 'win32') return exact
+  const comparable = (path: string): string => win32.normalize(path).replace(/\\+$/, '').toLowerCase()
+  const wanted = comparable(root)
+  const others = Object.entries(projects)
+    .filter(([key]) => key !== root && comparable(key) === wanted)
+    .map(([, entry]) => entry)
+  return [...exact, ...others]
 }
 
 export function parseMcpConfigObject(
