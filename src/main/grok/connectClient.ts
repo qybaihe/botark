@@ -598,111 +598,136 @@ export class GrokConnectClient {
       throw new Error('BeginGrokBotAttachmentUpload returned no upload_token')
     }
 
-    const putTarget = (begin['put'] ?? null) as
-      | { url?: string; headers?: Record<string, string> }
-      | null
-    const isMultipart = mode === GROK_BOT_ATTACHMENT_UPLOAD_MODE.MULTIPART
+    // Best-effort server-side cleanup when the upload is cancelled, times out, or fails.
+    let didAbort = false
+    const abortUpload = (): void => {
+      if (didAbort) return
+      didAbort = true
+      void this.abortAttachmentUpload(uploadToken).catch(() => undefined)
+    }
+    signal?.addEventListener('abort', abortUpload, { once: true })
 
-    if (isMultipart) {
-      const partSize = Math.max(
-        1024 * 1024,
-        Number(begin['partSizeBytes'] ?? begin['part_size_bytes'] ?? 5 * 1024 * 1024)
-      )
-      const partChecksums: Array<{ part_number: number; checksum_sha256: string }> = []
-      for (let offset = 0, partNum = 1; offset < req.bytes.byteLength; offset += partSize, partNum++) {
-        const slice = req.bytes.subarray(offset, Math.min(offset + partSize, req.bytes.byteLength))
-        const sumB64 = createHash('sha256').update(slice).digest('base64')
-        partChecksums.push({ part_number: partNum, checksum_sha256: sumB64 })
-      }
-      const presigned = await this.unary<Record<string, unknown>, Record<string, unknown>>(
-        'PresignGrokBotAttachmentUploadParts',
-        {
-          upload_token: uploadToken,
-          parts: partChecksums
-        }, 'grokbot', signal
-      )
-      const parts = Array.isArray(presigned['parts'])
-        ? (presigned['parts'] as Array<Record<string, unknown>>)
-        : []
-      for (const p of parts) {
-        const partNumber = Number(p['partNumber'] ?? p['part_number'] ?? 1)
-        const offset = Number(
-          p['offsetBytes'] ?? p['offset_bytes'] ?? (partNumber - 1) * partSize
+    try {
+      const putTarget = (begin['put'] ?? null) as
+        | { url?: string; headers?: Record<string, string> }
+        | null
+      const isMultipart = mode === GROK_BOT_ATTACHMENT_UPLOAD_MODE.MULTIPART
+
+      if (isMultipart) {
+        const partSize = Math.max(
+          1024 * 1024,
+          Number(begin['partSizeBytes'] ?? begin['part_size_bytes'] ?? 5 * 1024 * 1024)
         )
-        const size = Number(
-          p['sizeBytes'] ??
-            p['size_bytes'] ??
-            Math.min(partSize, req.bytes.byteLength - offset)
-        )
-        const target = (p['target'] ?? {}) as { url?: string; headers?: Record<string, string> }
-        if (!target.url) throw new Error(`Missing presigned URL for part ${partNumber}`)
-        const putRes = await this.fetchImpl(target.url, {
-          method: 'PUT',
-          headers: { ...(target.headers ?? {}) },
-          body: req.bytes.subarray(offset, offset + size),
-          signal
-        })
-        if (!putRes.ok) {
-          throw new Error(`Attachment multipart PUT failed (${putRes.status})`)
+        const partChecksums: Array<{ part_number: number; checksum_sha256: string }> = []
+        for (let offset = 0, partNum = 1; offset < req.bytes.byteLength; offset += partSize, partNum++) {
+          const slice = req.bytes.subarray(offset, Math.min(offset + partSize, req.bytes.byteLength))
+          const sumB64 = createHash('sha256').update(slice).digest('base64')
+          partChecksums.push({ part_number: partNum, checksum_sha256: sumB64 })
         }
-      }
-    } else {
-      let target = putTarget
-      if (!target?.url) {
-        const sumB64 = createHash('sha256').update(req.bytes).digest('base64')
         const presigned = await this.unary<Record<string, unknown>, Record<string, unknown>>(
           'PresignGrokBotAttachmentUploadParts',
           {
             upload_token: uploadToken,
-            parts: [{ part_number: 1, checksum_sha256: sumB64 }]
+            parts: partChecksums
           }, 'grokbot', signal
         )
-        target = (presigned['put'] ??
-          (Array.isArray(presigned['parts'])
-            ? (presigned['parts'][0] as Record<string, unknown> | undefined)?.['target']
-            : undefined)) as { url?: string; headers?: Record<string, string> } | null
+        const parts = Array.isArray(presigned['parts'])
+          ? (presigned['parts'] as Array<Record<string, unknown>>)
+          : []
+        for (const p of parts) {
+          const partNumber = Number(p['partNumber'] ?? p['part_number'] ?? 1)
+          const offset = Number(
+            p['offsetBytes'] ?? p['offset_bytes'] ?? (partNumber - 1) * partSize
+          )
+          const size = Number(
+            p['sizeBytes'] ??
+              p['size_bytes'] ??
+              Math.min(partSize, req.bytes.byteLength - offset)
+          )
+          const target = (p['target'] ?? {}) as { url?: string; headers?: Record<string, string> }
+          if (!target.url) throw new Error(`Missing presigned URL for part ${partNumber}`)
+          const putRes = await this.fetchImpl(target.url, {
+            method: 'PUT',
+            headers: { ...(target.headers ?? {}) },
+            body: req.bytes.subarray(offset, offset + size),
+            signal
+          })
+          if (!putRes.ok) {
+            throw new Error(`Attachment multipart PUT failed (${putRes.status})`)
+          }
+        }
+      } else {
+        let target = putTarget
+        if (!target?.url) {
+          const sumB64 = createHash('sha256').update(req.bytes).digest('base64')
+          const presigned = await this.unary<Record<string, unknown>, Record<string, unknown>>(
+            'PresignGrokBotAttachmentUploadParts',
+            {
+              upload_token: uploadToken,
+              parts: [{ part_number: 1, checksum_sha256: sumB64 }]
+            }, 'grokbot', signal
+          )
+          target = (presigned['put'] ??
+            (Array.isArray(presigned['parts'])
+              ? (presigned['parts'][0] as Record<string, unknown> | undefined)?.['target']
+              : undefined)) as { url?: string; headers?: Record<string, string> } | null
+        }
+        if (!target?.url) throw new Error('Missing presigned PUT URL for attachment upload')
+        const headers: Record<string, string> = { ...(target.headers ?? {}) }
+        if (
+          req.mimeType &&
+          !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')
+        ) {
+          headers['content-type'] = req.mimeType
+        }
+        const putRes = await this.fetchImpl(target.url, {
+          method: 'PUT',
+          headers,
+          body: req.bytes,
+          signal
+        })
+        if (!putRes.ok) {
+          throw new Error(`Attachment PUT failed (${putRes.status})`)
+        }
       }
-      if (!target?.url) throw new Error('Missing presigned PUT URL for attachment upload')
-      const headers: Record<string, string> = { ...(target.headers ?? {}) }
-      if (
-        req.mimeType &&
-        !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')
-      ) {
-        headers['content-type'] = req.mimeType
-      }
-      const putRes = await this.fetchImpl(target.url, {
-        method: 'PUT',
-        headers,
-        body: req.bytes,
-        signal
-      })
-      if (!putRes.ok) {
-        throw new Error(`Attachment PUT failed (${putRes.status})`)
-      }
-    }
 
-    const done = await this.unary<Record<string, unknown>, Record<string, unknown>>(
-      'CompleteGrokBotAttachmentUpload',
-      { upload_token: uploadToken }, 'grokbot', signal
-    )
-    const doneRefusal = done['refusal']
-    if (
-      doneRefusal != null &&
-      doneRefusal !== 0 &&
-      doneRefusal !== 'GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_UNSPECIFIED'
-    ) {
-      throw new Error(`CompleteGrokBotAttachmentUpload refused: ${String(doneRefusal)}`)
-    }
-    const alias = String(done['alias'] ?? '')
-    if (!alias) throw new Error('CompleteGrokBotAttachmentUpload returned empty alias')
-    return {
-      alias,
-      fileName: String(done['fileName'] ?? done['file_name'] ?? req.fileName),
-      sizeBytes: Number(done['sizeBytes'] ?? done['size_bytes'] ?? req.bytes.byteLength),
-      contentType: String(
-        done['contentType'] ?? done['content_type'] ?? req.mimeType ?? 'application/octet-stream'
+      const done = await this.unary<Record<string, unknown>, Record<string, unknown>>(
+        'CompleteGrokBotAttachmentUpload',
+        { upload_token: uploadToken }, 'grokbot', signal
       )
+      const doneRefusal = done['refusal']
+      if (
+        doneRefusal != null &&
+        doneRefusal !== 0 &&
+        doneRefusal !== 'GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_UNSPECIFIED'
+      ) {
+        throw new Error(`CompleteGrokBotAttachmentUpload refused: ${String(doneRefusal)}`)
+      }
+      const alias = String(done['alias'] ?? '')
+      if (!alias) throw new Error('CompleteGrokBotAttachmentUpload returned empty alias')
+      return {
+        alias,
+        fileName: String(done['fileName'] ?? done['file_name'] ?? req.fileName),
+        sizeBytes: Number(done['sizeBytes'] ?? done['size_bytes'] ?? req.bytes.byteLength),
+        contentType: String(
+          done['contentType'] ?? done['content_type'] ?? req.mimeType ?? 'application/octet-stream'
+        )
+      }
+    } catch (err) {
+      abortUpload()
+      throw err
+    } finally {
+      signal?.removeEventListener('abort', abortUpload)
     }
+  }
+
+  abortAttachmentUpload(uploadToken: string, signal?: AbortSignal) {
+    return this.unary<Record<string, unknown>, Record<string, unknown>>(
+      'AbortGrokBotAttachmentUpload',
+      { upload_token: uploadToken },
+      'grokbot',
+      signal
+    )
   }
 
   async uploadAgentFile(req: {

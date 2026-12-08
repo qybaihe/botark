@@ -389,3 +389,98 @@ describe('Grok attachment upload refusal branch (v1.7.0 enum)', () => {
     ).rejects.toThrow(/refused/)
   })
 })
+
+
+describe('Grok attachment upload abort (v1.7.0)', () => {
+  it('calls AbortGrokBotAttachmentUpload when the caller cancels mid-upload', async () => {
+    const aborted: Array<{ url: string; body: Record<string, unknown> }> = []
+    const controller = new AbortController()
+    let putStarted = false
+
+    const client = new GrokConnectClient({
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/BeginGrokBotAttachmentUpload')) {
+          return new Response(
+            JSON.stringify({
+              mode: 2,
+              uploadToken: 'up_tok_1',
+              put: { url: 'https://storage/put-1', headers: {} }
+            }),
+            { status: 200 }
+          )
+        }
+        if (url === 'https://storage/put-1') {
+          putStarted = true
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')), {
+              once: true
+            })
+          })
+        }
+        if (url.endsWith('/AbortGrokBotAttachmentUpload')) {
+          aborted.push({ url, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> })
+          return new Response('{}', { status: 200 })
+        }
+        throw new Error(`Unexpected URL ${url}`)
+      }) as typeof fetch,
+      auth: { accessToken: 'tok_redacted_test', machineId: 'machine-1' }
+    })
+
+    const upload = client.uploadAttachment(
+      {
+        agentId: 'agent-1',
+        fileName: 'a.png',
+        bytes: Buffer.from([1, 2, 3])
+      },
+      controller.signal
+    )
+
+    await vi.waitFor(() => expect(putStarted).toBe(true))
+    controller.abort()
+
+    await expect(upload).rejects.toThrow()
+    await vi.waitFor(() => expect(aborted).toHaveLength(1))
+    expect(aborted[0]!.url).toContain('/AbortGrokBotAttachmentUpload')
+    expect(aborted[0]!.body).toEqual({ upload_token: 'up_tok_1' })
+  })
+
+  it('calls AbortGrokBotAttachmentUpload when a part PUT fails', async () => {
+    const aborted: string[] = []
+    const client = new GrokConnectClient({
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url.endsWith('/BeginGrokBotAttachmentUpload')) {
+          return new Response(
+            JSON.stringify({
+              mode: 2,
+              uploadToken: 'up_tok_1',
+              put: { url: 'https://storage/put-1', headers: {} }
+            }),
+            { status: 200 }
+          )
+        }
+        if (url === 'https://storage/put-1') {
+          return new Response('', { status: 500 })
+        }
+        if (url.endsWith('/AbortGrokBotAttachmentUpload')) {
+          aborted.push(url)
+          return new Response('{}', { status: 200 })
+        }
+        throw new Error(`Unexpected URL ${url}`)
+      }) as typeof fetch,
+      auth: { accessToken: 'tok_redacted_test', machineId: 'machine-1' }
+    })
+
+    await expect(
+      client.uploadAttachment({
+        agentId: 'agent-1',
+        fileName: 'a.png',
+        bytes: Buffer.from([1, 2, 3])
+      })
+    ).rejects.toThrow(/PUT failed/)
+
+    await vi.waitFor(() => expect(aborted).toHaveLength(1))
+    expect(aborted[0]).toContain('/AbortGrokBotAttachmentUpload')
+  })
+})
