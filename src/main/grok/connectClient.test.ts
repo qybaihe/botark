@@ -1,11 +1,18 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   createCursorChecksum,
+  decodeGrokBotAttachmentUploadPart,
+  decodeGrokBotAttachmentUploadPartChecksum,
+  decodeGrokBotAttachmentUploadRequestTarget,
   GrokConnectClient,
   GrokConnectError,
+  GROK_BOT_ATTACHMENT_UPLOAD_MODE,
+  GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL,
   GROK_SAND_CLIENT_VERSION,
   GROK_SERVICES,
   GROK_USER_MESSAGE_INITIATOR,
+  parseAttachmentUploadMode,
+  parseAttachmentUploadRefusal,
   sandUserAgent
 } from './connectClient'
 
@@ -285,5 +292,75 @@ describe('GrokConnectClient (Sand 0.79.3 wire protocol)', () => {
 
     expect(seen).toEqual([expected])
     expect(elapsedMs).toBeLessThan(500)
+  })
+})
+
+
+describe('Grok attachment upload mode / part decoders (v1.7.0)', () => {
+  it('parses numeric and JSON-name upload modes', () => {
+    expect(parseAttachmentUploadMode(0)).toBe(GROK_BOT_ATTACHMENT_UPLOAD_MODE.UNSPECIFIED)
+    expect(parseAttachmentUploadMode(1)).toBe(GROK_BOT_ATTACHMENT_UPLOAD_MODE.USE_BOX)
+    expect(parseAttachmentUploadMode(2)).toBe(GROK_BOT_ATTACHMENT_UPLOAD_MODE.SINGLE_PUT)
+    expect(parseAttachmentUploadMode(3)).toBe(GROK_BOT_ATTACHMENT_UPLOAD_MODE.MULTIPART)
+    expect(parseAttachmentUploadMode(4)).toBe(GROK_BOT_ATTACHMENT_UPLOAD_MODE.REFUSED)
+    expect(parseAttachmentUploadMode('GROK_BOT_ATTACHMENT_UPLOAD_MODE_SINGLE_PUT')).toBe(
+      GROK_BOT_ATTACHMENT_UPLOAD_MODE.SINGLE_PUT
+    )
+    expect(parseAttachmentUploadMode('MULTIPART')).toBe(GROK_BOT_ATTACHMENT_UPLOAD_MODE.MULTIPART)
+  })
+
+  it('rejects unknown or out-of-range upload modes', () => {
+    expect(parseAttachmentUploadMode(5)).toBeUndefined()
+    expect(parseAttachmentUploadMode(-1)).toBeUndefined()
+    expect(parseAttachmentUploadMode(1.5)).toBeUndefined()
+    expect(parseAttachmentUploadMode('GROK_BOT_ATTACHMENT_UPLOAD_MODE_UNKNOWN')).toBeUndefined()
+    expect(parseAttachmentUploadMode(null)).toBeUndefined()
+  })
+
+  it('parses numeric and JSON-name refusals', () => {
+    expect(parseAttachmentUploadRefusal(0)).toBe(GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL.UNSPECIFIED)
+    expect(parseAttachmentUploadRefusal(1)).toBe(GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL.TOO_LARGE)
+    expect(parseAttachmentUploadRefusal(8)).toBe(GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL.UNSUPPORTED_TYPE)
+    expect(parseAttachmentUploadRefusal('GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_TARGET_CHANGED')).toBe(
+      GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL.TARGET_CHANGED
+    )
+    expect(parseAttachmentUploadRefusal('SIZE_MISMATCH')).toBe(
+      GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL.SIZE_MISMATCH
+    )
+    expect(parseAttachmentUploadRefusal(9)).toBeUndefined()
+  })
+
+  it('decodes a request target from camelCase and snake_case', () => {
+    expect(
+      decodeGrokBotAttachmentUploadRequestTarget({
+        url: 'https://storage.cursor.sh/part',
+        headers: { 'x-amz-acl': 'private' },
+        expires_at_ms: 42
+      })
+    ).toEqual({
+      url: 'https://storage.cursor.sh/part',
+      headers: { 'x-amz-acl': 'private' },
+      expiresAtMs: 42
+    })
+    expect(decodeGrokBotAttachmentUploadRequestTarget(null)).toBeNull()
+    expect(decodeGrokBotAttachmentUploadRequestTarget({ headers: {} })).toBeNull()
+  })
+
+  it('decodes upload parts and part checksums', () => {
+    const part = decodeGrokBotAttachmentUploadPart({
+      part_number: 1,
+      offset_bytes: 0,
+      size_bytes: 4096,
+      target: { url: 'https://storage.cursor.sh/part-1', headers: {} }
+    })
+    expect(part).toMatchObject({ partNumber: 1, offsetBytes: 0, sizeBytes: 4096 })
+    expect(part?.target?.url).toBe('https://storage.cursor.sh/part-1')
+
+    const checksum = decodeGrokBotAttachmentUploadPartChecksum({
+      partNumber: '2',
+      checksumSha256: 'c2hhMjU2LXN1bQ=='
+    })
+    expect(checksum).toEqual({ partNumber: 2, checksumSha256: 'c2hhMjU2LXN1bQ==' })
+    expect(decodeGrokBotAttachmentUploadPartChecksum({ partNumber: 1 })).toBeNull()
   })
 })

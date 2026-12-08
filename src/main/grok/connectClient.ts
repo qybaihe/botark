@@ -63,6 +63,187 @@ export const GROK_CARD_ANSWER_KIND: Record<string, number> = {
   ESCALATE: 8
 }
 
+/** Grok Bot.app v1.7.0 `GrokBotAttachmentUploadMode` (`proto.cjs`). */
+export const GROK_BOT_ATTACHMENT_UPLOAD_MODE = {
+  UNSPECIFIED: 0,
+  USE_BOX: 1,
+  SINGLE_PUT: 2,
+  MULTIPART: 3,
+  REFUSED: 4
+} as const
+
+export type GrokBotAttachmentUploadMode =
+  (typeof GROK_BOT_ATTACHMENT_UPLOAD_MODE)[keyof typeof GROK_BOT_ATTACHMENT_UPLOAD_MODE]
+
+const ATTACHMENT_UPLOAD_MODE_BY_NAME: Record<string, GrokBotAttachmentUploadMode> = {
+  UNSPECIFIED: 0,
+  USE_BOX: 1,
+  SINGLE_PUT: 2,
+  MULTIPART: 3,
+  REFUSED: 4,
+  GROK_BOT_ATTACHMENT_UPLOAD_MODE_UNSPECIFIED: 0,
+  GROK_BOT_ATTACHMENT_UPLOAD_MODE_USE_BOX: 1,
+  GROK_BOT_ATTACHMENT_UPLOAD_MODE_SINGLE_PUT: 2,
+  GROK_BOT_ATTACHMENT_UPLOAD_MODE_MULTIPART: 3,
+  GROK_BOT_ATTACHMENT_UPLOAD_MODE_REFUSED: 4
+}
+
+/** Parse the wire value of `GrokBotAttachmentUploadMode` (numeric or JSON enum name). */
+export function parseAttachmentUploadMode(value: unknown): GrokBotAttachmentUploadMode | undefined {
+  if (typeof value === 'number') {
+    if (
+      Number.isInteger(value) &&
+      value >= GROK_BOT_ATTACHMENT_UPLOAD_MODE.UNSPECIFIED &&
+      value <= GROK_BOT_ATTACHMENT_UPLOAD_MODE.REFUSED
+    ) {
+      return value as GrokBotAttachmentUploadMode
+    }
+    return undefined
+  }
+  if (typeof value === 'string') {
+    return ATTACHMENT_UPLOAD_MODE_BY_NAME[value.trim()]
+  }
+  return undefined
+}
+
+/** Grok Bot.app v1.7.0 `GrokBotAttachmentUploadRefusal` (`proto.cjs`). */
+export const GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL = {
+  UNSPECIFIED: 0,
+  TOO_LARGE: 1,
+  AGENT_FULL: 2,
+  EXPIRED: 3,
+  INCOMPLETE: 4,
+  SIZE_MISMATCH: 5,
+  NOT_AN_IMAGE: 6,
+  TARGET_CHANGED: 7,
+  UNSUPPORTED_TYPE: 8
+} as const
+
+export type GrokBotAttachmentUploadRefusal =
+  (typeof GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL)[keyof typeof GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL]
+
+const ATTACHMENT_UPLOAD_REFUSAL_BY_NAME: Record<string, GrokBotAttachmentUploadRefusal> = {
+  UNSPECIFIED: 0,
+  TOO_LARGE: 1,
+  AGENT_FULL: 2,
+  EXPIRED: 3,
+  INCOMPLETE: 4,
+  SIZE_MISMATCH: 5,
+  NOT_AN_IMAGE: 6,
+  TARGET_CHANGED: 7,
+  UNSUPPORTED_TYPE: 8,
+  GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_UNSPECIFIED: 0,
+  GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_TOO_LARGE: 1,
+  GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_AGENT_FULL: 2,
+  GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_EXPIRED: 3,
+  GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_INCOMPLETE: 4,
+  GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_SIZE_MISMATCH: 5,
+  GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_NOT_AN_IMAGE: 6,
+  GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_TARGET_CHANGED: 7,
+  GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_UNSUPPORTED_TYPE: 8
+}
+
+/** Parse the wire value of `GrokBotAttachmentUploadRefusal` (numeric or JSON enum name). */
+export function parseAttachmentUploadRefusal(value: unknown): GrokBotAttachmentUploadRefusal | undefined {
+  if (typeof value === 'number') {
+    if (
+      Number.isInteger(value) &&
+      value >= GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL.UNSPECIFIED &&
+      value <= GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL.UNSUPPORTED_TYPE
+    ) {
+      return value as GrokBotAttachmentUploadRefusal
+    }
+    return undefined
+  }
+  if (typeof value === 'string') {
+    return ATTACHMENT_UPLOAD_REFUSAL_BY_NAME[value.trim()]
+  }
+  return undefined
+}
+
+export interface GrokBotAttachmentUploadRequestTarget {
+  url: string
+  headers: Record<string, string>
+  expiresAtMs?: number
+}
+
+export interface GrokBotAttachmentUploadPart {
+  partNumber: number
+  offsetBytes: number
+  sizeBytes: number
+  target: GrokBotAttachmentUploadRequestTarget | null
+}
+
+export interface GrokBotAttachmentUploadPartChecksum {
+  partNumber: number
+  checksumSha256: string
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function toFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value)
+    return Number.isFinite(n) ? n : undefined
+  }
+  return undefined
+}
+
+function toStringValue(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+/** Decode `GrokBotAttachmentUploadRequestTarget` (signed URL + optional headers). */
+export function decodeGrokBotAttachmentUploadRequestTarget(
+  raw: unknown
+): GrokBotAttachmentUploadRequestTarget | null {
+  const r = asRecord(raw)
+  if (!r) return null
+  const url = toStringValue(r['url'])
+  if (!url) return null
+  const headers: Record<string, string> = {}
+  const headersRaw = asRecord(r['headers'])
+  if (headersRaw) {
+    for (const [key, value] of Object.entries(headersRaw)) {
+      if (value !== undefined && value !== null) headers[key] = String(value)
+    }
+  }
+  const expiresAtMs = toFiniteNumber(r['expiresAtMs'] ?? r['expires_at_ms'])
+  return expiresAtMs === undefined ? { url, headers } : { url, headers, expiresAtMs }
+}
+
+/** Decode `GrokBotAttachmentUploadPart` (part number + byte range + signed target). */
+export function decodeGrokBotAttachmentUploadPart(raw: unknown): GrokBotAttachmentUploadPart | null {
+  const r = asRecord(raw)
+  if (!r) return null
+  const partNumber = toFiniteNumber(r['partNumber'] ?? r['part_number'])
+  const offsetBytes = toFiniteNumber(r['offsetBytes'] ?? r['offset_bytes'])
+  const sizeBytes = toFiniteNumber(r['sizeBytes'] ?? r['size_bytes'])
+  if (partNumber === undefined || offsetBytes === undefined || sizeBytes === undefined) return null
+  return {
+    partNumber,
+    offsetBytes,
+    sizeBytes,
+    target: decodeGrokBotAttachmentUploadRequestTarget(r['target'])
+  }
+}
+
+/** Decode `GrokBotAttachmentUploadPartChecksum` (part number + base64 SHA-256). */
+export function decodeGrokBotAttachmentUploadPartChecksum(
+  raw: unknown
+): GrokBotAttachmentUploadPartChecksum | null {
+  const r = asRecord(raw)
+  if (!r) return null
+  const partNumber = toFiniteNumber(r['partNumber'] ?? r['part_number'])
+  const checksumSha256 = toStringValue(r['checksumSha256'] ?? r['checksum_sha256'])
+  if (partNumber === undefined || !checksumSha256) return null
+  return { partNumber, checksumSha256 }
+}
+
 export interface GrokMainAuthLike {
   accessToken: string
   teamId?: string
