@@ -72,6 +72,7 @@ describe('GrokConnectClient (Sand 0.79.3 wire protocol)', () => {
     expect(headers['x-cursor-client-type']).toBe('sand')
     expect(headers['x-cursor-client-version']).toBe(GROK_SAND_CLIENT_VERSION)
     expect(headers['x-sand-box-namespace']).toBe('prod')
+    expect(headers['x-sand-slim-avatars']).toBe('1')
     expect(headers['x-cursor-team-id']).toBe('team-42')
     expect(headers['sec-fetch-site']).toBeUndefined()
 

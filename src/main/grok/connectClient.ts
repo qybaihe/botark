@@ -189,7 +189,8 @@ export function buildGrokConnectHeaders(opts: GrokConnectClientOptions): Record<
     'x-request-id': reqId,
     'x-amzn-trace-id': `Root=${reqId}`,
     'x-cursor-timezone': opts.timeZone || defaultTimeZone(),
-    'x-sand-box-namespace': opts.boxNamespace || 'prod'
+    'x-sand-box-namespace': opts.boxNamespace || 'prod',
+    'x-sand-slim-avatars': '1'
   }
   if (opts.auth.teamId) headers['x-cursor-team-id'] = String(opts.auth.teamId)
   const machineId = opts.auth.machineId?.trim()
