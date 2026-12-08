@@ -364,3 +364,28 @@ describe('Grok attachment upload mode / part decoders (v1.7.0)', () => {
     expect(decodeGrokBotAttachmentUploadPartChecksum({ partNumber: 1 })).toBeNull()
   })
 })
+
+
+describe('Grok attachment upload refusal branch (v1.7.0 enum)', () => {
+  it('rejects when Begin returns a refused mode by JSON enum name', async () => {
+    const client = new GrokConnectClient({
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            mode: 'GROK_BOT_ATTACHMENT_UPLOAD_MODE_REFUSED',
+            refusal: 'GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_TOO_LARGE'
+          }),
+          { status: 200 }
+        )) as typeof fetch,
+      auth: { accessToken: 'tok_redacted_test', machineId: 'machine-1' }
+    })
+
+    await expect(
+      client.uploadAttachment({
+        agentId: 'agent-1',
+        fileName: 'big.png',
+        bytes: Buffer.from([1, 2, 3])
+      })
+    ).rejects.toThrow(/refused/)
+  })
+})

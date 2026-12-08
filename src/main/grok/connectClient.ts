@@ -566,20 +566,19 @@ export class GrokConnectClient {
       }, 'grokbot', signal
     )
 
-    const modeRaw = begin['mode']
-    const refusalRaw = begin['refusal']
+    const mode = parseAttachmentUploadMode(begin['mode'])
+    const refusal = parseAttachmentUploadRefusal(begin['refusal'])
     const isRefused =
-      modeRaw === 4 ||
-      modeRaw === 'GROK_BOT_ATTACHMENT_UPLOAD_MODE_REFUSED' ||
-      (refusalRaw != null &&
-        refusalRaw !== 0 &&
-        refusalRaw !== 'GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL_UNSPECIFIED')
+      mode === GROK_BOT_ATTACHMENT_UPLOAD_MODE.REFUSED ||
+      (refusal !== undefined && refusal !== GROK_BOT_ATTACHMENT_UPLOAD_REFUSAL.UNSPECIFIED)
     if (isRefused) {
-      throw new Error(`Grok attachment upload refused: ${String(refusalRaw || modeRaw)}`)
+      throw new Error(
+        `Grok attachment upload refused: ${String(begin['refusal'] ?? begin['mode'] ?? '')}`
+      )
     }
 
-    // Fallback when server directs upload to agent file store (`USE_BOX` = 1)
-    if (modeRaw === 1 || modeRaw === 'GROK_BOT_ATTACHMENT_UPLOAD_MODE_USE_BOX') {
+    // Fallback when server directs upload to agent file store (`USE_BOX`)
+    if (mode === GROK_BOT_ATTACHMENT_UPLOAD_MODE.USE_BOX) {
       const boxFile = await this.uploadAgentFile({
         agentId: req.agentId,
         fileName: req.fileName,
@@ -602,8 +601,7 @@ export class GrokConnectClient {
     const putTarget = (begin['put'] ?? null) as
       | { url?: string; headers?: Record<string, string> }
       | null
-    const isMultipart =
-      modeRaw === 3 || modeRaw === 'GROK_BOT_ATTACHMENT_UPLOAD_MODE_MULTIPART'
+    const isMultipart = mode === GROK_BOT_ATTACHMENT_UPLOAD_MODE.MULTIPART
 
     if (isMultipart) {
       const partSize = Math.max(
