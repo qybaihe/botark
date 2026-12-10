@@ -128,6 +128,7 @@ export interface DotApiRequestOptions {
   path: string
   query?: Record<string, string | undefined>
   body?: unknown
+  multipartBody?: FormData
   headers?: Record<string, string>
   signal?: AbortSignal
 }
@@ -162,7 +163,7 @@ export async function callDotApi<T = unknown>(
   if (!acc.deviceId) {
     acc = patchStoredDotAccount(accountId, { deviceId: randomUUID() }) ?? acc
   }
-  const method = opts.method ?? (opts.body !== undefined ? 'POST' : 'GET')
+  const method = opts.method ?? (opts.body !== undefined || opts.multipartBody ? 'POST' : 'GET')
   const relPath = opts.path.startsWith('/') ? opts.path : `/${opts.path}`
   const url = new URL(`${DOT_API_BASE}${relPath}`)
   if (opts.query) {
@@ -171,10 +172,18 @@ export async function callDotApi<T = unknown>(
     }
   }
 
+  // Encode once so Electron and the optional proxy transport use the same boundary.
+  const multipart = opts.multipartBody ? new Request(url, {
+    method: 'POST', body: opts.multipartBody
+  }) : undefined
+  const multipartBytes = multipart ? new Uint8Array(await multipart.arrayBuffer()) : undefined
   const doFetch = async (cred: DotStoredAccount): Promise<Response> => {
     const headers = dotClientHeaders(cred, opts.headers)
-    let bodyPayload: string | undefined
-    if (opts.body !== undefined) {
+    let bodyPayload: string | Uint8Array<ArrayBuffer> | undefined
+    if (multipart && multipartBytes) {
+      headers['Content-Type'] = multipart.headers.get('content-type')!
+      bodyPayload = multipartBytes
+    } else if (opts.body !== undefined) {
       headers['Content-Type'] = 'application/json'
       bodyPayload = JSON.stringify(opts.body)
     }
@@ -865,7 +874,11 @@ export async function uploadDotRoomAttachment(
   signal?.throwIfAborted()
   requireCredentialRevision(accountId, revision)
   const deadline = AbortSignal.timeout(120_000)
-  const isAzureBlob = /blob\.core\.windows\.net/i.test(uploadUrl)
+  const uploadHost = new URL(uploadUrl).hostname.toLowerCase()
+  // ChatGPT can expose its Blob upload through its own file hostname.
+  const isAzureBlob = uploadHost.endsWith('.blob.core.windows.net') ||
+    uploadHost === 'files.oaiusercontent.com' ||
+    /^sdmnt[a-z0-9-]*\.oaiusercontent\.com$/.test(uploadHost)
   const putRes = await proxyFetch(effectiveProxy, uploadUrl, {
     method: 'PUT',
     headers: {
@@ -876,7 +889,9 @@ export async function uploadDotRoomAttachment(
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline
   })
   if (!putRes.ok) {
-    throw new DotApiError(putRes.status, `Dot 文件上传失败 (${putRes.status})`)
+    const safeCode = putRes.headers.get('x-ms-error-code')
+    const detail = safeCode && /^[A-Za-z0-9_-]{1,64}$/.test(safeCode) ? ` · ${safeCode}` : ''
+    throw new DotApiError(putRes.status, `Dot 文件上传失败 (${putRes.status})${detail}`)
   }
 
   await callDotApi(accountId, {
@@ -901,6 +916,31 @@ export async function uploadDotRoomAttachment(
   }
 }
 
+export async function registerDotRoomAttachment(
+  accountId: string,
+  roomId: string,
+  file: DotUploadAttachmentInput,
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  signal?.throwIfAborted()
+  const bytes = new Uint8Array(Buffer.from(file.dataBase64, 'base64'))
+  const name = file.name || 'attachment'
+  const type = inferMediaMime({ headerMime: file.mimeType, nameOrPath: name, bytes })
+  if (!type.startsWith('image/')) return uploadDotRoomAttachment(accountId, file, signal)
+  if (bytes.byteLength === 0) throw new DotApiError(400, 'Dot attachment is empty')
+  if (bytes.byteLength > 20 * 1024 * 1024) throw new DotApiError(413, 'Dot image exceeds 20 MiB')
+  const form = new FormData()
+  form.append('file', new Blob([bytes], { type }), name)
+  const result = await callDotApi<{ id?: string }>(accountId, {
+    method: 'POST',
+    path: `/messaging/rooms/${encodeURIComponent(roomId)}/files`,
+    multipartBody: form,
+    signal
+  })
+  if (!result?.id) throw new DotApiError(502, 'Dot room did not return an attachment ID')
+  return { type: 'file', file_id: result.id }
+}
+
 async function sendRoomMessage(
   accountId: string,
   target: DotRoomTarget,
@@ -914,7 +954,7 @@ async function sendRoomMessage(
   if (opts.attachments && opts.attachments.length > 0) {
     for (const att of opts.attachments) {
       if (!att.dataBase64) continue
-      uploadedAttachments.push(await uploadDotRoomAttachment(accountId, att, opts.signal))
+      uploadedAttachments.push(await registerDotRoomAttachment(accountId, roomId, att, opts.signal))
     }
   }
 
@@ -926,6 +966,7 @@ async function sendRoomMessage(
     : opts.text
 
   requireTargetGeneration(accountId, generation)
+  const requestId = randomUUID()
   const raw = await callDotApi<Record<string, unknown>>(accountId, {
     method: 'POST',
     path: `/messaging/rooms/${encodeURIComponent(roomId)}/messages`,
@@ -935,8 +976,8 @@ async function sendRoomMessage(
         text: wireText,
         attachments: uploadedAttachments
       },
-      request_id: randomUUID(),
-      idempotency_token: randomUUID()
+      request_id: requestId,
+      idempotency_token: requestId
     }
   })
   requireTargetGeneration(accountId, generation)
