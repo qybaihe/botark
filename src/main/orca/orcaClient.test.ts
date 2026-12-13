@@ -85,6 +85,19 @@ describe('status / send / wait / read parsers (assumed CLI schema)', () => {
       requestId: 'req-2',
       accepted: true
     })
+    // Verified v1.4.305 shape: requestId nested under receipt/mutation.
+    expect(
+      parseOrcaSendReceipt({
+        id: 'envelope-id',
+        ok: true,
+        result: {
+          status: 'accepted',
+          receipt: { kind: 'chat', orcaSessionId: 's1', requestId: 'req-3', delivery: 'admitted_submitted' },
+          mutation: { requestId: 'req-3', replayed: false }
+        },
+        _meta: { runtimeId: 'r1' }
+      })
+    ).toEqual({ requestId: 'req-3', accepted: true })
     expect(parseOrcaSendReceipt({})).toEqual({ requestId: undefined, accepted: false })
   })
 

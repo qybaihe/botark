@@ -287,8 +287,13 @@ export function parseOrcaStatus(value: unknown): { version?: string; host?: stri
 export function parseOrcaSendReceipt(value: unknown): { requestId?: string; accepted: boolean } {
   const unwrapped = unwrapEnvelope(value)
   if (!isRecord(unwrapped)) return { accepted: false }
+  const receipt = isRecord(unwrapped.receipt) ? unwrapped.receipt : undefined
+  const mutation = isRecord(unwrapped.mutation) ? unwrapped.mutation : undefined
   const requestId =
-    asString(unwrapped.requestId) ?? asString(unwrapped.request_id) ?? asString(unwrapped.id)
+    asString(unwrapped.requestId) ??
+    asString(unwrapped.request_id) ??
+    (receipt ? asString(receipt.requestId) : undefined) ??
+    (mutation ? asString(mutation.requestId) : undefined)
   const status = asString(unwrapped.status) ?? asString(unwrapped.state) ?? asString(unwrapped.outcome)
   const accepted =
     unwrapped.accepted === true ||
