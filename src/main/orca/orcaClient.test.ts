@@ -6,6 +6,7 @@ import {
   resolveOrcaBinary,
   parseOrcaBotList,
   parseOrcaChatList,
+  parseOrcaHistory,
   parseOrcaReadReply,
   parseOrcaSendReceipt,
   parseOrcaStatus,
@@ -124,6 +125,56 @@ describe('status / send / wait / read parsers (assumed CLI schema)', () => {
     expect(parseOrcaReadReply({ reply: 'direct' })).toBe('direct')
     expect(parseOrcaReadReply({ messages: [{ role: 'user', text: 'hi' }] })).toBeUndefined()
   })
+
+  it('parses verified agent read entries into history, skipping tools and NO_REPLY', () => {
+    // Verified v1.4.305 shape (sanitized): entries mix tool + message kinds,
+    // messages carry only role/text — no ids or timestamps.
+    const fixture = {
+      id: 'envelope-id',
+      ok: true,
+      result: {
+        orcaSessionId: 'chat-home',
+        kind: 'chat',
+        agent: 'claude',
+        source: 'chat',
+        entries: [
+          { kind: 'tool', name: 'Bash', state: 'completed' },
+          { kind: 'message', role: 'user', text: 'hello' },
+          { kind: 'message', role: 'assistant', text: 'Hello. Nothing needs you right now.' },
+          { kind: 'message', role: 'assistant', text: 'NO_REPLY' },
+          { kind: 'message', role: 'user', text: 'hello' },
+          { kind: 'message', role: 'system', text: 'ignored' },
+          { kind: 'message', role: 'assistant', text: '  ' }
+        ]
+      },
+      _meta: { runtimeId: 'runtime-1' }
+    }
+    const history = parseOrcaHistory(fixture, 'chat-home')
+    expect(history.map(({ role, text }) => ({ role, text }))).toEqual([
+      { role: 'user', text: 'hello' },
+      { role: 'assistant', text: 'Hello. Nothing needs you right now.' },
+      { role: 'user', text: 'hello' }
+    ])
+    // Stable, unique ids across re-reads; identical texts get occurrences.
+    expect(new Set(history.map((m) => m.id)).size).toBe(3)
+    expect(parseOrcaHistory(fixture, 'chat-home').map((m) => m.id)).toEqual(history.map((m) => m.id))
+    expect(history.every((m) => m.createdAt === undefined)).toBe(true)
+    expect(parseOrcaHistory(undefined)).toEqual([])
+  })
+
+  it('keeps CLI ids/timestamps when entries carry them', () => {
+    expect(
+      parseOrcaHistory({
+        entries: [
+          { kind: 'message', id: 'm1', role: 'user', text: 'hi', createdAt: 1797169334976 },
+          { kind: 'message', role: 'assistant', text: 'yo', timestamp: 1797169335 }
+        ]
+      })
+    ).toMatchObject([
+      { id: 'orca_m1', role: 'user', text: 'hi', createdAt: 1797169334976 },
+      { role: 'assistant', text: 'yo', createdAt: 1797169335000 }
+    ])
+  })
 })
 
 function fakeRunner(
@@ -236,6 +287,35 @@ describe('verified Orca v1.4.305 envelope', () => {
     const client = new OrcaCliClient({ environment: 'mini' }, runner)
     await expect(client.resolveBotSession('Orcy')).resolves.toBe('chat-home')
     expect(calls[0]?.args).toEqual(['bot', 'chats', '--bot', 'Orcy', '--environment', 'mini', '--json'])
+  })
+
+  it('getHistory resolves Home then reads its transcript', async () => {
+    const { runner, calls } = fakeRunner((args) => {
+      if (args[1] === 'chats') return { stdout: JSON.stringify(verifiedChats) }
+      if (args[1] === 'read') {
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              orcaSessionId: 'chat-home',
+              entries: [
+                { kind: 'tool', name: 'Bash', state: 'completed' },
+                { kind: 'message', role: 'user', text: 'status?' },
+                { kind: 'message', role: 'assistant', text: 'All green.' }
+              ]
+            }
+          })
+        }
+      }
+      throw new Error(`unexpected args ${args.join(' ')}`)
+    })
+    const client = new OrcaCliClient({ environment: 'mini' }, runner)
+    const history = await client.getHistory('Orcy')
+    expect(history.sessionId).toBe('chat-home')
+    expect(history.messages.map((m) => m.text)).toEqual(['status?', 'All green.'])
+    expect(calls[1]?.args).toEqual([
+      'agent', 'read', 'orca_session_id:chat-home', '--environment', 'mini', '--json'
+    ])
   })
 })
 

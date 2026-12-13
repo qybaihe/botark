@@ -7,7 +7,7 @@ import { disambiguateGrokBotName, grokNamesForOtherAccounts, materializeAccounts
 import { cancelPlatformTurn, flushWorkspacePersistence, poolAccountIds, PROXY_POOL_PLATFORMS, proxyPoolArgsForAccounts, uniqueBotName, useBotStore } from './botStore'
 import { SEND_HARD_TIMEOUT_MS, SEND_STILL_PENDING_TEXT, SEND_TIMEOUT_TEXT } from './delivery'
 import {
-  antigravityHistory, cueHistory, dotHistory, grokHistory, harkHistory, hermesHistory, mergeHydratedMessages,
+  antigravityHistory, cueHistory, dotHistory, grokHistory, harkHistory, hermesHistory, mergeHydratedMessages, orcaHistory,
   mergeIncomingReply, mergeReplyDelta, museHistory, sameChatMessage
 } from './historyNormalizers'
 
@@ -149,6 +149,35 @@ describe('history normalizers', () => {
     expect(messages).toEqual([
       { id: 'valid', botId, accountId, agentId: 'agent', role: 'user', text: 'question', createdAt: 0, delivery: 'sent' }
     ])
+  })
+
+  it('maps Orca Home history with synthesized ordering timestamps when entries have none', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    expect(orcaHistory({}, botId, accountId)).toBeUndefined()
+    expect(orcaHistory({ sessionId: 'chat-home', messages: [] }, botId, accountId)).toEqual([])
+    const messages = orcaHistory({
+      sessionId: 'chat-home',
+      messages: [
+        null,
+        { id: '', role: 'user', text: 'no id' },
+        { id: 'orca_h_a_0', role: 'user', text: 'hello' },
+        { id: 'orca_h_b_0', role: 'assistant', text: 'Hi there.' },
+        { id: 'orca_h_c_0', role: 'system', text: 'ignored' },
+        { id: 'orca_h_d_0', role: 'assistant', text: 'Dated.', createdAt: 500_000 }
+      ]
+    }, botId, accountId)
+    expect(messages).toEqual([
+      { id: 'orca_h_a_0', botId, accountId, role: 'user', text: 'hello', createdAt: 498_000, delivery: 'sent' },
+      { id: 'orca_h_b_0', botId, accountId, role: 'bot', text: 'Hi there.', createdAt: 499_000, delivery: undefined },
+      { id: 'orca_h_d_0', botId, accountId, role: 'bot', text: 'Dated.', createdAt: 500_000, delivery: undefined }
+    ])
+    // No real timestamps at all: latest anchors at now, 1s apart, in order.
+    const undated = orcaHistory([
+      { id: 'orca_h_a_0', role: 'user', text: 'hello' },
+      { id: 'orca_h_b_0', role: 'assistant', text: 'Hi there.' }
+    ], botId, accountId)
+    expect(undated?.map((m) => m.createdAt)).toEqual([999_000, 1_000_000])
+    vi.restoreAllMocks()
   })
 
   it('distinguishes missing Grok history from an empty transcript and preserves row coercions', () => {
@@ -447,6 +476,45 @@ describe('session navigation', () => {
     expect(rpc).toHaveBeenCalledTimes(3)
     expect(store().bots[0]?.activeSessionId).toBe('new-a')
     expect(store().messages[bot.id]?.map((message) => message.id)).toEqual(['new-a'])
+  })
+
+  it('hydrates Orca Home history without duplicating turns already sent from BotArk', async () => {
+    const account = connected('orca')
+    const history = {
+      ok: true,
+      data: {
+        sessionId: 'chat-home',
+        messages: [
+          { id: 'orca_h_a_0', role: 'user', text: 'hello' },
+          { id: 'orca_h_b_0', role: 'assistant', text: 'Hi there.' },
+          { id: 'orca_h_c_0', role: 'assistant', text: 'Latest from Orca app.' }
+        ]
+      }
+    }
+    const rpc = vi.fn().mockResolvedValue(history)
+    vi.stubGlobal('window', { electron: { orca: { rpc } } })
+    useBotStore.setState({
+      bots: [{ ...bot, platformId: 'orca', activeSessionId: 'stale-automation-thread' }],
+      accounts: { [account.id]: account },
+      messages: {
+        [bot.id]: [
+          chatMessage('msg_local', { text: 'hello', createdAt: 10, delivery: 'sent' }),
+          chatMessage('orcam_local', { role: 'bot', text: 'Hi there.', createdAt: 20 })
+        ]
+      }
+    })
+    expect(await store().hydrateOrcaBotHistory(bot.id)).toBe(3)
+    expect(rpc).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, op: 'getHistory' })
+    expect(store().bots[0]?.activeSessionId).toBe('chat-home')
+    expect(store().messages[bot.id]?.map((m) => m.text)).toEqual([
+      'hello', 'Hi there.', 'Latest from Orca app.'
+    ])
+    const firstIds = store().messages[bot.id]?.map((m) => m.id)
+    const firstTimes = store().messages[bot.id]?.map((m) => m.createdAt)
+    // Re-hydration (poll/focus) is a no-op: same ids, same timestamps.
+    expect(await store().hydrateOrcaBotHistory(bot.id)).toBe(3)
+    expect(store().messages[bot.id]?.map((m) => m.id)).toEqual(firstIds)
+    expect(store().messages[bot.id]?.map((m) => m.createdAt)).toEqual(firstTimes)
   })
 
   it('rejects a Hark snapshot that identifies a different session', async () => {

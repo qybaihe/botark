@@ -23,7 +23,7 @@ import {
 } from './delivery'
 import { createShardedWorkspaceStorage } from './workspaceStorage'
 import {
-  antigravityHistory, cueHistory, dotHistory, dsBotHistory, grokHistory, harkHistory, hermesHistory, mergeHydratedMessages,
+  antigravityHistory, cueHistory, dotHistory, dsBotHistory, grokHistory, harkHistory, hermesHistory, mergeHydratedMessages, orcaHistory,
   mergeIncomingReply, mergeReplyDelta, museHistory, sameChatMessage
 } from './historyNormalizers'
 import { cancelPlatformTurn } from './platformCancel'
@@ -300,6 +300,8 @@ export interface BotHubState {
   ) => Promise<number>
   /** Hydrate full Cue session history (older turns + latest messages) for a Cue bot. */
   hydrateCueBotHistory: (botId: string) => Promise<number>
+  /** Hydrate an Orca bot's Home-chat history so outside messages sync in. */
+  hydrateOrcaBotHistory: (botId: string) => Promise<number>
   /** Inject Grok accessToken (or mark main-captured PKCE session active) in adapter. */
   setGrokAccessToken: (
     accountId: string,
@@ -677,6 +679,107 @@ export const useBotStore = create<BotHubState>()(
     }
   }
 
+  const orcaHistoryRequests = new Set<string>()
+
+  /**
+   * Pull an Orca bot's Home-chat transcript (`agent read` in main) and merge
+   * it in, so messages sent from the Orca app sync without a BotArk send.
+   * Guarded against overlap and against running while a send for this bot
+   * is in flight (typing), which could race the reply read-back.
+   */
+  const hydrateOrcaHistoryForBot = async (accountId: string, bot: Bot): Promise<number> => {
+    const bridge = electronBridge()
+    if (!bridge?.orca?.rpc || accountId !== bot.activeAccountId || bot.platformId !== 'orca') return 0
+    if (get().typing[bot.id]) return 0
+    const key = JSON.stringify([bot.id, accountId])
+    if (orcaHistoryRequests.has(key)) return 0
+    orcaHistoryRequests.add(key)
+    const selection = sessionSelections.get(bot.id)
+    const accountIsCurrent = watchAccount(accountId)
+    const before = get().messages[bot.id] ?? []
+    try {
+      const res = await bridge.orca.rpc({ accountId, op: 'getHistory' }).catch(() => null)
+      if (!res?.ok || !res.data || typeof res.data !== 'object') return 0
+      if (!accountIsCurrent() || !isCurrentSession(bot, selection)) return 0
+      const data = res.data as { sessionId?: unknown; messages?: unknown }
+      const resolvedSessionId = trimStr(data.sessionId) || undefined
+      const hydrated = orcaHistory(data, bot.id, accountId)
+      if (!hydrated) return 0
+      if (hydrated.length > 0 || (resolvedSessionId && resolvedSessionId !== bot.activeSessionId)) {
+        set((s) => {
+          const existing = s.messages[bot.id] ?? []
+          const existingById = new Map(existing.map((m) => [m.id, m]))
+          // Preserve first-seen timestamps (CLI entries have none) and give
+          // newly appended messages a time after the last known one, so
+          // re-hydration never reshuffles the transcript.
+          let prevCreatedAt: number | undefined
+          const adjusted = hydrated.map((m, idx) => {
+            const known = existingById.get(m.id)
+            if (known) {
+              prevCreatedAt = known.createdAt
+              return { ...m, createdAt: known.createdAt }
+            }
+            const hasKnownAfter = hydrated.slice(idx + 1).some((later) => existingById.has(later.id))
+            const createdAt =
+              prevCreatedAt !== undefined && hasKnownAfter
+                ? prevCreatedAt + 1
+                : Math.max(m.createdAt, (prevCreatedAt ?? 0) + 1)
+            prevCreatedAt = createdAt
+            return { ...m, createdAt }
+          })
+          // Local copies of turns now present in history (sent from BotArk
+          // before hydration existed, random local ids) would duplicate:
+          // drop count-matched role+text locals, keeping in-flight/failed.
+          const hydratedIds = new Set(adjusted.map((m) => m.id))
+          const historyCounts = new Map<string, number>()
+          for (const m of adjusted) {
+            const k = `${m.role}:${m.text.trim()}`
+            historyCounts.set(k, (historyCounts.get(k) ?? 0) + 1)
+          }
+          const dedupedExisting = existing.filter((m) => {
+            if (m.accountId !== accountId || hydratedIds.has(m.id)) return true
+            if (m.delivery === 'sending' || m.delivery === 'accepted' || m.delivery === 'failed') return true
+            const k = `${m.role}:${m.text.trim()}`
+            const count = historyCounts.get(k) ?? 0
+            if (count === 0) return true
+            historyCounts.set(k, count - 1)
+            return false
+          })
+          return {
+            ...(resolvedSessionId && resolvedSessionId !== bot.activeSessionId
+              ? { bots: s.bots.map((b) => b.id === bot.id ? { ...b, activeSessionId: resolvedSessionId } : b) }
+              : {}),
+            accounts: applyAccountLive(s.accounts, accountId, 'online', ['offline', 'error']),
+            messages: {
+              ...s.messages,
+              [bot.id]: mergeHydratedMessages(dedupedExisting, adjusted, before)
+            }
+          }
+        })
+      }
+      return hydrated.length
+    } finally {
+      orcaHistoryRequests.delete(key)
+    }
+  }
+
+  // Live-ish Orca sync: the CLI has no push channel, so re-hydrate the
+  // selected Orca bot on window focus and every 30s while visible. The
+  // hydrate guard above makes overlap / send-in-flight races no-ops.
+  if (typeof window !== 'undefined') {
+    const refreshSelectedOrca = () => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      const state = get()
+      const bot = state.bots.find((b) => b.id === state.selectedBotId)
+      if (!bot || bot.platformId !== 'orca') return
+      const account = state.accounts[bot.activeAccountId]
+      if (!account || (account.status !== 'online' && account.status !== 'busy' && account.status !== 'attention')) return
+      void hydrateOrcaHistoryForBot(bot.activeAccountId, bot)
+    }
+    window.addEventListener?.('focus', refreshSelectedOrca)
+    setInterval(refreshSelectedOrca, 30_000)
+  }
+
   const attempts = createDeliveryAttempts()
 
   /** Hand a stored user message to the bot's platform adapter. */
@@ -914,6 +1017,9 @@ export const useBotStore = create<BotHubState>()(
         }
         if (nextBot?.platformId === 'cue' && nextAcc && (nextAcc.status === 'online' || nextAcc.status === 'busy')) {
           void hydrateCueHistoryForBot(nextAcc.id, nextBot)
+        }
+        if (nextBot?.platformId === 'orca' && nextAcc && (nextAcc.status === 'online' || nextAcc.status === 'busy' || nextAcc.status === 'attention')) {
+          void hydrateOrcaHistoryForBot(nextAcc.id, nextBot)
         }
       }
     },
@@ -1826,6 +1932,9 @@ export const useBotStore = create<BotHubState>()(
       } else if (acc?.platformId === 'cue') {
         const bot = get().bots.find((b) => b.id === botId && b.activeAccountId === accountId)
         if (bot) void hydrateCueHistoryForBot(accountId, bot)
+      } else if (acc?.platformId === 'orca') {
+        const bot = get().bots.find((b) => b.id === botId && b.activeAccountId === accountId)
+        if (bot) void hydrateOrcaHistoryForBot(accountId, bot)
       }
     },
 
@@ -1903,6 +2012,8 @@ export const useBotStore = create<BotHubState>()(
             .catch(() => undefined)
         } else if (bot.platformId === 'cue' && bridge?.cue?.rpc) {
           void hydrateCueHistoryForBot(bot.activeAccountId, bot)
+        } else if (bot.platformId === 'orca' && bridge?.orca?.rpc) {
+          void hydrateOrcaHistoryForBot(bot.activeAccountId, bot)
         } else if (bot.platformId === 'ds-bot' && bridge?.dsBot?.rpc) {
           void bridge.dsBot
             .rpc({
@@ -2076,6 +2187,11 @@ export const useBotStore = create<BotHubState>()(
           await get().syncCueAccountBots(accountId)
         } else if (account.platformId === 'ds-bot' && (status === 'online' || status === 'busy')) {
           await get().syncDsBotAccountBots(accountId)
+        } else if (account.platformId === 'orca' && isLive) {
+          // Also the ChatHeader "Sync conversation" (refresh) path.
+          for (const bot of get().bots.filter((b) => b.activeAccountId === accountId && b.platformId === 'orca')) {
+            void hydrateOrcaHistoryForBot(accountId, bot)
+          }
         }
       } catch (error) {
         if (isCurrent()) patchAccount(accountId, { status: 'error', statusDetail: errorMessage(error) })
@@ -3039,6 +3155,12 @@ export const useBotStore = create<BotHubState>()(
       const bot = get().bots.find((b) => b.id === botId)
       if (!bot || bot.platformId !== 'cue' || !bot.activeAccountId) return 0
       return await hydrateCueHistoryForBot(bot.activeAccountId, bot)
+    },
+
+    hydrateOrcaBotHistory: async (botId) => {
+      const bot = get().bots.find((b) => b.id === botId)
+      if (!bot || bot.platformId !== 'orca' || !bot.activeAccountId) return 0
+      return await hydrateOrcaHistoryForBot(bot.activeAccountId, bot)
     },
 
     setGrokAccessToken: async (accountId, accessToken, accountSlot, machineId, refreshToken) => {

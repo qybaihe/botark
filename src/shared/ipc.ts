@@ -1444,6 +1444,16 @@ export interface OrcaChatInfo {
   closed?: boolean
 }
 
+/** One message from an Orca bot's Home chat transcript (`agent read`). */
+export interface OrcaHistoryMessage {
+  /** Stable id derived in main (CLI entry id, or content hash + occurrence). */
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  /** Ms epoch when the CLI reports one; verified entries carry none. */
+  createdAt?: number
+}
+
 export type OrcaMainEvent =
   | { type: 'accepted'; accountId: string; requestId: string }
   | { type: 'login'; accountId: string; signedIn: true; handle?: string; displayName?: string }
@@ -1471,6 +1481,8 @@ export type OrcaRpcRequest =
   | { accountId: string; op: 'status' }
   | { accountId: string; op: 'listBots' }
   | { accountId: string; op: 'listChats'; botName?: string }
+  /** Home-chat history; main resolves the session. Data: `{ sessionId, messages: OrcaHistoryMessage[] }`. */
+  | { accountId: string; op: 'getHistory' }
   | {
       accountId: string
       op: 'sendMessage'

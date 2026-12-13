@@ -135,6 +135,70 @@ export function dsBotHistory(
   return out
 }
 
+/**
+ * Orca Home-chat history from main's `getHistory` op:
+ * `{ sessionId, messages: [{ id, role: 'user' | 'assistant', text, createdAt? }] }`.
+ * Verified CLI entries carry no timestamps, so missing ones are synthesized
+ * to preserve transcript order (latest ≈ now, 1s apart, anchored around any
+ * real timestamps present). The store preserves previously hydrated
+ * timestamps by id, so these only seed first sightings.
+ */
+export function orcaHistory(
+  data: unknown,
+  botId: string,
+  accountId: string
+): ChatMessage[] | undefined {
+  const rows = Array.isArray(data) ? data : asObj(data)?.messages
+  if (!Array.isArray(rows)) return undefined
+  const parsed: Array<{ id: string; role: 'user' | 'bot'; text: string; createdAt?: number }> = []
+  for (const item of rows) {
+    const row = asObj(item)
+    if (!row) continue
+    const id = typeof row.id === 'string' && row.id ? row.id : ''
+    const text = typeof row.text === 'string' ? row.text : ''
+    if (!id || !text.trim()) continue
+    if (row.role !== 'user' && row.role !== 'assistant' && row.role !== 'bot') continue
+    parsed.push({
+      id,
+      role: row.role === 'user' ? 'user' : 'bot',
+      text,
+      createdAt:
+        typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) && row.createdAt > 0
+          ? row.createdAt
+          : undefined
+    })
+  }
+  const now = Date.now()
+  const firstKnown = parsed.findIndex((m) => m.createdAt !== undefined)
+  return parsed.map((m, idx) => {
+    let createdAt = m.createdAt
+    if (createdAt === undefined) {
+      if (firstKnown === -1) {
+        createdAt = now - (parsed.length - 1 - idx) * 1000
+      } else if (idx < firstKnown) {
+        createdAt = parsed[firstKnown]!.createdAt! - (firstKnown - idx) * 1000
+      } else {
+        // After the first known timestamp: step forward from the previous
+        // row (real or synthesized), never past now for the trailing edge.
+        let prev = parsed[firstKnown]!.createdAt!
+        for (let i = firstKnown + 1; i <= idx; i++) {
+          prev = parsed[i]!.createdAt ?? Math.min(prev + 1000, now)
+        }
+        createdAt = prev
+      }
+    }
+    return {
+      id: m.id,
+      botId,
+      accountId,
+      role: m.role,
+      text: m.text,
+      createdAt,
+      delivery: m.role === 'user' ? ('sent' as const) : undefined
+    }
+  })
+}
+
 export function antigravityHistory(data: unknown, botId: string, accountId: string): ChatMessage[] | undefined {
   const rows = asObj(data)?.messages
   if (Array.isArray(rows)) return assistantHistory(rows as AssistantHistoryRow[], botId, accountId, false)

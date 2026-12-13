@@ -43,9 +43,19 @@ argument array (never a shell), always with `--json`:
 | :--- | :--- |
 | Detect / connect | `orca status --json`, `orca bot list --json` |
 | Find the bot's chat | `orca bot chats --bot <name> --json` |
+| Sync history | `orca agent read orca_session_id:<id> --json` (Home chat) |
 | Send | `orca agent send orca_session_id:<id> "<text>" --json` |
 | Wait for the turn | `orca agent wait <request-id> --timeout <seconds> --json` |
 | Read the reply | `orca agent read orca_session_id:<id> --json` |
+
+History syncs from the bot's Home chat: BotArk hydrates the transcript
+(latest 200 messages) when you select the bot, when its account connects,
+on window focus, every 30s while the bot is selected, and via the
+chat-header sync button — so messages sent from the Orca app appear
+without chatting in BotArk first. Tool entries and literal `NO_REPLY`
+entries are skipped. Verified `agent read` entries carry no ids or
+timestamps, so BotArk derives stable content-based ids (re-syncs never
+duplicate) and preserves first-seen ordering times.
 
 `agent send` reporting acceptance is surfaced to the UI immediately; a
 later wait/read failure is reported as "accepted, no reply" so the message
@@ -72,11 +82,12 @@ commands and flags above but not the exact JSON field names. The parsers in
 `name`/`id`, `requestId`/`request_id`, `result`/`data` envelopes) and are
 pinned by fixture tests in `src/main/orca/orcaClient.test.ts`.
 
-`status`, `bot list`, and `bot chats` were verified against Orca v1.4.305
-(2026-12-13) and are pinned by fixtures. **Before release:** capture real
-output for the remaining commands (`agent send`, `agent wait`,
-`agent read`), add it as fixtures, and tighten the parsers to the verified
-shapes.
+`status`, `bot list`, `bot chats`, `agent send`, and `agent read` were
+verified against Orca v1.4.305 (2026-12-13) and are pinned by fixtures
+(send request id at `result.receipt.requestId`; read entries under
+`result.entries` with `kind`/`role`/`text`). **Before release:** capture
+real `agent wait` output, add it as a fixture, and tighten that parser to
+the verified shape.
 
 ## Testing a CI build
 

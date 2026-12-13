@@ -15,11 +15,14 @@
  * Commands run via `execFile` with an argument array — never a shell — so
  * bot names and message text cannot be interpreted by a shell.
  *
- * SCHEMA: `status`, `bot list`, and `bot chats` verified against Orca
- * v1.4.305 (2026-12-13): envelope `{ id, ok, result, _meta }`, bots under
- * `result.bots` with `id`/`name`/`agent`/`specialty`, chats under
- * `result.chats` with `id`/`title`/`lastActivityAt` (ms epoch)/`home`/
- * `closed`. Remaining commands still assumed:
+ * SCHEMA: `status`, `bot list`, `bot chats`, `agent send`, and
+ * `agent read` verified against Orca v1.4.305 (2026-12-13): envelope
+ * `{ id, ok, result, _meta }`, bots under `result.bots` with
+ * `id`/`name`/`agent`/`specialty`, chats under `result.chats` with
+ * `id`/`title`/`lastActivityAt` (ms epoch)/`home`/`closed`, send request
+ * id nested at `result.receipt.requestId`, read entries under
+ * `result.entries` (`kind: 'tool' | 'message'`, `role`, `text`; no ids or
+ * timestamps). `agent wait` output still assumed:
  * the CLI reference documents the commands and flags above but not the exact
  * JSON field names. The parsers below therefore accept the plausible shapes
  * (bare arrays, `{ bots: [...] }` / `{ chats: [...] }` wrappers, `name`/`id`
@@ -31,7 +34,7 @@ import { execFile } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { posix } from 'node:path'
-import type { OrcaBotInfo, OrcaChatInfo } from '@shared/ipc'
+import type { OrcaBotInfo, OrcaChatInfo, OrcaHistoryMessage } from '@shared/ipc'
 
 export interface OrcaClientConfig {
   /** Path to the `orca` binary; empty/omitted means `orca` from PATH. */
@@ -371,6 +374,84 @@ export function parseOrcaReadReply(value: unknown): string | undefined {
   return asString(unwrapped.text)
 }
 
+/** FNV-1a hash, base36 — stable message ids without a crypto dependency. */
+function orcaHash(text: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+function parseOrcaTimestamp(entry: Record<string, unknown>): number | undefined {
+  for (const key of ['createdAt', 'timestamp', 'ts', 'at', 'time']) {
+    const value = entry[key]
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      // Seconds vs ms epoch: current ms values are ~1.8e12, seconds ~1.8e9.
+      return value < 1e11 ? Math.round(value * 1000) : Math.round(value)
+    }
+    if (typeof value === 'string' && value.trim()) {
+      const parsed = Date.parse(value)
+      if (Number.isFinite(parsed)) return parsed
+    }
+  }
+  return undefined
+}
+
+/**
+ * Parse `orca agent read --json` into chat history (verified v1.4.305):
+ * `result.entries[]` mixing `{ kind: 'tool', name, state }` with
+ * `{ kind: 'message', role: 'user' | 'assistant', text }`. Tool entries and
+ * literal `NO_REPLY` assistant entries are skipped. Verified entries carry
+ * no id or timestamp, so ids are content-derived (session + role + text +
+ * occurrence among identical messages) — stable across re-reads of the same
+ * transcript window, so re-hydration never duplicates.
+ */
+export function parseOrcaHistory(value: unknown, sessionId?: string): OrcaHistoryMessage[] {
+  const messages: OrcaHistoryMessage[] = []
+  const occurrences = new Map<string, number>()
+  for (const entry of listFrom(value, ['entries', 'messages', 'turns', 'history'])) {
+    if (!isRecord(entry)) continue
+    const kind = asString(entry.kind)
+    if (kind && kind !== 'message') continue
+    const rawRole = asString(entry.role) ?? asString(entry.author)
+    const role =
+      rawRole === 'user'
+        ? 'user'
+        : rawRole === 'assistant' || rawRole === 'agent' || rawRole === 'bot' || rawRole === 'model'
+          ? 'assistant'
+          : undefined
+    if (!role) continue
+    const text =
+      typeof entry.text === 'string'
+        ? entry.text
+        : typeof entry.content === 'string'
+          ? entry.content
+          : typeof entry.body === 'string'
+            ? entry.body
+            : ''
+    if (!text.trim()) continue
+    if (role === 'assistant' && text.trim() === 'NO_REPLY') continue
+    const cliId = asString(entry.id) ?? asString(entry.messageId) ?? asString(entry.message_id)
+    let id: string
+    if (cliId) {
+      id = `orca_${cliId}`
+    } else {
+      const key = `${sessionId ?? ''}|${role}|${text}`
+      const occurrence = occurrences.get(key) ?? 0
+      occurrences.set(key, occurrence + 1)
+      id = `orca_h_${orcaHash(key)}_${occurrence}`
+    }
+    const createdAt = parseOrcaTimestamp(entry)
+    messages.push({ id, role, text, ...(createdAt !== undefined ? { createdAt } : {}) })
+  }
+  return messages
+}
+
+/** Cap on history messages returned to the renderer (latest N). */
+export const ORCA_HISTORY_LIMIT = 200
+
 export interface OrcaSendResult {
   /** CLI request id from `agent send`, when reported. */
   requestId?: string
@@ -480,6 +561,23 @@ export class OrcaCliClient {
     const preferred = home.length > 0 ? home : [...open].sort(byRecency)
     const chat = preferred.find((c) => c.sessionId) ?? preferred[0]!
     return chat.sessionId ?? chat.id
+  }
+
+  /**
+   * Read the bot's Home chat history via `agent read`, so messages sent
+   * outside BotArk (Orca app, automations reporting to Home) sync in
+   * without waiting for the next BotArk send. Latest
+   * {@link ORCA_HISTORY_LIMIT} messages; ids are computed over the full
+   * transcript before capping so they stay stable as new messages append.
+   */
+  async getHistory(
+    botName: string,
+    signal?: AbortSignal
+  ): Promise<{ sessionId: string; messages: OrcaHistoryMessage[] }> {
+    const sessionId = await this.resolveBotSession(botName, signal)
+    const { value } = await this.runJson(['agent', 'read', `orca_session_id:${sessionId}`], { signal })
+    const messages = parseOrcaHistory(value, sessionId)
+    return { sessionId, messages: messages.slice(-ORCA_HISTORY_LIMIT) }
   }
 
   /**

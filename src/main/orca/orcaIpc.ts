@@ -97,6 +97,8 @@ async function runOrcaRpc(req: OrcaRpcRequest): Promise<OrcaRpcResponse> {
         return { ok: true, data: await client.listBots() }
       case 'listChats':
         return { ok: true, data: await client.listChats(req.botName?.trim() || account.botName) }
+      case 'getHistory':
+        return { ok: true, data: await client.getHistory(account.botName) }
       case 'stopRun': {
         activeRuns.get(req.accountId)?.abort()
         activeRuns.delete(req.accountId)
