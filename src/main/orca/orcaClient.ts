@@ -498,6 +498,11 @@ export class OrcaCliClient {
     const sessionId = args.sessionId?.replace(/^orca_session_id:/, '') ||
       (await this.resolveBotSession(args.botName, args.signal))
     const target = `orca_session_id:${sessionId}`
+    // Baseline: latest assistant text before sending, so a transcript
+    // read-back can never surface a stale earlier reply as this turn's.
+    const baseline = await this.runJson(['agent', 'read', target], { signal: args.signal })
+      .then((read) => parseOrcaReadReply(read.value))
+      .catch(() => undefined)
     const sent = await this.runJson(['agent', 'send', target, args.text], { signal: args.signal })
     const receipt = parseOrcaSendReceipt(sent.value)
     if (!receipt.accepted) {
@@ -537,7 +542,10 @@ export class OrcaCliClient {
       const read = await this.runJson(['agent', 'read', target], { signal: args.signal }).catch(
         () => null
       )
-      if (read) replyText = parseOrcaReadReply(read.value)
+      if (read) {
+        const candidate = parseOrcaReadReply(read.value)
+        replyText = candidate && candidate !== baseline ? candidate : undefined
+      }
     }
     if (replyText?.trim() === 'NO_REPLY') replyText = undefined
     return {

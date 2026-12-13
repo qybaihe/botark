@@ -293,6 +293,7 @@ describe('OrcaCliClient', () => {
   })
 
   it('sendAndWait: resolves chat, sends, accepts, waits, reads reply', async () => {
+    let readCount = 0
     const { runner, calls } = fakeRunner((args) => {
       if (args[0] === 'bot' && args[1] === 'chats') {
         return {
@@ -311,9 +312,9 @@ describe('OrcaCliClient', () => {
         return { stdout: JSON.stringify({ outcome: 'done', detail: 'success' }) }
       }
       if (args[0] === 'agent' && args[1] === 'read') {
-        return {
-          stdout: JSON.stringify({ messages: [{ role: 'assistant', text: 'Done — PR reviewed.' }] })
-        }
+        readCount += 1
+        const text = readCount === 1 ? 'Earlier reply.' : 'Done — PR reviewed.'
+        return { stdout: JSON.stringify({ messages: [{ role: 'assistant', text }] }) }
       }
       throw new Error(`unexpected args ${args.join(' ')}`)
     })
@@ -393,8 +394,8 @@ describe('OrcaCliClient', () => {
     })
     expect(result).toMatchObject({ noReply: true, waitOutcome: 'done', sessionId: 'chat-home' })
     expect(result.replyText).toBeUndefined()
-    // No transcript read-back: it could surface a stale earlier reply.
-    expect(calls.some((c) => c.args[1] === 'read')).toBe(false)
+    // Only the pre-send baseline read; no read-back after NO_REPLY.
+    expect(calls.filter((c) => c.args[1] === 'read')).toHaveLength(1)
   })
 
   it('sendAndWait: literal NO_REPLY read from the transcript is a no-reply', async () => {
