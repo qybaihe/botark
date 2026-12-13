@@ -33,7 +33,8 @@ const PLATFORMS = [
   { id: 'hermes', tab: 'hermes-accounts', desc: 'Local gateway' },
   { id: 'antigravity', tab: 'antigravity-accounts', desc: 'Google Cloud' },
   { id: 'cue', tab: 'cue-accounts', desc: 'Cue native / API' },
-  { id: 'ds-bot', tab: 'ds-bot-accounts', desc: 'DSH open-source team' }
+  { id: 'ds-bot', tab: 'ds-bot-accounts', desc: 'DSH open-source team' },
+  { id: 'orca', tab: 'orca-accounts', desc: 'Orca CLI bots' }
 ] as const
 
 export function OverviewSection({
