@@ -125,6 +125,27 @@ function fakeRunner(
   return { runner, calls }
 }
 
+describe('verified Orca v1.4.305 envelope', () => {
+  it('parses bot list under { id, ok, result: { bots }, _meta }', () => {
+    expect(
+      parseOrcaBotList({
+        id: 'req-1',
+        ok: true,
+        result: {
+          bots: [
+            { id: 'bot-1', name: 'Orcy', agent: 'claude', paused: false, specialty: 'General assistant', chats: { count: 3, home: true } },
+            { id: 'bot-2', name: 'Richy', agent: 'grok', specialty: 'Research' }
+          ]
+        },
+        _meta: { runtimeId: 'rt-1' }
+      })
+    ).toEqual([
+      { name: 'Orcy', id: 'bot-1', model: 'claude', description: 'General assistant' },
+      { name: 'Richy', id: 'bot-2', model: 'grok', description: 'Research' }
+    ])
+  })
+})
+
 describe('OrcaCliClient', () => {
   it('defaults the binary name per platform', () => {
     expect(defaultOrcaBinary('darwin')).toBe('orca')

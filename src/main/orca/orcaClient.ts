@@ -15,7 +15,9 @@
  * Commands run via `execFile` with an argument array — never a shell — so
  * bot names and message text cannot be interpreted by a shell.
  *
- * SCHEMA ASSUMPTIONS (pending verification against a real `orca` install):
+ * SCHEMA: `status` and `bot list` verified against Orca v1.4.305 (2026-12-13):
+ * envelope `{ id, ok, result, _meta }`, bots under `result.bots` with
+ * `id`/`name`/`agent`/`specialty`. Remaining commands still assumed:
  * the CLI reference documents the commands and flags above but not the exact
  * JSON field names. The parsers below therefore accept the plausible shapes
  * (bare arrays, `{ bots: [...] }` / `{ chats: [...] }` wrappers, `name`/`id`
@@ -177,7 +179,9 @@ function unwrapEnvelope(value: unknown): unknown {
     if (inner === undefined || inner === current) break
     // Only unwrap when the envelope carries no payload fields of its own
     // that the parsers look for.
-    const keys = Object.keys(current).filter((k) => k !== 'result' && k !== 'data' && k !== 'ok')
+    const keys = Object.keys(current).filter(
+      (k) => k !== 'result' && k !== 'data' && k !== 'ok' && k !== 'id' && k !== '_meta'
+    )
     if (keys.length > 0) break
     current = inner
   }
@@ -210,8 +214,8 @@ export function parseOrcaBotList(value: unknown): OrcaBotInfo[] {
     bots.push({
       name,
       id: asString(entry.id),
-      model: asString(entry.model) ?? asString(entry.modelId),
-      description: asString(entry.description) ?? asString(entry.purpose)
+      model: asString(entry.model) ?? asString(entry.modelId) ?? asString(entry.agent),
+      description: asString(entry.description) ?? asString(entry.purpose) ?? asString(entry.specialty)
     })
   }
   return bots
@@ -254,9 +258,18 @@ export function parseOrcaChatList(value: unknown): OrcaChatInfo[] {
 export function parseOrcaStatus(value: unknown): { version?: string; host?: string } {
   const unwrapped = unwrapEnvelope(value)
   if (!isRecord(unwrapped)) return {}
+  const runtime = isRecord(unwrapped.runtime) ? unwrapped.runtime : undefined
+  const target = isRecord(unwrapped.target) ? unwrapped.target : undefined
   return {
-    version: asString(unwrapped.version) ?? asString(unwrapped.appVersion),
-    host: asString(unwrapped.host) ?? asString(unwrapped.hostname) ?? asString(unwrapped.name)
+    version:
+      asString(unwrapped.version) ??
+      asString(unwrapped.appVersion) ??
+      (runtime ? asString(runtime.appVersion) : undefined),
+    host:
+      asString(unwrapped.host) ??
+      asString(unwrapped.hostname) ??
+      asString(unwrapped.name) ??
+      (target ? asString(target.environment) : undefined)
   }
 }
 
