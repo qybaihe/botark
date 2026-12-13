@@ -384,7 +384,7 @@ export class OrcaCliClient {
   }
 
   private args(base: string[]): string[] {
-    const environment = this.config.environment?.trim()
+    const environment = this.config.environment?.trim().replace(/^--environment[=\s]+/, '')
     return environment ? [...base, '--environment', environment] : base
   }
 

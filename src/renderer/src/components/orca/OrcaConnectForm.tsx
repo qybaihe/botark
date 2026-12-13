@@ -155,11 +155,11 @@ export function OrcaConnectForm({ accountId, onConnected }: OrcaConnectFormProps
         />
       </label>
       <label className="flex flex-col gap-1 text-[12px] font-medium text-ink-muted">
-        Paired host (optional, --environment)
+        Paired host (optional)
         <input
           value={environment}
           onChange={(event) => setEnvironment(event.target.value)}
-          placeholder="Leave empty for this computer"
+          placeholder="e.g. mini — leave empty for this computer"
           spellCheck={false}
           autoComplete="off"
           className={inputClass}
