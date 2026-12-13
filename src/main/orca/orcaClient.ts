@@ -28,7 +28,7 @@
 import { execFile } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { posix } from 'node:path'
 import type { OrcaBotInfo, OrcaChatInfo } from '@shared/ipc'
 
 export interface OrcaClientConfig {
@@ -133,7 +133,7 @@ export function orcaBinaryCandidates(
 ): string[] {
   const name = defaultOrcaBinary(platform)
   if (platform === 'win32') return []
-  return [join(home, '.local', 'bin', name), `/usr/local/bin/${name}`, `/opt/homebrew/bin/${name}`]
+  return [posix.join(home, '.local', 'bin', name), `/usr/local/bin/${name}`, `/opt/homebrew/bin/${name}`]
 }
 
 function isExecutable(path: string): boolean {
