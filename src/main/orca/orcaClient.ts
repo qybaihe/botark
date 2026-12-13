@@ -15,9 +15,11 @@
  * Commands run via `execFile` with an argument array — never a shell — so
  * bot names and message text cannot be interpreted by a shell.
  *
- * SCHEMA: `status` and `bot list` verified against Orca v1.4.305 (2026-12-13):
- * envelope `{ id, ok, result, _meta }`, bots under `result.bots` with
- * `id`/`name`/`agent`/`specialty`. Remaining commands still assumed:
+ * SCHEMA: `status`, `bot list`, and `bot chats` verified against Orca
+ * v1.4.305 (2026-12-13): envelope `{ id, ok, result, _meta }`, bots under
+ * `result.bots` with `id`/`name`/`agent`/`specialty`, chats under
+ * `result.chats` with `id`/`title`/`lastActivityAt` (ms epoch)/`home`/
+ * `closed`. Remaining commands still assumed:
  * the CLI reference documents the commands and flags above but not the exact
  * JSON field names. The parsers below therefore accept the plausible shapes
  * (bare arrays, `{ bots: [...] }` / `{ chats: [...] }` wrappers, `name`/`id`
@@ -221,7 +223,7 @@ export function parseOrcaBotList(value: unknown): OrcaBotInfo[] {
   return bots
 }
 
-/** Parse `orca bot chats --bot <name> --json` output (assumed schema). */
+/** Parse `orca bot chats --bot <name> --json` output (verified v1.4.305). */
 export function parseOrcaChatList(value: unknown): OrcaChatInfo[] {
   const chats: OrcaChatInfo[] = []
   for (const entry of listFrom(value, ['chats', 'conversations', 'sessions'])) {
@@ -243,12 +245,16 @@ export function parseOrcaChatList(value: unknown): OrcaChatInfo[] {
         ? entry.updatedAt
         : typeof entry.updated_at === 'string' || typeof entry.updated_at === 'number'
           ? entry.updated_at
-          : undefined
+          : typeof entry.lastActivityAt === 'string' || typeof entry.lastActivityAt === 'number'
+            ? entry.lastActivityAt
+            : undefined
     chats.push({
       id,
       sessionId,
       title: asString(entry.title) ?? asString(entry.name),
-      updatedAt
+      updatedAt,
+      home: typeof entry.home === 'boolean' ? entry.home : undefined,
+      closed: typeof entry.closed === 'boolean' ? entry.closed : undefined
     })
   }
   return chats
@@ -440,23 +446,34 @@ export class OrcaCliClient {
   }
 
   /**
-   * Resolve the chat session to message for a bot: the most recently
-   * updated chat that reports a session id (falling back to its chat id).
+   * Resolve the chat session to message for a bot.
+   *
+   * Prefer the owner's non-closed Home chat (`home: true`): a bot's most
+   * recent chat is often an automation thread (scheduled watcher/tidy runs),
+   * and user messages must never land in those. Only when no Home chat is
+   * reported do we fall back to the most recently active non-closed chat.
+   * Within the preferred group, a chat reporting an explicit session id
+   * wins; otherwise its chat id is the `orca_session_id:` target.
    */
   async resolveBotSession(botName: string, signal?: AbortSignal): Promise<string> {
     const chats = await this.listChats(botName, signal)
-    if (chats.length === 0) {
+    const open = chats.filter((c) => !c.closed)
+    if (open.length === 0) {
       throw new OrcaCliError(
         'no-chat',
-        `Orca bot "${botName}" has no chats yet. Open its chat in Orca once, then try again.`
+        chats.length === 0
+          ? `Orca bot "${botName}" has no chats yet. Open its chat in Orca once, then try again.`
+          : `Orca bot "${botName}" has no open chats. Open its Home chat in Orca, then try again.`
       )
     }
-    const sorted = [...chats].sort((a, b) => {
+    const byRecency = (a: OrcaChatInfo, b: OrcaChatInfo): number => {
       const ta = typeof a.updatedAt === 'number' ? a.updatedAt : Date.parse(String(a.updatedAt ?? '')) || 0
       const tb = typeof b.updatedAt === 'number' ? b.updatedAt : Date.parse(String(b.updatedAt ?? '')) || 0
       return tb - ta
-    })
-    const chat = sorted.find((c) => c.sessionId) ?? sorted[0]!
+    }
+    const home = open.filter((c) => c.home).sort(byRecency)
+    const preferred = home.length > 0 ? home : [...open].sort(byRecency)
+    const chat = preferred.find((c) => c.sessionId) ?? preferred[0]!
     return chat.sessionId ?? chat.id
   }
 
@@ -503,7 +520,13 @@ export class OrcaCliClient {
         )
       }
     }
-    if (!replyText && waitOutcome !== 'timed_out') {
+    // Agents use the literal token NO_REPLY to stay silent in a chat; it is
+    // not a message for the user. Treat it as a no-reply receipt, and do
+    // not read the transcript back (its latest assistant entry could be a
+    // stale earlier reply).
+    const waitSaidNoReply = replyText?.trim() === 'NO_REPLY'
+    if (waitSaidNoReply) replyText = undefined
+    if (!replyText && !waitSaidNoReply && waitOutcome !== 'timed_out') {
       // `agent wait` reports the turn outcome; the reply text itself is
       // read back from the chat transcript.
       const read = await this.runJson(['agent', 'read', target], { signal: args.signal }).catch(
@@ -511,6 +534,7 @@ export class OrcaCliClient {
       )
       if (read) replyText = parseOrcaReadReply(read.value)
     }
+    if (replyText?.trim() === 'NO_REPLY') replyText = undefined
     return {
       requestId: receipt.requestId,
       sessionId,

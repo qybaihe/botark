@@ -144,6 +144,86 @@ describe('verified Orca v1.4.305 envelope', () => {
       { name: 'Richy', id: 'bot-2', model: 'grok', description: 'Research' }
     ])
   })
+
+  // Verified 2026-12-13: `orca bot chats --bot Orcy --environment mini`.
+  // The most recent chat was an automation thread; the owner's Home chat
+  // (home: true) was older. Sending to most-recent put the user's message
+  // into the automation thread and surfaced a literal NO_REPLY.
+  const verifiedChats = {
+    id: 'req-2',
+    ok: true,
+    result: {
+      bot: 'Orcy',
+      chats: [
+        {
+          id: 'chat-automation',
+          title: 'Tidy workspaces: only running in progress run 1690',
+          lastActivityAt: 1797169789286,
+          lastAsked: 'hello',
+          lastSaid: 'NO_REPLY',
+          home: false,
+          self: false,
+          closed: false
+        },
+        {
+          id: 'chat-home',
+          title: 'Home',
+          lastActivityAt: 1797169334976,
+          lastAsked: 'Check the rollout',
+          lastSaid: 'Still on the previous version.',
+          home: true,
+          homeOf: 'owner',
+          self: false,
+          closed: false
+        },
+        {
+          id: 'chat-closed-home',
+          title: 'Home (old)',
+          lastActivityAt: 1797169900000,
+          home: true,
+          self: false,
+          closed: true
+        }
+      ]
+    },
+    _meta: { runtimeId: 'rt-1' }
+  }
+
+  it('parses bot chats under { id, ok, result: { bot, chats }, _meta }', () => {
+    expect(parseOrcaChatList(verifiedChats)).toEqual([
+      {
+        id: 'chat-automation',
+        sessionId: undefined,
+        title: 'Tidy workspaces: only running in progress run 1690',
+        updatedAt: 1797169789286,
+        home: false,
+        closed: false
+      },
+      {
+        id: 'chat-home',
+        sessionId: undefined,
+        title: 'Home',
+        updatedAt: 1797169334976,
+        home: true,
+        closed: false
+      },
+      {
+        id: 'chat-closed-home',
+        sessionId: undefined,
+        title: 'Home (old)',
+        updatedAt: 1797169900000,
+        home: true,
+        closed: true
+      }
+    ])
+  })
+
+  it('resolveBotSession prefers the open Home chat over newer automation threads', async () => {
+    const { runner, calls } = fakeRunner(() => ({ stdout: JSON.stringify(verifiedChats) }))
+    const client = new OrcaCliClient({ environment: 'mini' }, runner)
+    await expect(client.resolveBotSession('Orcy')).resolves.toBe('chat-home')
+    expect(calls[0]?.args).toEqual(['bot', 'chats', '--bot', 'Orcy', '--environment', 'mini', '--json'])
+  })
 })
 
 describe('OrcaCliClient', () => {
@@ -283,6 +363,59 @@ describe('OrcaCliClient', () => {
       })
     ).rejects.toMatchObject({ code: 'no-reply' })
     expect(onAccepted).toHaveBeenCalled()
+  })
+
+  it('sendAndWait: literal NO_REPLY from wait is a no-reply, not a message', async () => {
+    const { runner, calls } = fakeRunner((args) => {
+      if (args[1] === 'send') return { stdout: JSON.stringify({ accepted: true, requestId: 'r1' }) }
+      if (args[1] === 'wait') {
+        return { stdout: JSON.stringify({ outcome: 'done', detail: 'success', reply: 'NO_REPLY' }) }
+      }
+      throw new Error(`unexpected args ${args.join(' ')}`)
+    })
+    const result = await new OrcaCliClient({}, runner).sendAndWait({
+      botName: 'Orcy',
+      sessionId: 'chat-home',
+      text: 'hello'
+    })
+    expect(result).toMatchObject({ noReply: true, waitOutcome: 'done', sessionId: 'chat-home' })
+    expect(result.replyText).toBeUndefined()
+    // No transcript read-back: it could surface a stale earlier reply.
+    expect(calls.some((c) => c.args[1] === 'read')).toBe(false)
+  })
+
+  it('sendAndWait: literal NO_REPLY read from the transcript is a no-reply', async () => {
+    const { runner } = fakeRunner((args) => {
+      if (args[1] === 'send') return { stdout: JSON.stringify({ accepted: true, requestId: 'r1' }) }
+      if (args[1] === 'wait') {
+        return { stdout: JSON.stringify({ outcome: 'done', detail: 'success' }) }
+      }
+      if (args[1] === 'read') {
+        return { stdout: JSON.stringify({ messages: [{ role: 'assistant', text: ' NO_REPLY ' }] }) }
+      }
+      throw new Error(`unexpected args ${args.join(' ')}`)
+    })
+    const result = await new OrcaCliClient({}, runner).sendAndWait({
+      botName: 'Orcy',
+      sessionId: 'chat-home',
+      text: 'hello'
+    })
+    expect(result.noReply).toBe(true)
+    expect(result.replyText).toBeUndefined()
+  })
+
+  it('resolveBotSession falls back to most recent open chat without a Home chat', async () => {
+    const { runner } = fakeRunner(() => ({
+      stdout: JSON.stringify({
+        chats: [
+          { id: 'closed-newest', lastActivityAt: 300, closed: true },
+          { id: 'open-older', sessionId: 'sess-older', lastActivityAt: 100, closed: false },
+          { id: 'open-newer', lastActivityAt: 200, closed: false }
+        ]
+      })
+    }))
+    // Session-id preference applies within the fallback group.
+    await expect(new OrcaCliClient({}, runner).resolveBotSession('scout')).resolves.toBe('sess-older')
   })
 
   it('resolveBotSession fails clearly when the bot has no chats', async () => {

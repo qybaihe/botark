@@ -20,7 +20,7 @@ extra relay. One BotArk bot is bound to one Orca bot on one Orca host.
 3. In BotArk: **New bot → Orca**. BotArk runs `orca status` + `orca bot list`
    and shows the bots it found; pick one (or type its name) and continue.
    Open the bot's chat in Orca at least once — BotArk messages the bot's
-   most recent chat.
+   Home chat (never its most recent automation thread).
 
 Optional fields in the connect form:
 
@@ -72,8 +72,9 @@ commands and flags above but not the exact JSON field names. The parsers in
 `name`/`id`, `requestId`/`request_id`, `result`/`data` envelopes) and are
 pinned by fixture tests in `src/main/orca/orcaClient.test.ts`.
 
-**Before release:** capture real output from an Orca install
-(`status`, `bot list`, `bot chats`, `agent send`, `agent wait`,
+`status`, `bot list`, and `bot chats` were verified against Orca v1.4.305
+(2026-12-13) and are pinned by fixtures. **Before release:** capture real
+output for the remaining commands (`agent send`, `agent wait`,
 `agent read`), add it as fixtures, and tighten the parsers to the verified
 shapes.
 

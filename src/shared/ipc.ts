@@ -1438,6 +1438,10 @@ export interface OrcaChatInfo {
   sessionId?: string
   title?: string
   updatedAt?: string | number
+  /** Owner's Home chat (`home: true` in verified `bot chats` output). */
+  home?: boolean
+  /** Closed chats must not receive new user messages. */
+  closed?: boolean
 }
 
 export type OrcaMainEvent =
