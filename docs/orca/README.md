@@ -76,3 +76,10 @@ pinned by fixture tests in `src/main/orca/orcaClient.test.ts`.
 (`status`, `bot list`, `bot chats`, `agent send`, `agent wait`,
 `agent read`), add it as fixtures, and tighten the parsers to the verified
 shapes.
+
+## Testing a CI build
+
+The CI workflow packages macOS (and Windows) installers on pull requests
+and uploads them as run artifacts (`botark-macos-latest`, kept 3 days).
+The macOS build is unsigned: download the artifact from the workflow run,
+unzip it, and open the `.dmg`/app with right-click → Open the first time.
