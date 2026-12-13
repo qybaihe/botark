@@ -1,0 +1,130 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { OrcaMainEvent, OrcaRpcRequest, OrcaRpcResponse } from '@shared/ipc'
+import type { AdapterEvent } from '../types'
+import { OrcaAdapter } from './OrcaAdapter'
+
+describe('OrcaAdapter', () => {
+  afterEach(() => {
+    delete (globalThis as { window?: unknown }).window
+  })
+
+  function installBridge(rpcImpl: (req: OrcaRpcRequest) => Promise<OrcaRpcResponse>) {
+    const listeners = new Set<(event: OrcaMainEvent) => void>()
+    const authStatus = vi.fn().mockResolvedValue({
+      accountId: 'acc_orca1',
+      signedIn: true,
+      botName: 'scout',
+      displayName: 'scout',
+      handle: 'scout @ local'
+    })
+    const clearAuth = vi.fn().mockResolvedValue({ accountId: 'acc_orca1', signedIn: false })
+    const rpc = vi.fn(rpcImpl)
+    ;(globalThis as { window?: unknown }).window = {
+      electron: {
+        orca: {
+          authStatus,
+          clearAuth,
+          rpc,
+          onEvent: (fn: (ev: OrcaMainEvent) => void) => {
+            listeners.add(fn)
+            return () => listeners.delete(fn)
+          }
+        }
+      }
+    }
+    return {
+      rpc,
+      authStatus,
+      emit: (ev: OrcaMainEvent) => {
+        for (const fn of listeners) fn(ev)
+      }
+    }
+  }
+
+  it('connects, caches bots, sends, and emits the reply message', async () => {
+    const bridge = installBridge(async (req) => {
+      if (req.op === 'listBots') {
+        return { ok: true, data: [{ name: 'scout', model: 'anthropic/claude' }] }
+      }
+      if (req.op === 'sendMessage') {
+        bridge.emit({ type: 'accepted', accountId: req.accountId, requestId: req.requestId! })
+        bridge.emit({
+          type: 'stream',
+          accountId: req.accountId,
+          requestId: req.requestId,
+          conversationId: req.botId,
+          sessionId: 'sess-1',
+          messageId: 'm-1',
+          text: 'All green.',
+          done: true
+        })
+        return {
+          ok: true,
+          data: { messageId: 'req-1', sessionId: 'sess-1', replyText: 'All green.', noReply: false }
+        }
+      }
+      return { ok: true, data: {} }
+    })
+    const adapter = new OrcaAdapter()
+    const events: AdapterEvent[] = []
+    adapter.subscribe((event) => events.push(event))
+
+    await expect(adapter.connect('acc_orca1')).resolves.toBe('online')
+    expect(adapter.listCachedBots('acc_orca1')).toEqual([
+      { name: 'scout', model: 'anthropic/claude' }
+    ])
+    await expect(adapter.listAccounts()).resolves.toMatchObject([
+      { id: 'acc_orca1', platformId: 'orca', handle: 'scout @ local' }
+    ])
+
+    const onAccepted = vi.fn()
+    const receipt = await adapter.sendMessage({
+      accountId: 'acc_orca1',
+      conversationId: 'bot-1',
+      text: 'status?',
+      onAccepted
+    })
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(receipt).toMatchObject({ messageId: 'req-1', sessionId: 'sess-1' })
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: 'message',
+        message: expect.objectContaining({ text: 'All green.', conversationId: 'bot-1' })
+      })
+    )
+  })
+
+  it('maps a post-acceptance failure to no-reply (never re-send)', async () => {
+    const bridge = installBridge(async (req) => {
+      if (req.op === 'sendMessage') {
+        bridge.emit({ type: 'accepted', accountId: req.accountId, requestId: req.requestId! })
+        return { ok: false, status: 502, code: 'no-reply', message: 'turn refused' }
+      }
+      return { ok: true, data: [] }
+    })
+    const adapter = new OrcaAdapter()
+    await adapter.connect('acc_orca1')
+    await expect(
+      adapter.sendMessage({ accountId: 'acc_orca1', conversationId: 'bot-1', text: 'hi' })
+    ).rejects.toMatchObject({ code: 'no-reply' })
+  })
+
+  it('rejects attachments as unsupported in this slice', async () => {
+    installBridge(async () => ({ ok: true, data: [] }))
+    const adapter = new OrcaAdapter()
+    await expect(
+      adapter.sendMessage({
+        accountId: 'acc_orca1',
+        conversationId: 'bot-1',
+        text: 'see file',
+        attachments: [{ id: 'a1', name: 'x.txt', size: 1, mimeType: 'text/plain' }]
+      })
+    ).rejects.toMatchObject({ code: 'unsupported' })
+  })
+
+  it('reports offline without the Electron bridge', async () => {
+    const adapter = new OrcaAdapter()
+    await expect(adapter.connect('acc_orca1')).resolves.toBe('offline')
+    expect(adapter.getStatus('acc_orca1')).toBe('offline')
+  })
+})

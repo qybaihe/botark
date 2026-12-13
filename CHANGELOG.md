@@ -2,6 +2,12 @@
 
 All notable changes to **BotArk** (formerly BotHub) are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Native Orca bots via the `orca` CLI** (#124): new Orca platform that chats with an Orca bot on the local or a paired (`--environment`) host through the documented CLI (`bot list`, `bot chats`, `agent send`/`wait`/`read`, JSON output, no shell interpolation, no stored credentials). Connect form detects bots via `orca status`/`bot list`; accepted-before-reply semantics are preserved so a timed-out wait never re-sends. Approvals/"needs you", attachments, and streaming are follow-ups; CLI JSON schemas are parsed defensively pending verification against a real Orca install (see `docs/orca/README.md`).
+
 ## [0.20.0] - 2026-12-09
 
 ### Added

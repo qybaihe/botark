@@ -128,6 +128,14 @@ export const PLATFORM_INSPECTORS: Record<PlatformId, PlatformInspectorSpec> = {
       { id: 'memory', label: 'Memory' },
       { id: 'members', label: 'Agents' }
     ]
+  },
+  orca: {
+    platformId: 'orca',
+    displayName: 'Orca',
+    protocolLabel: 'orca CLI · local / paired host',
+    supportsWebSession: false,
+    supportsQuickNewConversation: false,
+    tabs: [{ id: 'overview', label: 'Overview' }]
   }
 }
 

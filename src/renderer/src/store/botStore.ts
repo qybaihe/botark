@@ -609,11 +609,12 @@ export const useBotStore = create<BotHubState>()(
               : platformId === 'hermes' ? bridge?.hermes
               : platformId === 'antigravity' ? bridge?.antigravity
               : platformId === 'cue' ? bridge?.cue
-              : platformId === 'ds-bot' ? bridge?.dsBot : undefined
+              : platformId === 'ds-bot' ? bridge?.dsBot
+              : platformId === 'orca' ? bridge?.orca : undefined
             await platformBridge?.clearAuth?.(accountId)
           } finally {
             if (platformId === 'grok') (adapter as { clearAuth?: (id: string) => void })?.clearAuth?.(accountId)
-            if (platformId !== 'hermes' && platformId !== 'ds-bot') {
+            if (platformId !== 'hermes' && platformId !== 'ds-bot' && platformId !== 'orca') {
               await bridge?.webViews?.clearPartition?.(accountId)
             }
           }
@@ -3133,6 +3134,7 @@ export const useBotStore = create<BotHubState>()(
         await bridge?.gemini?.clearAuth?.('*').catch(() => undefined)
         await bridge?.hermes?.clearAuth?.('*').catch(() => undefined)
         await bridge?.dsBot?.clearAuth?.('*').catch(() => undefined)
+        await bridge?.orca?.clearAuth?.('*').catch(() => undefined)
         await bridge?.muse?.clearProxyPool?.().catch(() => undefined)
         await bridge?.vault?.clearAll?.().catch(() => undefined)
         try {

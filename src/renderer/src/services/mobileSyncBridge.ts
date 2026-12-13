@@ -261,7 +261,7 @@ function buildWorkspaceSnapshot(onMediaResolved?: () => void): MobileWorkspaceSn
   const accounts: Record<string, MobileSyncedAccount> = {}
   for (const [id, acc] of Object.entries(s.accounts)) {
     // Version 1 companion clients decode platform IDs as closed enums.
-    if (acc.platformId === 'gemini') continue
+    if (acc.platformId === 'gemini' || acc.platformId === 'orca') continue
     accounts[id] = {
       id: acc.id,
       platformId: acc.platformId,
@@ -274,7 +274,7 @@ function buildWorkspaceSnapshot(onMediaResolved?: () => void): MobileWorkspaceSn
 
   const desktopOnlyBots = new Set<string>()
   const bots: MobileSyncedBot[] = s.bots.flatMap((b) => {
-    if (b.platformId === 'gemini') { desktopOnlyBots.add(b.id); return [] }
+    if (b.platformId === 'gemini' || b.platformId === 'orca') { desktopOnlyBots.add(b.id); return [] }
     const botMsgs = s.messages[b.id] ?? []
     const lastMsgAt = botMsgs.length ? botMsgs[botMsgs.length - 1]!.createdAt : b.createdAt
     return {

@@ -1375,6 +1375,114 @@ export type HermesRpcResponse =
   | { ok: true; data: unknown }
   | { ok: false; status: number; code?: string; message: string; body?: string }
 
+
+export const ORCA_CHANNELS = {
+  configure: 'bothub:orca:configure',
+  detectLocal: 'bothub:orca:detect-local',
+  authStatus: 'bothub:orca:auth-status',
+  listAccounts: 'bothub:orca:list-accounts',
+  clearAuth: 'bothub:orca:clear-auth',
+  rpc: 'bothub:orca:rpc',
+  event: 'bothub:orca:event'
+} as const
+
+/**
+ * Native Orca (orca.dev) account: one BotArk bot bound to one Orca bot on
+ * one Orca host, reached through the documented `orca` CLI in the main
+ * process. No credentials are stored: the CLI talks to the local Orca
+ * runtime (or a paired host via `environment`) under the user's own login.
+ */
+export interface OrcaConfigureRequest {
+  accountId: string
+  /** Path to the `orca` binary; empty means `orca` from PATH (`orca-ide` on Linux). */
+  binaryPath?: string
+  /** Paired Remote Orca Server name passed as `--environment <host>`; empty = local host. */
+  environment?: string
+  /** Orca bot name as shown by `orca bot list`. */
+  botName: string
+  displayName?: string
+}
+
+export interface OrcaBotInfo {
+  /** Bot name (`--bot <name>` selector). */
+  name: string
+  id?: string
+  model?: string
+  description?: string
+}
+
+export interface OrcaLocalDetection {
+  reachable: boolean
+  binaryPath: string
+  environment?: string
+  version?: string
+  bots: OrcaBotInfo[]
+  error?: string
+}
+
+export interface OrcaAuthStatus {
+  accountId: string
+  signedIn: boolean
+  binaryPath?: string
+  environment?: string
+  botName?: string
+  handle?: string
+  displayName?: string
+  version?: string
+  error?: string
+}
+
+export interface OrcaChatInfo {
+  id: string
+  /** `orca_session_id:<id>` target for `orca agent send`, when the CLI reports one. */
+  sessionId?: string
+  title?: string
+  updatedAt?: string | number
+}
+
+export type OrcaMainEvent =
+  | { type: 'accepted'; accountId: string; requestId: string }
+  | { type: 'login'; accountId: string; signedIn: true; handle?: string; displayName?: string }
+  | { type: 'login'; accountId: string; signedIn: false }
+  | {
+      type: 'stream'
+      accountId: string
+      requestId?: string
+      conversationId?: string
+      sessionId?: string
+      messageId: string
+      text: string
+      done: boolean
+    }
+  | {
+      type: 'activity'
+      accountId: string
+      requestId?: string
+      activityCode: string
+      activityText?: string
+      busy: boolean
+    }
+
+export type OrcaRpcRequest =
+  | { accountId: string; op: 'status' }
+  | { accountId: string; op: 'listBots' }
+  | { accountId: string; op: 'listChats'; botName?: string }
+  | {
+      accountId: string
+      op: 'sendMessage'
+      botId?: string
+      requestId?: string
+      sessionId?: string
+      text: string
+      /** Seconds to wait for the turn via `orca agent wait` (CLI caps at 600). */
+      waitTimeoutSeconds?: number
+    }
+  | { accountId: string; op: 'stopRun' }
+
+export type OrcaRpcResponse =
+  | { ok: true; data: unknown }
+  | { ok: false; status: number; code?: string; message: string; body?: string }
+
 export const VAULT_CHANNELS = {
   status: 'bothub:vault:status',
   getSecret: 'bothub:vault:get-secret',
@@ -1396,7 +1504,7 @@ export interface SecurityStoreAudit {
 
 export interface SecurityAccountAudit {
   accountId: string
-  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini'
+  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'orca'
   partition: string
   transportProtocol: string
   credentialIsolation: string
@@ -1423,7 +1531,7 @@ export interface SecurityVaultStatus {
 
 export interface VaultStatusRequest {
   accountId?: string
-  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini'
+  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'orca'
 }
 
 export const CUE_CHANNELS = {

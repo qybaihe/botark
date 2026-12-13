@@ -83,6 +83,14 @@ export const PLATFORMS: readonly PlatformDescriptor[] = [
     availability: 'available',
     monogram: 'DS',
     homeUrl: 'http://127.0.0.1:8797/mcp'
+  },
+  {
+    id: 'orca',
+    name: 'Orca',
+    description: 'Orca bots via the local orca CLI · chat with bots on this or a paired host',
+    availability: 'available',
+    monogram: 'Or',
+    homeUrl: 'https://orca.dev/docs/bots'
   }
 ]
 

@@ -26,6 +26,7 @@ import { findCueCallbackArg, handleCueDesktopCallbackUrl } from './cue/cueDeskto
 import { stopCueAccountWatch } from './cue/cueWatchManager'
 import { registerGeminiIpc, disposeGeminiIpc } from './gemini/geminiIpc'
 import { registerDsBotIpc } from './dsbot/dsBotIpc'
+import { registerOrcaIpc, cancelAllOrcaRuns } from './orca/orcaIpc'
 import { cancelAllDsBotRuns } from './dsbot/dsBotClient'
 import { registerMobileSyncIpc, stopMobileSyncServer } from './mobileSync/mobileSyncIpc'
 import { applyAllStoredProxies } from './muse/accountProxy'
@@ -270,6 +271,7 @@ app.on('before-quit', (event) => {
   cancelAllAntigravityRuns('*')
   disposeGeminiIpc()
   cancelAllDsBotRuns('*')
+  cancelAllOrcaRuns('*')
   stopCueAccountWatch('*')
   disposeAllMuseManagers()
   const cleanup = Promise.allSettled([
@@ -306,6 +308,7 @@ app.whenReady().then(async () => {
   registerCueIpc()
   registerGeminiIpc(() => mainWindow)
   registerDsBotIpc()
+  registerOrcaIpc()
   registerMobileSyncIpc()
   registerVaultIpc()
   registerWorkspaceIpc(() => mainWindow)

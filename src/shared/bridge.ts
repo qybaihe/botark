@@ -72,6 +72,12 @@ import type {
   DsBotMainEvent,
   DsBotRpcRequest,
   DsBotRpcResponse,
+  OrcaAuthStatus,
+  OrcaConfigureRequest,
+  OrcaLocalDetection,
+  OrcaMainEvent,
+  OrcaRpcRequest,
+  OrcaRpcResponse,
   SecurityVaultStatus,
   VaultStatusRequest
 } from './ipc'
@@ -271,6 +277,16 @@ export interface DsBotBridge {
   onEvent(listener: (event: DsBotMainEvent) => void): () => void
 }
 
+export interface OrcaBridge {
+  configure(request: OrcaConfigureRequest): Promise<OrcaAuthStatus>
+  detectLocal(request?: { binaryPath?: string; environment?: string }): Promise<OrcaLocalDetection>
+  authStatus(accountId: string): Promise<OrcaAuthStatus>
+  listAccounts(): Promise<OrcaAuthStatus[]>
+  clearAuth(accountId: string): Promise<OrcaAuthStatus>
+  rpc(request: OrcaRpcRequest): Promise<OrcaRpcResponse>
+  onEvent(listener: (event: OrcaMainEvent) => void): () => void
+}
+
 export interface MobileSyncBridge {
   getState(): Promise<MobileSyncStateView>
   start(): Promise<MobileSyncStateView>
@@ -320,6 +336,7 @@ export interface BotHubBridge {
   readonly antigravity: AntigravityBridge
   readonly cue?: CueBridge
   readonly dsBot?: DsBotBridge
+  readonly orca?: OrcaBridge
   readonly mobileSync?: MobileSyncBridge
   readonly slack?: SlackBridge
   readonly workspace?: WorkspaceBridge

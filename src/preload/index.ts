@@ -16,6 +16,7 @@ import {
   GROK_CHANNELS,
   HARK_CHANNELS,
   HERMES_CHANNELS,
+  ORCA_CHANNELS,
   MUSE_CHANNELS,
   UPDATE_CHANNELS,
   VAULT_CHANNELS,
@@ -27,6 +28,7 @@ import {
   type GrokMainEvent,
   type HarkMainEvent,
   type HermesMainEvent,
+  type OrcaMainEvent,
   type MuseMainEvent,
   type UpdateStatusEvent
 } from '@shared/ipc'
@@ -246,6 +248,19 @@ const bridge: BotHubBridge = {
       const handler = (_event: unknown, payload: DsBotMainEvent) => listener(payload)
       ipcRenderer.on(DS_BOT_CHANNELS.event, handler)
       return () => ipcRenderer.removeListener(DS_BOT_CHANNELS.event, handler)
+    }
+  },
+  orca: {
+    configure: (request) => ipcRenderer.invoke(ORCA_CHANNELS.configure, request),
+    detectLocal: (request) => ipcRenderer.invoke(ORCA_CHANNELS.detectLocal, request),
+    authStatus: (accountId) => ipcRenderer.invoke(ORCA_CHANNELS.authStatus, accountId),
+    listAccounts: () => ipcRenderer.invoke(ORCA_CHANNELS.listAccounts),
+    clearAuth: (accountId) => ipcRenderer.invoke(ORCA_CHANNELS.clearAuth, accountId),
+    rpc: (request) => ipcRenderer.invoke(ORCA_CHANNELS.rpc, request),
+    onEvent: (listener) => {
+      const handler = (_event: unknown, payload: OrcaMainEvent) => listener(payload)
+      ipcRenderer.on(ORCA_CHANNELS.event, handler)
+      return () => ipcRenderer.removeListener(ORCA_CHANNELS.event, handler)
     }
   },
   slack: {

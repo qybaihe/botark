@@ -1,0 +1,78 @@
+# Orca bots in BotArk (native `orca` CLI adapter)
+
+BotArk can chat with [Orca](https://orca.dev/docs/bots) bots through the
+documented `orca` CLI — no reverse-engineered WebSocket protocol and no
+extra relay. One BotArk bot is bound to one Orca bot on one Orca host.
+
+## Setup
+
+1. Install Orca and create a bot (Orca sidebar → **Bots** → **+**).
+2. Register the CLI: Orca **Settings → General → Orca CLI**, then verify in
+   a terminal:
+
+   ```bash
+   command -v orca        # Linux: command -v orca-ide
+   orca status --json
+   orca bot list --json
+   ```
+
+   Orca must be running (or start it headless with `orca serve`).
+3. In BotArk: **New bot → Orca**. BotArk runs `orca status` + `orca bot list`
+   and shows the bots it found; pick one (or type its name) and continue.
+   Open the bot's chat in Orca at least once — BotArk messages the bot's
+   most recent chat.
+
+Optional fields in the connect form:
+
+- **Paired host (`--environment`)**: name of a paired
+  [Remote Orca Server](https://orca.dev/docs/remote-servers) (e.g. over
+  Tailscale). Empty means the local Orca runtime.
+- **Binary path**: full path to the `orca` executable if it is not on
+  `PATH` (on Linux the default name is `orca-ide`).
+
+No credentials are entered or stored in BotArk. The CLI talks to the Orca
+runtime under your own login; account config (binary path, host, bot name)
+is kept in `orca-accounts.json` in BotArk's user-data directory.
+
+## How a message flows
+
+All commands run in the Electron main process via `execFile` with an
+argument array (never a shell), always with `--json`:
+
+| Step | Command |
+| :--- | :--- |
+| Detect / connect | `orca status --json`, `orca bot list --json` |
+| Find the bot's chat | `orca bot chats --bot <name> --json` |
+| Send | `orca agent send orca_session_id:<id> "<text>" --json` |
+| Wait for the turn | `orca agent wait <request-id> --timeout <seconds> --json` |
+| Read the reply | `orca agent read orca_session_id:<id> --json` |
+
+`agent send` reporting acceptance is surfaced to the UI immediately; a
+later wait/read failure is reported as "accepted, no reply" so the message
+is never silently re-sent. A `timed_out` wait likewise resolves as
+no-reply rather than an error.
+
+## Limitations (first slice)
+
+- **Approvals / "needs you"** are not exposed by the documented CLI
+  surface yet; answer them in the Orca app. This is the main follow-up.
+- **Attachments** are not supported (text only).
+- Replies are not streamed token-by-token; the full reply appears when the
+  turn finishes (`agent wait` + `agent read`).
+- One Orca bot per BotArk bot; add the platform again for another bot/host.
+- Orca bots are desktop-only in BotArk (not synced to the mobile
+  companions, whose platform enum is closed in protocol v1).
+
+## Schema verification TODO
+
+The [CLI reference](https://orca.dev/docs/cli/reference) documents the
+commands and flags above but not the exact JSON field names. The parsers in
+`src/main/orca/orcaClient.ts` therefore accept the plausible variants
+(bare arrays, `{ bots: [...] }` / `{ chats: [...] }` wrappers,
+`name`/`id`, `requestId`/`request_id`, `result`/`data` envelopes) and are
+pinned by fixture tests in `src/main/orca/orcaClient.test.ts`.
+
+**Before release:** capture real output from an Orca install
+(`status`, `bot list`, `bot chats`, `agent send`, `agent wait`,
+`agent read`), add it as fixtures, and tighten the parsers to the verified
+shapes.

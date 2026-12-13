@@ -45,7 +45,8 @@ const PLATFORM_LOGIN_LABELS: Record<PlatformId, string> = {
   hermes: '配置 Hermes 连接',
   antigravity: '使用 Antigravity 登录',
   cue: '使用 Cue 登录',
-  'ds-bot': '配置 DS Bot 连接'
+  'ds-bot': '配置 DS Bot 连接',
+  orca: '配置 Orca 连接'
 }
 
 function ConversationIntro({
