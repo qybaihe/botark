@@ -3,6 +3,7 @@ import {
   OrcaCliClient,
   OrcaCliError,
   defaultOrcaBinary,
+  resolveOrcaBinary,
   parseOrcaBotList,
   parseOrcaChatList,
   parseOrcaReadReply,
@@ -129,6 +130,20 @@ describe('OrcaCliClient', () => {
     expect(defaultOrcaBinary('darwin')).toBe('orca')
     expect(defaultOrcaBinary('win32')).toBe('orca')
     expect(defaultOrcaBinary('linux')).toBe('orca-ide')
+  })
+
+  it('probes well-known locations when no binary path is set (GUI PATH)', () => {
+    const only = (path: string) => (candidate: string) => candidate === path
+    expect(resolveOrcaBinary({}, only('/usr/local/bin/orca'), 'darwin', '/Users/r')).toBe(
+      '/usr/local/bin/orca'
+    )
+    expect(
+      resolveOrcaBinary({}, only('/Users/r/.local/bin/orca'), 'darwin', '/Users/r')
+    ).toBe('/Users/r/.local/bin/orca')
+    expect(resolveOrcaBinary({}, () => false, 'darwin', '/Users/r')).toBe('orca')
+    expect(resolveOrcaBinary({ binaryPath: ' /opt/orca ' }, () => true, 'darwin', '/Users/r')).toBe(
+      '/opt/orca'
+    )
   })
 
   it('runs bot list with --json and --environment, without a shell', async () => {

@@ -24,6 +24,9 @@
  * a real install is available, capture its output and tighten these parsers.
  */
 import { execFile } from 'node:child_process'
+import { accessSync, constants } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { OrcaBotInfo, OrcaChatInfo } from '@shared/ipc'
 
 export interface OrcaClientConfig {
@@ -115,9 +118,43 @@ export function defaultOrcaBinary(platform: string = process.platform): string {
   return platform === 'linux' ? 'orca-ide' : 'orca'
 }
 
-export function resolveOrcaBinary(config: OrcaClientConfig): string {
+/**
+ * Well-known install locations probed when no explicit binary path is set.
+ * GUI apps launched from Finder/Dock inherit a minimal PATH that usually
+ * excludes ~/.local/bin (where Orca registers its macOS shim) and
+ * /usr/local/bin / /opt/homebrew/bin, so a bare `orca` lookup fails even
+ * though the CLI is installed.
+ */
+export function orcaBinaryCandidates(
+  platform: string = process.platform,
+  home: string = homedir()
+): string[] {
+  const name = defaultOrcaBinary(platform)
+  if (platform === 'win32') return []
+  return [join(home, '.local', 'bin', name), `/usr/local/bin/${name}`, `/opt/homebrew/bin/${name}`]
+}
+
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function resolveOrcaBinary(
+  config: OrcaClientConfig,
+  probe: (path: string) => boolean = isExecutable,
+  platform: string = process.platform,
+  home: string = homedir()
+): string {
   const trimmed = config.binaryPath?.trim()
-  return trimmed || defaultOrcaBinary()
+  if (trimmed) return trimmed
+  for (const candidate of orcaBinaryCandidates(platform, home)) {
+    if (probe(candidate)) return candidate
+  }
+  return defaultOrcaBinary(platform)
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
