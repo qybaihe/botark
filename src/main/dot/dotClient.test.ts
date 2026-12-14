@@ -10,8 +10,10 @@ import {
   ensureCelsiusWatcher,
   ensureRoomPoller,
   isDotCelsiusLive,
+  registerDotRoomAttachment,
   sendAndWatchDotRoomReply,
-  streamDotNativeTurn
+  streamDotNativeTurn,
+  uploadDotRoomAttachment
 } from './dotClient'
 
 const { sockets, hooks, FakeWebSocket } = vi.hoisted(() => {
@@ -143,6 +145,71 @@ function seedAccount(accountId: string, refreshToken?: string) {
     mode: 'dot'
   })
 }
+
+describe('Dot room attachment upload', () => {
+  it('registers the picture in its destination room before sending a file reference', async () => {
+    const accountId = 'dot_room_upload'
+    seedAccount(accountId)
+    const dataBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCXsAAAAASUVORK5CYII='
+    vi.mocked(proxyFetch).mockImplementation(async (_proxy, url, init) => {
+      expect(url).toMatch(/\/messaging\/rooms\/room-1\/files$/)
+      expect(init?.method).toBe('POST')
+      expect(new Headers(init?.headers).get('content-type')).toMatch(/^multipart\/form-data; boundary=/)
+      const form = await new Response(init?.body, { headers: init?.headers }).formData()
+      const file = form.get('file') as File
+      expect(file.name).toBe('test.png')
+      expect(file.type).toBe('image/png')
+      expect(Buffer.from(await file.arrayBuffer())).toEqual(Buffer.from(dataBase64, 'base64'))
+      return Response.json({ id: 'CalpicoFile_test', status: 'completed' })
+    })
+    await expect(registerDotRoomAttachment(accountId, 'room-1', {
+      name: 'test.png', mimeType: 'image/png', dataBase64
+    })).resolves.toEqual({ type: 'file', file_id: 'CalpicoFile_test' })
+  })
+
+  it.each([
+    ['files.oaiusercontent.com', true],
+    ['sdmntprkoreacentral.oaiusercontent.com', true],
+    ['fixture.blob.core.windows.net', true],
+    ['storage.example.test', false],
+    ['files.oaiusercontent.com.example.test', false]
+  ])('sends the storage type expected by %s', async (host, requiresBlockBlob) => {
+    const accountId = 'dot_upload'
+    seedAccount(accountId)
+    const file = {
+      name: 'test.png', mimeType: 'image/png',
+      dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCXsAAAAASUVORK5CYII='
+    }
+    const uploadUrl = `https://${host}/upload`
+    const requests: string[] = []
+    vi.mocked(proxyFetch).mockImplementation(async (_proxy, url, init) => {
+      if (url === uploadUrl && init?.method === 'PUT') {
+        requests.push('put')
+        const headers = new Headers(init.headers)
+        expect(headers.get('Content-Type')).toBe('image/png')
+        expect(headers.has('Authorization')).toBe(false)
+        expect(Buffer.from(init.body as Uint8Array)).toEqual(Buffer.from(file.dataBase64, 'base64'))
+        if ((headers.get('x-ms-blob-type') === 'BlockBlob') !== requiresBlockBlob) {
+          return new Response(null, { status: 400, headers: { 'x-ms-error-code': 'MissingRequiredHeader' } })
+        }
+        return new Response(null, { status: 201 })
+      }
+      if (url.endsWith('/files') && init?.method === 'POST') {
+        requests.push('initialize')
+        return Response.json({ file_id: 'file_test', upload_url: uploadUrl })
+      }
+      if (url.endsWith('/files/file_test/uploaded') && init?.method === 'POST') {
+        requests.push('finalize')
+        return Response.json({ ok: true })
+      }
+      throw new Error(`Unexpected test URL: ${url}`)
+    })
+    await expect(uploadDotRoomAttachment(accountId, file)).resolves.toMatchObject({
+      type: 'file', file_id: 'file_test', file: { mime_type: 'image/png' }
+    })
+    expect(requests).toEqual(['initialize', 'put', 'finalize'])
+  })
+})
 
 describe('Dot background stream lifecycle', () => {
   it('backs off exponentially on transient Celsius discovery failures and stops on 401', async () => {
