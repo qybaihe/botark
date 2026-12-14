@@ -1,6 +1,7 @@
 import { shallow } from 'zustand/shallow'
 import type { IncomingMessage } from '@adapters/types'
 import type { MuseHistoryMessageView } from '@shared/ipc'
+import { orcaHistoryHash } from '@shared/orcaHistory'
 import { asArray, asObj, str, trimStr } from '@shared/parse'
 import type { Bot, ChatMediaPart, ChatMessage } from '@/types'
 import { SEND_STILL_PENDING_TEXT } from './delivery'
@@ -196,6 +197,84 @@ export function orcaHistory(
       createdAt,
       delivery: m.role === 'user' ? ('sent' as const) : undefined
     }
+  })
+}
+
+function matchesHydratedOrcaMessage(prev: ChatMessage, item: ChatMessage, sessionId?: string): boolean {
+  if (prev.role !== item.role || prev.text !== item.text) return false
+  if (prev.id.startsWith('orca_h_')) {
+    if (!sessionId) return prev.id === item.id
+    const hash = orcaHistoryHash(sessionId, item.role === 'user' ? 'user' : 'assistant', item.text)
+    return prev.id.startsWith(`orca_h_${hash}_`)
+  }
+  return prev.id === item.id
+}
+
+/**
+ * Reconcile provisional window-local Orca history ids against previously
+ * hydrated messages.
+ *
+ * `orca agent read --limit 100` returns the newest entries only, so main's
+ * occurrence counter starts at 0 for each `(role, text)` inside that window.
+ * When an older identical message (e.g. "ok") slides off the front, the newer
+ * one would otherwise be renumbered `_1 -> _0` and collide with the older
+ * stored message. Because the transcript is append-only, the previously seen
+ * part of `hydrated` is always a suffix of `prev`; aligning that suffix keeps
+ * existing ids/timestamps intact and assigns monotonically increasing
+ * occurrence numbers only to genuinely new tail entries.
+ */
+export function reconcileOrcaHistory(
+  hydrated: ChatMessage[],
+  existing: ChatMessage[],
+  accountId: string,
+  sessionId?: string
+): ChatMessage[] {
+  if (hydrated.length === 0) return hydrated
+  const prev = existing.filter((m) => m.accountId === accountId && m.id.startsWith('orca_'))
+  let overlap = 0
+  const maxOverlap = Math.min(hydrated.length, prev.length)
+  for (let k = 1; k <= maxOverlap; k++) {
+    let matches = true
+    for (let i = 0; i < k; i++) {
+      if (!matchesHydratedOrcaMessage(prev[prev.length - k + i]!, hydrated[i]!, sessionId)) {
+        matches = false
+        break
+      }
+    }
+    if (matches) overlap = k
+  }
+
+  const nextOccurrence = new Map<string, number>()
+  const occurrenceFor = (hash: string): number => {
+    let next = nextOccurrence.get(hash)
+    if (next === undefined) {
+      next = 0
+      const prefix = `orca_h_${hash}_`
+      for (const m of existing) {
+        if (m.accountId !== accountId || !m.id.startsWith(prefix)) continue
+        const n = Number(m.id.slice(prefix.length))
+        if (Number.isInteger(n) && n >= next) next = n + 1
+      }
+    }
+    nextOccurrence.set(hash, next + 1)
+    return next
+  }
+
+  let prevCreatedAt: number | undefined
+  return hydrated.map((item, idx) => {
+    if (idx < overlap) {
+      const known = prev[prev.length - overlap + idx]!
+      prevCreatedAt = known.createdAt
+      return { ...item, id: known.id, createdAt: known.createdAt }
+    }
+    let id = item.id
+    if (sessionId && item.id.startsWith('orca_h_')) {
+      const hash = orcaHistoryHash(sessionId, item.role === 'user' ? 'user' : 'assistant', item.text)
+      id = `orca_h_${hash}_${occurrenceFor(hash)}`
+    }
+    const createdAt = Math.max(item.createdAt, (prevCreatedAt ?? 0) + 1)
+    prevCreatedAt = createdAt
+    return { ...item, id, createdAt }
   })
 }
 
@@ -430,6 +509,7 @@ export function mergeHydratedMessages(
       localMsg.delivery === 'sending' ||
       localMsg.delivery === 'accepted' ||
       localMsg.delivery === 'failed' ||
+      (localMsg.id.startsWith('orca_') && localMsg.createdAt < earliestHydratedTs) ||
       localMsg.createdAt < earliestHydratedTs - 1000 ||
       localMsg.createdAt > latestHydratedTs + 1000
     ) {

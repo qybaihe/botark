@@ -247,6 +247,15 @@ export function refusesRoomFrame(platform: PlatformId): boolean {
   return platform === 'hark'
 }
 
+/**
+ * Orca bots message a single personal Home chat via the CLI; injecting room
+ * transcripts and `[TOOL]` instructions there would pollute the owner's Home
+ * conversation, so Orca stays 1-1 only in this slice.
+ */
+export function supportsCollabRooms(platform: PlatformId): boolean {
+  return platform !== 'orca'
+}
+
 export function turnPrompt(room: CollabRoom, member: RoomMember, trigger?: RoomMessage): string {
   const isCoordinator = member.botId === room.coordinatorId
   const plainAssistant = refusesRoomFrame(member.platform) && !isCoordinator

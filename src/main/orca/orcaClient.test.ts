@@ -1,8 +1,17 @@
-import { describe, expect, it, vi } from 'vitest'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import {
+  ORCA_HISTORY_LIMIT,
+  ORCA_READ_LIMIT,
   OrcaCliClient,
   OrcaCliError,
+  assertSafeOrcaArg,
   defaultOrcaBinary,
+  extractOrcaTurnReply,
+  formatOrcaCommand,
+  isExecutableFile,
   resolveOrcaBinary,
   parseOrcaBotList,
   parseOrcaChatList,
@@ -10,6 +19,7 @@ import {
   parseOrcaReadReply,
   parseOrcaSendReceipt,
   parseOrcaStatus,
+  parseOrcaTranscriptEntries,
   parseOrcaWait,
   type OrcaRunner
 } from './orcaClient'
@@ -314,7 +324,7 @@ describe('verified Orca v1.4.305 envelope', () => {
     expect(history.sessionId).toBe('chat-home')
     expect(history.messages.map((m) => m.text)).toEqual(['status?', 'All green.'])
     expect(calls[1]?.args).toEqual([
-      'agent', 'read', 'orca_session_id:chat-home', '--environment', 'mini', '--json'
+      'agent', 'read', 'orca_session_id:chat-home', '--limit', '100', '--environment', 'mini', '--json'
     ])
   })
 })
@@ -342,12 +352,12 @@ describe('OrcaCliClient', () => {
 
   it('runs bot list with --json and --environment, without a shell', async () => {
     const { runner, calls } = fakeRunner(() => ({ stdout: JSON.stringify([{ name: 'scout' }]) }))
-    const client = new OrcaCliClient({ binaryPath: '/opt/orca', environment: 'mac-mini' }, runner)
+    const client = new OrcaCliClient({ binaryPath: 'orca', environment: 'mac-mini' }, runner)
     await expect(client.listBots()).resolves.toEqual([
       { name: 'scout', id: undefined, model: undefined, description: undefined }
     ])
     expect(calls).toEqual([
-      { binary: '/opt/orca', args: ['bot', 'list', '--environment', 'mac-mini', '--json'] }
+      { binary: 'orca', args: ['bot', 'list', '--environment', 'mac-mini', '--json'] }
     ])
   })
 
@@ -517,5 +527,229 @@ describe('OrcaCliClient', () => {
     await expect(new OrcaCliClient({}, runner).resolveBotSession('scout')).rejects.toMatchObject({
       code: 'no-chat'
     })
+  })
+})
+
+
+describe('Orca CLI hardening & verified v1.4.309 schemas', () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'botark-orca-test-'))
+  afterAll(() => rmSync(tempDir, { recursive: true, force: true }))
+
+  it('caps history and read limits at the CLI maximum of 100', () => {
+    expect(ORCA_READ_LIMIT).toBe(100)
+    expect(ORCA_HISTORY_LIMIT).toBe(100)
+  })
+
+  it('rejects ---prefixed bot names, environments, session ids, and message texts before spawning', async () => {
+    expect(() => assertSafeOrcaArg('--help', 'Orca Bot 名称')).toThrowError(OrcaCliError)
+    expect(() => assertSafeOrcaArg('  ', 'Orca Bot 名称')).toThrowError(OrcaCliError)
+
+    const { runner, calls } = fakeRunner(() => ({ stdout: '{}' }))
+    await expect(new OrcaCliClient({}, runner).listChats('--help')).rejects.toMatchObject({
+      code: 'invalid-input'
+    })
+    await expect(
+      new OrcaCliClient({ environment: '--json' }, runner).listBots()
+    ).rejects.toMatchObject({ code: 'invalid-input' })
+    await expect(
+      new OrcaCliClient({ environment: '--environment --now' }, runner).listBots()
+    ).rejects.toMatchObject({ code: 'invalid-input' })
+    for (const text of ['--now', '--help', '--environment']) {
+      await expect(
+        new OrcaCliClient({}, runner).sendAndWait({ botName: 'scout', sessionId: 's1', text })
+      ).rejects.toMatchObject({ code: 'invalid-input' })
+    }
+    await expect(
+      new OrcaCliClient({}, runner).sendAndWait({ botName: 'scout', sessionId: '--help', text: 'hi' })
+    ).rejects.toMatchObject({ code: 'invalid-input' })
+    expect(calls).toEqual([])
+  })
+
+  it('validates explicit binaryPath as an executable file and expands ~/', async () => {
+    const execPath = join(tempDir, 'orca-bin')
+    writeFileSync(execPath, '#!/bin/sh\nexit 0\n')
+    chmodSync(execPath, 0o755)
+    const plainPath = join(tempDir, 'not-exec')
+    writeFileSync(plainPath, 'plain')
+
+    expect(isExecutableFile(execPath)).toBe(true)
+    expect(isExecutableFile(tempDir)).toBe(false)
+    if (process.platform !== 'win32') expect(isExecutableFile(plainPath)).toBe(false)
+    expect(isExecutableFile(join(tempDir, 'missing'))).toBe(false)
+
+    expect(() => resolveOrcaBinary({ binaryPath: tempDir })).toThrowError(
+      expect.objectContaining({ code: 'cli-missing' })
+    )
+    expect(() => resolveOrcaBinary({ binaryPath: join(tempDir, 'missing') })).toThrowError(
+      expect.objectContaining({ code: 'cli-missing' })
+    )
+    expect(() => resolveOrcaBinary({ binaryPath: '--help' })).toThrowError(
+      expect.objectContaining({ code: 'invalid-input' })
+    )
+    expect(resolveOrcaBinary({ binaryPath: '~/bin/orca' }, () => true, 'darwin', '/Users/test')).toBe(
+      '/Users/test/bin/orca'
+    )
+
+    const { runner, calls } = fakeRunner(() => ({ stdout: '{"ok":true,"result":{}}' }))
+    await new OrcaCliClient({ binaryPath: execPath }, runner).status()
+    expect(calls[0]?.binary).toBe(execPath)
+  })
+
+  it('redacts outbound message text from error strings and extracts nested error.message', async () => {
+    const secret = 'SUPER_SECRET_PROMPT --token=abc123'
+    expect(formatOrcaCommand('/bin/orca', ['agent', 'send', 'orca_session_id:s1', secret, '--json'])).toBe(
+      '/bin/orca agent send orca_session_id:s1 <message redacted> --json'
+    )
+    expect(formatOrcaCommand('/bin/orca', ['agent', 'send', '--id', 's1', '--text', secret, '--json'])).toBe(
+      '/bin/orca agent send --id s1 --text <message redacted> --json'
+    )
+
+    const { runner: failRunner } = fakeRunner((args) => {
+      if (args[1] === 'read') return { stdout: '{"ok":true,"result":{"entries":[]}}' }
+      return {
+        stdout: JSON.stringify({
+          id: 'local',
+          ok: false,
+          error: { code: 'agent_unknown', message: 'No agent on this Orca' }
+        }),
+        exitCode: 1
+      }
+    })
+    const failure = await new OrcaCliClient({}, failRunner)
+      .sendAndWait({ botName: 'scout', sessionId: 's1', text: secret })
+      .catch((err: unknown) => err)
+    expect(failure).toBeInstanceOf(OrcaCliError)
+    expect((failure as Error).message).toContain('No agent on this Orca')
+    expect((failure as Error).message).not.toContain(secret)
+    expect((failure as Error).message).toContain('<message redacted>')
+
+    const { runner: junkRunner } = fakeRunner((args) =>
+      args[1] === 'read' ? { stdout: '{"ok":true,"result":{"entries":[]}}' } : { stdout: 'plain help text' }
+    )
+    const junk = await new OrcaCliClient({}, junkRunner)
+      .sendAndWait({ botName: 'scout', sessionId: 's1', text: secret })
+      .catch((err: unknown) => err)
+    expect(junk).toMatchObject({ code: 'invalid-json' })
+    expect((junk as Error).message).not.toContain(secret)
+  })
+
+  it('parses the verified v1.4.309 agent wait envelope and shared/success reasons', () => {
+    // Captured from `orca agent wait 00000000-0000-0000-0000-000000000000 --timeout 1 --json` (exit 1).
+    const unprovenFixture = {
+      id: '1e4e16e7-63af-4361-9307-a8ea79c5387d',
+      ok: true,
+      result: {
+        requestId: '00000000-0000-0000-0000-000000000000',
+        status: 'unproven',
+        reason: 'receipt_unavailable'
+      },
+      _meta: { runtimeId: '04bf7235-7b13-4d3d-92b5-e4e63756b229' }
+    }
+    expect(parseOrcaWait(unprovenFixture, 1)).toEqual({
+      outcome: 'unproven',
+      answered: false,
+      detail: 'receipt_unavailable',
+      replyText: undefined
+    })
+    expect(parseOrcaWait({ ok: true, result: { status: 'done', reason: 'shared' } }, 0)).toMatchObject({
+      outcome: 'done',
+      answered: false,
+      detail: 'shared'
+    })
+    expect(parseOrcaWait({ ok: true, result: { status: 'done', reason: 'success' } }, 0)).toMatchObject({
+      outcome: 'done',
+      answered: true,
+      detail: 'success'
+    })
+    expect(parseOrcaWait({ ok: true, result: { status: 'timed_out' } }, 2)).toMatchObject({
+      outcome: 'timed_out',
+      answered: false
+    })
+  })
+
+  it('accepts an identical consecutive assistant reply by transcript position, not string inequality', async () => {
+    let readCount = 0
+    const { runner } = fakeRunner((args) => {
+      if (args[1] === 'read') {
+        readCount += 1
+        const entries =
+          readCount === 1
+            ? [
+                { kind: 'message', role: 'user', text: 'hi' },
+                { kind: 'message', role: 'assistant', text: 'OK.' }
+              ]
+            : [
+                { kind: 'message', role: 'user', text: 'hi' },
+                { kind: 'message', role: 'assistant', text: 'OK.' },
+                { kind: 'message', role: 'user', text: 'hi' },
+                { kind: 'message', role: 'assistant', text: 'OK.' }
+              ]
+        return { stdout: JSON.stringify({ ok: true, result: { entries } }) }
+      }
+      if (args[1] === 'send') {
+        return { stdout: JSON.stringify({ ok: true, result: { receipt: { requestId: 'r-same' } } }) }
+      }
+      if (args[1] === 'wait') {
+        return { stdout: JSON.stringify({ ok: true, result: { status: 'done', reason: 'success' } }) }
+      }
+      throw new Error(`unexpected ${args.join(' ')}`)
+    })
+    const result = await new OrcaCliClient({}, runner).sendAndWait({
+      botName: 'scout',
+      sessionId: 's1',
+      text: 'hi'
+    })
+    expect(result).toMatchObject({ replyText: 'OK.', noReply: false, waitOutcome: 'done' })
+  })
+
+  it('does not read back transcript replies for unproven or shared wait outcomes', async () => {
+    for (const [status, reason, exitCode] of [
+      ['unproven', 'receipt_unavailable', 1],
+      ['done', 'shared', 0]
+    ] as const) {
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[1] === 'read') {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: { entries: [{ kind: 'message', role: 'assistant', text: 'Earlier' }] }
+            })
+          }
+        }
+        if (args[1] === 'send') {
+          return { stdout: JSON.stringify({ ok: true, result: { receipt: { requestId: 'r-unproven' } } }) }
+        }
+        if (args[1] === 'wait') {
+          return { stdout: JSON.stringify({ ok: true, result: { status, reason } }), exitCode }
+        }
+        throw new Error(`unexpected ${args.join(' ')}`)
+      })
+      const result = await new OrcaCliClient({}, runner).sendAndWait({
+        botName: 'scout',
+        sessionId: 's1',
+        text: 'hi'
+      })
+      expect(result.noReply).toBe(true)
+      expect(result.replyText).toBeUndefined()
+      expect(calls.filter((c) => c.args[1] === 'read')).toHaveLength(1)
+    }
+  })
+
+  it('never returns an earlier assistant reply when the sent user message has no answer yet', () => {
+    const baseline = parseOrcaTranscriptEntries({
+      entries: [
+        { kind: 'message', role: 'user', text: 'first' },
+        { kind: 'message', role: 'assistant', text: 'old reply' }
+      ]
+    })
+    const after = {
+      entries: [
+        { kind: 'message', role: 'user', text: 'first' },
+        { kind: 'message', role: 'assistant', text: 'old reply' },
+        { kind: 'message', role: 'user', text: 'second' }
+      ]
+    }
+    expect(extractOrcaTurnReply(baseline, after, 'second')).toBeUndefined()
+    expect(extractOrcaTurnReply(undefined, after, 'second')).toBeUndefined()
   })
 })

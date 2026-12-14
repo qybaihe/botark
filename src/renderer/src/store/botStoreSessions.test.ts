@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HermesAdapter } from '@adapters/hermes/HermesAdapter'
+import { OrcaAdapter } from '@adapters/orca/OrcaAdapter'
 import { adapterRegistry } from '@adapters/registry'
+import { orcaHistoryHash } from '@shared/orcaHistory'
 import type { PlatformAdapter, PlatformId, SendReceipt } from '@adapters/types'
 import type { Bot, BotAccount, ChatMediaPart, ChatMessage } from '@/types'
 import { disambiguateGrokBotName, grokNamesForOtherAccounts, materializeAccounts, newCueBotName, syncedCueBotName, uniqueGroupName } from './botNaming'
@@ -8,7 +10,7 @@ import { cancelPlatformTurn, flushWorkspacePersistence, poolAccountIds, PROXY_PO
 import { SEND_HARD_TIMEOUT_MS, SEND_STILL_PENDING_TEXT, SEND_TIMEOUT_TEXT } from './delivery'
 import {
   antigravityHistory, cueHistory, dotHistory, grokHistory, harkHistory, hermesHistory, mergeHydratedMessages, orcaHistory,
-  mergeIncomingReply, mergeReplyDelta, museHistory, sameChatMessage
+  mergeIncomingReply, mergeReplyDelta, museHistory, reconcileOrcaHistory, sameChatMessage
 } from './historyNormalizers'
 
 function deferred<T>() {
@@ -180,6 +182,69 @@ describe('history normalizers', () => {
     vi.restoreAllMocks()
   })
 
+  it('reconciles Orca sliding-window history so repeated "ok" messages never collide or duplicate', () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(10_000)
+    const sessionId = 'chat-home'
+    const okHash = orcaHistoryHash(sessionId, 'user', 'ok')
+    // Simulate main's window-local occurrence numbering as the newest-3 window slides.
+    const windowIds = (rows: Array<{ role: 'user' | 'assistant'; text: string }>) => {
+      const counts = new Map<string, number>()
+      return rows.map((r) => {
+        const hash = orcaHistoryHash(sessionId, r.role, r.text)
+        const n = counts.get(hash) ?? 0
+        counts.set(hash, n + 1)
+        return { id: `orca_h_${hash}_${n}`, role: r.role, text: r.text }
+      })
+    }
+
+    const w1 = orcaHistory(windowIds([
+      { role: 'user', text: 'ok' },
+      { role: 'assistant', text: 'hi' },
+      { role: 'user', text: 'ok' }
+    ]), botId, accountId)!
+    let merged = mergeHydratedMessages([], reconcileOrcaHistory(w1, [], accountId, sessionId))
+    expect(merged.map((m) => m.id)).toEqual([
+      `orca_h_${okHash}_0`,
+      `orca_h_${orcaHistoryHash(sessionId, 'assistant', 'hi')}_0`,
+      `orca_h_${okHash}_1`
+    ])
+
+    // Window slides: first "ok" falls off; main provisionally renumbers second "ok" to _0.
+    nowSpy.mockReturnValue(11_000)
+    const w2 = orcaHistory(windowIds([
+      { role: 'assistant', text: 'hi' },
+      { role: 'user', text: 'ok' },
+      { role: 'assistant', text: 'there' }
+    ]), botId, accountId)!
+    merged = mergeHydratedMessages(merged, reconcileOrcaHistory(w2, merged, accountId, sessionId))
+    expect(merged.map((m) => m.id)).toEqual([
+      `orca_h_${okHash}_0`,
+      `orca_h_${orcaHistoryHash(sessionId, 'assistant', 'hi')}_0`,
+      `orca_h_${okHash}_1`,
+      `orca_h_${orcaHistoryHash(sessionId, 'assistant', 'there')}_0`
+    ])
+
+    // Window slides again and a brand-new "ok" arrives at the tail: it must get _2, never reuse _0/_1.
+    nowSpy.mockReturnValue(12_000)
+    const w3 = orcaHistory(windowIds([
+      { role: 'user', text: 'ok' },
+      { role: 'assistant', text: 'there' },
+      { role: 'user', text: 'ok' }
+    ]), botId, accountId)!
+    merged = mergeHydratedMessages(merged, reconcileOrcaHistory(w3, merged, accountId, sessionId))
+    expect(merged.map((m) => m.text)).toEqual(['ok', 'hi', 'ok', 'there', 'ok'])
+    expect(merged.map((m) => m.id)).toEqual([
+      `orca_h_${okHash}_0`,
+      `orca_h_${orcaHistoryHash(sessionId, 'assistant', 'hi')}_0`,
+      `orca_h_${okHash}_1`,
+      `orca_h_${orcaHistoryHash(sessionId, 'assistant', 'there')}_0`,
+      `orca_h_${okHash}_2`
+    ])
+    expect(new Set(merged.map((m) => m.id)).size).toBe(5)
+    expect(merged.map((m) => m.createdAt)).toEqual([...merged.map((m) => m.createdAt)].sort((a, b) => a - b))
+    vi.restoreAllMocks()
+  })
+
   it('distinguishes missing Grok history from an empty transcript and preserves row coercions', () => {
     expect(grokHistory({}, botId, accountId, 'agent')).toBeUndefined()
     expect(grokHistory({ hydrated: [] }, botId, accountId, 'agent')).toEqual([])
@@ -282,6 +347,41 @@ describe('platform cancellation', () => {
     })
     expect(dot).toHaveBeenCalledExactlyOnceWith({ accountId: bot.activeAccountId, op: 'cancelTurn' })
     expect(antigravity).toHaveBeenCalledExactlyOnceWith(bot.activeAccountId)
+  })
+
+  it('wires Orca stopRun into cancelPlatformTurn and aborts in-flight 1-1 sends on cancelGeneration', async () => {
+    const rpc = vi.fn().mockResolvedValue({ ok: true, data: { stopped: true } })
+    vi.stubGlobal('window', { electron: { orca: { rpc, onEvent: () => () => undefined } } })
+    const orcaBot = { ...bot, platformId: 'orca' as const }
+    await cancelPlatformTurn(orcaBot)
+    expect(rpc).toHaveBeenCalledExactlyOnceWith({ accountId: orcaBot.activeAccountId, op: 'stopRun' })
+
+    let seenSignal: AbortSignal | undefined
+    const adapter = new OrcaAdapter()
+    const sendSpy = vi.spyOn(adapter, 'sendMessage').mockImplementation(async (msg) => {
+      seenSignal = msg.signal
+      msg.signal?.throwIfAborted()
+      return await new Promise<SendReceipt>((_resolve, reject) => {
+        msg.signal?.addEventListener('abort', () => reject(new DOMException('Orca CLI command aborted', 'AbortError')), { once: true })
+      })
+    })
+    vi.spyOn(adapterRegistry, 'get').mockReturnValue(adapter)
+    const account = connected('orca')
+    useBotStore.setState({
+      bots: [orcaBot],
+      accounts: { [account.id]: account },
+      messages: {},
+      typing: {}
+    })
+    const sending = store().sendMessage(orcaBot.id, 'stop me')
+    expect(seenSignal).toBeInstanceOf(AbortSignal)
+    expect(seenSignal?.aborted).toBe(false)
+    await store().cancelGeneration(orcaBot.id)
+    await sending
+    expect(seenSignal?.aborted).toBe(true)
+    expect(store().typing[orcaBot.id]).toBeUndefined()
+    expect(store().messages[orcaBot.id]?.[0]).toMatchObject({ delivery: 'failed', error: '已停止 Orca 运行' })
+    sendSpy.mockRestore()
   })
 })
 
@@ -515,6 +615,67 @@ describe('session navigation', () => {
     expect(await store().hydrateOrcaBotHistory(bot.id)).toBe(3)
     expect(store().messages[bot.id]?.map((m) => m.id)).toEqual(firstIds)
     expect(store().messages[bot.id]?.map((m) => m.createdAt)).toEqual(firstTimes)
+    // Real local send times are adopted instead of re-anchoring to hydration time.
+    expect(firstTimes?.slice(0, 2)).toEqual([10, 20])
+  })
+
+  it('adopts Orca hydrated replies over premature no-reply flags and survives sliding windows', async () => {
+    const account = connected('orca')
+    const sessionId = 'chat-home'
+    const windowIds = (rows: Array<{ role: 'user' | 'assistant'; text: string }>) => {
+      const counts = new Map<string, number>()
+      return rows.map((r) => {
+        const hash = orcaHistoryHash(sessionId, r.role, r.text)
+        const n = counts.get(hash) ?? 0
+        counts.set(hash, n + 1)
+        return { id: `orca_h_${hash}_${n}`, role: r.role, text: r.text }
+      })
+    }
+    const rpc = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          sessionId,
+          messages: windowIds([
+            { role: 'user', text: 'ok' },
+            { role: 'assistant', text: 'Sure.' },
+            { role: 'user', text: 'ok' },
+            { role: 'assistant', text: 'Sure.' }
+          ])
+        }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          sessionId,
+          messages: windowIds([
+            { role: 'assistant', text: 'Sure.' },
+            { role: 'user', text: 'ok' },
+            { role: 'assistant', text: 'Sure.' }
+          ])
+        }
+      })
+    vi.stubGlobal('window', { electron: { orca: { rpc } } })
+    useBotStore.setState({
+      bots: [{ ...bot, platformId: 'orca', activeSessionId: sessionId }],
+      accounts: { [account.id]: account },
+      messages: {
+        [bot.id]: [
+          chatMessage('msg_1', { text: 'ok', createdAt: 100, delivery: 'sent' }),
+          chatMessage('orcam_1', { role: 'bot', text: 'Sure.', createdAt: 200 }),
+          chatMessage('msg_2', { text: 'ok', createdAt: 300, delivery: 'no-reply', error: 'No reply' }),
+          chatMessage('orcam_2', { role: 'bot', text: 'Sure.', createdAt: 400 })
+        ]
+      }
+    })
+    await store().hydrateOrcaBotHistory(bot.id)
+    expect(store().messages[bot.id]).toHaveLength(4)
+    expect(store().messages[bot.id]?.map((m) => m.createdAt)).toEqual([100, 200, 300, 400])
+    expect(store().messages[bot.id]?.[2]).toMatchObject({ role: 'user', delivery: 'sent', error: undefined })
+
+    await store().hydrateOrcaBotHistory(bot.id)
+    expect(store().messages[bot.id]).toHaveLength(4)
+    expect(new Set(store().messages[bot.id]?.map((m) => m.id)).size).toBe(4)
   })
 
   it('rejects a Hark snapshot that identifies a different session', async () => {

@@ -5,8 +5,9 @@ import type { GrokMainEvent } from '@shared/ipc'
 import type { Bot } from '@/types'
 import { buildRoomJson } from '@/lib/conversationExport'
 import { useBotStore } from '@/store/botStore'
-import { mentions, roomMarkdown, splitMentionSegments, stripFinalPrefix, turnPrompt, type CollabRoom, type RoomMember } from './model'
+import { mentions, roomMarkdown, splitMentionSegments, stripFinalPrefix, supportsCollabRooms, turnPrompt, type CollabRoom, type RoomMember } from './model'
 import {
+  addMemberToRoom,
   clearRoomTranscript,
   deleteRoom,
   flushRoomPersistence,
@@ -897,4 +898,30 @@ it('gives Hark a plain assistant frame plus the hardened workspace portal instea
   expect(prompt).toContain('https://portal.example.trycloudflare.com/?token=abc')
   expect(portal).toHaveBeenCalledWith({ op: 'open', scope: 'room' })
   expect(manage).not.toHaveBeenCalled()
+})
+
+
+it('gates Orca bots out of collaboration rooms so Home chats never receive room prompts', () => {
+  expect(supportsCollabRooms('orca')).toBe(false)
+  expect(supportsCollabRooms('meta-muse')).toBe(true)
+  fixture('manual', async () => '')
+  useBotStore.setState((s) => ({
+    bots: [
+      ...s.bots,
+      {
+        id: 'orca-bot',
+        name: 'Orcy',
+        platformId: 'orca',
+        accountIds: ['acc-orca'],
+        activeAccountId: 'acc-orca'
+      } as Bot
+    ],
+    accounts: {
+      'acc-orca': { id: 'acc-orca', platformId: 'orca', displayName: 'Orcy', handle: 'Orcy @ local', status: 'online' }
+    }
+  }))
+  const res = addMemberToRoom('room', 'orca-bot')
+  expect(res.ok).toBe(false)
+  expect(res.error).toContain('Orca')
+  expect(useRooms.getState().rooms[0]?.members.some((m) => m.botId === 'orca-bot')).toBe(false)
 })

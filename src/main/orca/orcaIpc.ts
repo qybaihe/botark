@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import {
   ORCA_CHANNELS,
   type OrcaAuthStatus,
@@ -9,7 +9,7 @@ import {
   type OrcaRpcResponse
 } from '@shared/ipc'
 import { createId } from '@shared/id'
-import { OrcaCliClient, OrcaCliError, resolveOrcaBinary } from './orcaClient'
+import { assertSafeOrcaArg, OrcaCliClient, OrcaCliError, resolveOrcaBinary } from './orcaClient'
 import {
   clearOrcaAccount,
   getOrcaAccount,
@@ -20,7 +20,53 @@ import {
 } from './orcaStore'
 
 let registered = false
-const activeRuns = new Map<string, AbortController>()
+
+export interface ActiveOrcaRun {
+  accountId: string
+  controller: AbortController
+}
+
+const activeRuns = new Map<string, ActiveOrcaRun>()
+const accountRunIds = new Map<string, Set<string>>()
+
+function trackRun(accountId: string, requestId: string, controller: AbortController): void {
+  activeRuns.set(requestId, { accountId, controller })
+  let ids = accountRunIds.get(accountId)
+  if (!ids) {
+    ids = new Set()
+    accountRunIds.set(accountId, ids)
+  }
+  ids.add(requestId)
+}
+
+function untrackRun(accountId: string, requestId: string): void {
+  const run = activeRuns.get(requestId)
+  if (run && run.accountId === accountId) activeRuns.delete(requestId)
+  const ids = accountRunIds.get(accountId)
+  if (ids) {
+    ids.delete(requestId)
+    if (ids.size === 0) accountRunIds.delete(accountId)
+  }
+}
+
+function stopAccountRuns(accountId: string, requestId?: string): number {
+  if (requestId) {
+    const run = activeRuns.get(requestId)
+    if (!run || run.accountId !== accountId) return 0
+    run.controller.abort()
+    untrackRun(accountId, requestId)
+    return 1
+  }
+  const ids = accountRunIds.get(accountId)
+  if (!ids) return 0
+  let stopped = 0
+  for (const id of [...ids]) {
+    activeRuns.get(id)?.controller.abort()
+    untrackRun(accountId, id)
+    stopped++
+  }
+  return stopped
+}
 
 function broadcast(payload: OrcaMainEvent): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -56,7 +102,7 @@ async function statusFor(accountId: string, verifyLive = true): Promise<OrcaAuth
       version: status.version,
       error: known
         ? undefined
-        : `Orca bot "${account.botName}" not found on this host (found: ${bots.map((b) => b.name).join(', ') || 'none'})`
+        : `当前主机上未找到 Orca Bot「${account.botName}」（已发现：${bots.map((b) => b.name).join(', ') || '无'}）`
     }
   } catch (error) {
     return {
@@ -71,7 +117,12 @@ function rpcError(error: unknown): OrcaRpcResponse {
   if (error instanceof OrcaCliError) {
     return {
       ok: false,
-      status: error.code === 'cli-missing' || error.code === 'no-chat' ? 404 : 502,
+      status:
+        error.code === 'cli-missing' || error.code === 'no-chat'
+          ? 404
+          : error.code === 'invalid-input'
+            ? 400
+            : 502,
       code: error.code,
       message: error.message
     }
@@ -84,9 +135,12 @@ function rpcError(error: unknown): OrcaRpcResponse {
 }
 
 async function runOrcaRpc(req: OrcaRpcRequest): Promise<OrcaRpcResponse> {
+  if (typeof req.accountId !== 'string' || !req.accountId.trim()) {
+    return { ok: false, status: 400, message: 'accountId required' }
+  }
   const account = getOrcaAccount(req.accountId)
   if (!account) {
-    return { ok: false, status: 401, code: 'not-configured', message: 'Orca account is not configured' }
+    return { ok: false, status: 401, code: 'not-configured', message: 'Orca 账号尚未配置' }
   }
   const client = clientFor(account)
   try {
@@ -100,26 +154,28 @@ async function runOrcaRpc(req: OrcaRpcRequest): Promise<OrcaRpcResponse> {
       case 'getHistory':
         return { ok: true, data: await client.getHistory(account.botName) }
       case 'stopRun': {
-        activeRuns.get(req.accountId)?.abort()
-        activeRuns.delete(req.accountId)
-        return { ok: true, data: { stopped: true } }
+        const stopped = stopAccountRuns(req.accountId, typeof req.requestId === 'string' ? req.requestId : undefined)
+        return { ok: true, data: { stopped: stopped > 0 } }
       }
       case 'sendMessage': {
-        const requestId = req.requestId || createId('orcareq')
+        if (typeof req.text !== 'string' || !req.text.trim()) {
+          return { ok: false, status: 400, code: 'invalid-input', message: 'Orca 消息内容不能为空' }
+        }
+        const requestId = typeof req.requestId === 'string' && req.requestId ? req.requestId : createId('orcareq')
         const controller = new AbortController()
-        activeRuns.set(req.accountId, controller)
+        trackRun(req.accountId, requestId, controller)
         broadcast({
           type: 'activity',
           accountId: req.accountId,
           requestId,
           activityCode: 'orca-waiting',
-          activityText: `Waiting for ${account.botName}`,
+          activityText: `正在等待 ${account.botName} 回复`,
           busy: true
         })
         try {
           const result = await client.sendAndWait({
             botName: account.botName,
-            sessionId: req.sessionId,
+            sessionId: typeof req.sessionId === 'string' ? req.sessionId : undefined,
             text: req.text,
             waitTimeoutSeconds: req.waitTimeoutSeconds,
             signal: controller.signal,
@@ -130,7 +186,7 @@ async function runOrcaRpc(req: OrcaRpcRequest): Promise<OrcaRpcResponse> {
               type: 'stream',
               accountId: req.accountId,
               requestId,
-              conversationId: req.botId,
+              conversationId: typeof req.botId === 'string' ? req.botId : undefined,
               sessionId: result.sessionId,
               messageId: createId('orcam'),
               text: result.replyText,
@@ -148,16 +204,20 @@ async function runOrcaRpc(req: OrcaRpcRequest): Promise<OrcaRpcResponse> {
             }
           }
         } finally {
-          if (activeRuns.get(req.accountId) === controller) activeRuns.delete(req.accountId)
-          broadcast({
-            type: 'activity',
-            accountId: req.accountId,
-            requestId,
-            activityCode: 'orca-idle',
-            busy: false
-          })
+          untrackRun(req.accountId, requestId)
+          if (!accountRunIds.has(req.accountId)) {
+            broadcast({
+              type: 'activity',
+              accountId: req.accountId,
+              requestId,
+              activityCode: 'orca-idle',
+              busy: false
+            })
+          }
         }
       }
+      default:
+        return { ok: false, status: 400, message: 'Unknown Orca RPC op' }
     }
   } catch (error) {
     return rpcError(error)
@@ -166,21 +226,31 @@ async function runOrcaRpc(req: OrcaRpcRequest): Promise<OrcaRpcResponse> {
 
 export function cancelAllOrcaRuns(accountId: string): void {
   if (accountId === '*') {
-    for (const controller of activeRuns.values()) controller.abort()
+    for (const run of activeRuns.values()) run.controller.abort()
     activeRuns.clear()
+    accountRunIds.clear()
     return
   }
-  activeRuns.get(accountId)?.abort()
-  activeRuns.delete(accountId)
+  stopAccountRuns(accountId)
 }
 
-export function registerOrcaIpc(): void {
+export function registerOrcaIpc(
+  getWindow: () => BrowserWindow | null = () => BrowserWindow.getAllWindows()[0] ?? null
+): void {
   if (registered) return
   registered = true
 
+  const assertDesktopSender = (event: IpcMainInvokeEvent): void => {
+    const contents = getWindow()?.webContents
+    if (!contents || contents.isDestroyed() || event.sender !== contents || event.senderFrame !== contents.mainFrame) {
+      throw new Error('Desktop window required')
+    }
+  }
+
   ipcMain.handle(
     ORCA_CHANNELS.detectLocal,
-    async (_event, request?: unknown): Promise<OrcaLocalDetection> => {
+    async (event, request?: unknown): Promise<OrcaLocalDetection> => {
+      assertDesktopSender(event)
       const req = (typeof request === 'object' && request !== null ? request : {}) as {
         binaryPath?: unknown
         environment?: unknown
@@ -188,12 +258,15 @@ export function registerOrcaIpc(): void {
       const binaryPath = typeof req.binaryPath === 'string' ? req.binaryPath.trim() || undefined : undefined
       const environment =
         typeof req.environment === 'string' ? req.environment.trim() || undefined : undefined
-      const client = new OrcaCliClient({ binaryPath, environment })
+      let resolvedBinary = binaryPath ?? resolveOrcaBinary({})
       try {
+        const client = new OrcaCliClient({ binaryPath, environment })
+        resolvedBinary = client.binary
+        if (environment) assertSafeOrcaArg(environment.replace(/^--environment[=\s]+/, '').trim(), 'Orca 配对主机')
         const [status, bots] = await Promise.all([client.status(), client.listBots()])
         return {
           reachable: true,
-          binaryPath: resolveOrcaBinary({ binaryPath }),
+          binaryPath: resolvedBinary,
           environment,
           version: status.version,
           bots
@@ -201,7 +274,7 @@ export function registerOrcaIpc(): void {
       } catch (error) {
         return {
           reachable: false,
-          binaryPath: resolveOrcaBinary({ binaryPath }),
+          binaryPath: resolvedBinary,
           environment,
           bots: [],
           error: error instanceof Error ? error.message : String(error)
@@ -210,7 +283,8 @@ export function registerOrcaIpc(): void {
     }
   )
 
-  ipcMain.handle(ORCA_CHANNELS.configure, async (_event, request: unknown): Promise<OrcaAuthStatus> => {
+  ipcMain.handle(ORCA_CHANNELS.configure, async (event, request: unknown): Promise<OrcaAuthStatus> => {
+    assertDesktopSender(event)
     if (typeof request !== 'object' || request === null) {
       throw new TypeError('Invalid orca configure request')
     }
@@ -219,10 +293,15 @@ export function registerOrcaIpc(): void {
     const botName = typeof req.botName === 'string' ? req.botName.trim() : ''
     if (!accountId) throw new TypeError('accountId required')
     if (!botName) throw new TypeError('botName required')
-    const account = saveOrcaAccount({
+    const binaryPath = typeof req.binaryPath === 'string' ? req.binaryPath.trim() || undefined : undefined
+    const environment = typeof req.environment === 'string' ? req.environment.trim() || undefined : undefined
+    assertSafeOrcaArg(botName, 'Orca Bot 名称')
+    if (environment) assertSafeOrcaArg(environment.replace(/^--environment[=\s]+/, '').trim(), 'Orca 配对主机')
+    resolveOrcaBinary({ binaryPath })
+    saveOrcaAccount({
       accountId,
-      binaryPath: typeof req.binaryPath === 'string' ? req.binaryPath.trim() || undefined : undefined,
-      environment: typeof req.environment === 'string' ? req.environment.trim() || undefined : undefined,
+      binaryPath,
+      environment,
       botName,
       displayName: typeof req.displayName === 'string' ? req.displayName.trim() || undefined : undefined,
       updatedAtMs: Date.now()
@@ -236,27 +315,30 @@ export function registerOrcaIpc(): void {
         ? { handle: status.handle, displayName: status.displayName }
         : {})
     } as OrcaMainEvent)
-    void account
     return status
   })
 
-  ipcMain.handle(ORCA_CHANNELS.authStatus, async (_event, accountId: unknown): Promise<OrcaAuthStatus> => {
+  ipcMain.handle(ORCA_CHANNELS.authStatus, async (event, accountId: unknown): Promise<OrcaAuthStatus> => {
+    assertDesktopSender(event)
     return statusFor(typeof accountId === 'string' ? accountId : '')
   })
 
-  ipcMain.handle(ORCA_CHANNELS.listAccounts, async (): Promise<OrcaAuthStatus[]> => {
+  ipcMain.handle(ORCA_CHANNELS.listAccounts, async (event): Promise<OrcaAuthStatus[]> => {
+    assertDesktopSender(event)
     return Promise.all(listOrcaAccounts().map((account) => statusFor(account.accountId, false)))
   })
 
-  ipcMain.handle(ORCA_CHANNELS.clearAuth, async (_event, accountId: unknown): Promise<OrcaAuthStatus> => {
+  ipcMain.handle(ORCA_CHANNELS.clearAuth, async (event, accountId: unknown): Promise<OrcaAuthStatus> => {
+    assertDesktopSender(event)
     const id = typeof accountId === 'string' ? accountId : ''
     cancelAllOrcaRuns(id)
     clearOrcaAccount(id)
-    broadcast({ type: 'login', accountId: id, signedIn: false })
+    if (id !== '*') broadcast({ type: 'login', accountId: id, signedIn: false })
     return { accountId: id, signedIn: false }
   })
 
-  ipcMain.handle(ORCA_CHANNELS.rpc, async (_event, request: unknown): Promise<OrcaRpcResponse> => {
+  ipcMain.handle(ORCA_CHANNELS.rpc, async (event, request: unknown): Promise<OrcaRpcResponse> => {
+    assertDesktopSender(event)
     if (typeof request !== 'object' || request === null) {
       return { ok: false, status: 400, message: 'Invalid orca rpc request' }
     }

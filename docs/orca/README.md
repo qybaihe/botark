@@ -43,19 +43,21 @@ argument array (never a shell), always with `--json`:
 | :--- | :--- |
 | Detect / connect | `orca status --json`, `orca bot list --json` |
 | Find the bot's chat | `orca bot chats --bot <name> --json` |
-| Sync history | `orca agent read orca_session_id:<id> --json` (Home chat) |
+| Sync history | `orca agent read orca_session_id:<id> --limit 100 --json` (Home chat) |
 | Send | `orca agent send orca_session_id:<id> "<text>" --json` |
 | Wait for the turn | `orca agent wait <request-id> --timeout <seconds> --json` |
-| Read the reply | `orca agent read orca_session_id:<id> --json` |
+| Read the reply | `orca agent read orca_session_id:<id> --limit 100 --json` |
 
 History syncs from the bot's Home chat: BotArk hydrates the transcript
-(latest 200 messages) when you select the bot, when its account connects,
-on window focus, every 30s while the bot is selected, and via the
-chat-header sync button — so messages sent from the Orca app appear
-without chatting in BotArk first. Tool entries and literal `NO_REPLY`
-entries are skipped. Verified `agent read` entries carry no ids or
-timestamps, so BotArk derives stable content-based ids (re-syncs never
-duplicate) and preserves first-seen ordering times.
+(latest 100 messages, the CLI `--limit` maximum) when you select the bot,
+when its account connects, on window focus, every 30s while the bot is
+selected, and via the chat-header sync button — so messages sent from the
+Orca app appear without chatting in BotArk first. Tool entries and literal
+`NO_REPLY` entries are skipped. Verified `agent read` entries carry no ids
+or timestamps, so BotArk derives content-based ids and reconciles them
+against previously synced messages as the 100-entry window slides — repeated
+messages never collide or duplicate, and first-seen ordering times are
+preserved.
 
 `agent send` reporting acceptance is surfaced to the UI immediately; a
 later wait/read failure is reported as "accepted, no reply" so the message
@@ -69,25 +71,31 @@ no-reply rather than an error.
 - **Attachments** are not supported (text only).
 - Replies are not streamed token-by-token; the full reply appears when the
   turn finishes (`agent wait` + `agent read`).
+- **Leading `--`**: the Orca CLI argument parser treats any token starting
+  with `--` as a flag and does not support `--` end-of-options, so BotArk
+  rejects `--`-prefixed bot names, paired hosts, and message texts with a
+  clear validation error instead of letting the CLI reinterpret them.
 - One Orca bot per BotArk bot; add the platform again for another bot/host.
-- Orca bots are desktop-only in BotArk (not synced to the mobile
-  companions, whose platform enum is closed in protocol v1).
+- Orca bots are 1-1 only for now: they are excluded from collaboration rooms
+  (so room transcripts and `[TOOL]` prompts never land in a bot's personal
+  Home chat) and from the mobile companions (whose platform enum is closed
+  in protocol v1).
 
-## Schema verification TODO
+## Schema verification
 
-The [CLI reference](https://orca.dev/docs/cli/reference) documents the
-commands and flags above but not the exact JSON field names. The parsers in
-`src/main/orca/orcaClient.ts` therefore accept the plausible variants
-(bare arrays, `{ bots: [...] }` / `{ chats: [...] }` wrappers,
-`name`/`id`, `requestId`/`request_id`, `result`/`data` envelopes) and are
-pinned by fixture tests in `src/main/orca/orcaClient.test.ts`.
+The parsers in `src/main/orca/orcaClient.ts` accept the verified envelopes
+plus legacy/bare variants and are pinned by fixture tests in
+`src/main/orca/orcaClient.test.ts`:
 
-`status`, `bot list`, `bot chats`, `agent send`, and `agent read` were
-verified against Orca v1.4.305 (2026-12-13) and are pinned by fixtures
-(send request id at `result.receipt.requestId`; read entries under
-`result.entries` with `kind`/`role`/`text`). **Before release:** capture
-real `agent wait` output, add it as a fixture, and tighten that parser to
-the verified shape.
+- `status`, `bot list`, `bot chats`, `agent send`, and `agent read` were
+  verified against Orca v1.4.305 (2026-12-13): envelope
+  `{ id, ok, result, _meta }`, send request id at `result.receipt.requestId`,
+  read entries under `result.entries` with `kind`/`role`/`text`.
+- `agent wait` and error envelopes were verified against Orca v1.4.309
+  (2026-12-14): wait verdicts return `{ ok: true, result: { requestId, status, reason } }`
+  (`status`: `done` / `timed_out` / `unproven` / `fenced` / `refused`, with
+  exit code 0 for `done`, 2 for `timed_out`, 1 otherwise); CLI failures
+  return `{ ok: false, error: { code, message } }`.
 
 ## Testing a CI build
 

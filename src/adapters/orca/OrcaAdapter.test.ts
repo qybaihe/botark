@@ -127,4 +127,48 @@ describe('OrcaAdapter', () => {
     await expect(adapter.connect('acc_orca1')).resolves.toBe('offline')
     expect(adapter.getStatus('acc_orca1')).toBe('offline')
   })
+
+  it('passes requestId to stopRun when the caller aborts an in-flight send', async () => {
+    let sendRequestId: string | undefined
+    const bridge = installBridge(async (req) => {
+      if (req.op === 'sendMessage') {
+        sendRequestId = req.requestId
+        return await new Promise<OrcaRpcResponse>(() => undefined)
+      }
+      if (req.op === 'stopRun') return { ok: true, data: { stopped: true } }
+      return { ok: true, data: [] }
+    })
+    const adapter = new OrcaAdapter()
+    const controller = new AbortController()
+    const pending = adapter.sendMessage({
+      accountId: 'acc_orca1',
+      conversationId: 'bot-1',
+      text: 'hello',
+      signal: controller.signal
+    })
+    controller.abort()
+    await vi.waitFor(() => {
+      expect(bridge.rpc).toHaveBeenCalledWith({
+        accountId: 'acc_orca1',
+        op: 'stopRun',
+        requestId: sendRequestId
+      })
+    })
+    expect(sendRequestId).toBeTruthy()
+    pending.catch(() => undefined)
+  })
+
+  it('maps CLI invalid-input (400) to unsupported without flipping the account to error', async () => {
+    installBridge(async (req) => {
+      if (req.op === 'sendMessage') {
+        return { ok: false, status: 400, code: 'invalid-input', message: 'Leading -- is not allowed' }
+      }
+      return { ok: true, data: [] }
+    })
+    const adapter = new OrcaAdapter()
+    await expect(
+      adapter.sendMessage({ accountId: 'acc_orca1', conversationId: 'bot-1', text: '--now' })
+    ).rejects.toMatchObject({ code: 'unsupported', message: 'Leading -- is not allowed' })
+    expect(adapter.getStatus('acc_orca1')).toBe('online')
+  })
 })

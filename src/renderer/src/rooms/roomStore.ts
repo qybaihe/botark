@@ -16,6 +16,7 @@ import {
   refusesRoomFrame,
   roomRecipient,
   stripFinalPrefix,
+  supportsCollabRooms,
   turnPrompt,
   type CollabRoom,
   type RoomMember,
@@ -172,8 +173,13 @@ function reconcileRoomMemberList(
 ): { members: RoomMember[]; changed: boolean } {
   let changed = false
   const usedNames = new Set<string>()
-  const occupiedIds = new Set(members.map((member) => member.botId))
-  const next = members.map((member) => {
+  const eligibleMembers = members.filter((member) => {
+    if (supportsCollabRooms(member.platform)) return true
+    changed = true
+    return false
+  })
+  const occupiedIds = new Set(eligibleMembers.map((member) => member.botId))
+  const next = eligibleMembers.map((member) => {
     const bot = findBotForMember(member, bots, occupiedIds)
     if (!bot) {
       usedNames.add(normalizeMentionName(member.name))
@@ -259,8 +265,8 @@ export function setRoomAdministrator(botId: string, enabled: boolean) {
   }
   const { bots, accounts } = useBotStore.getState()
   const owner = bots.find((b) => b.id === botId)
-  if (!enabled || !owner) return
-  const members = [owner, ...bots.filter((b) => b !== owner)].map(initialMember)
+  if (!enabled || !owner || !supportsCollabRooms(owner.platformId)) return
+  const members = [owner, ...bots.filter((b) => b !== owner && supportsCollabRooms(b.platformId))].map(initialMember)
   const room: CollabRoom = {
     id: createId('room'), title: owner.name + ' · 管理员调度', coordinatorId: owner.id,
     members: reconcileRoomMemberList(members, bots, accounts).members,
@@ -280,11 +286,11 @@ function reconcileRooms(targetRoomId?: string) {
     if (room.coordinatorId) {
       const owner = bots.find((b) => b.id === room.coordinatorId)
       const original = members.find((m) => m.botId === room.coordinatorId)
-      if (!owner || owner.activeAccountId !== original?.accountId || owner.selectedAgentId !== original?.agentId) {
+      if (!owner || !supportsCollabRooms(owner.platformId) || owner.activeAccountId !== original?.accountId || owner.selectedAgentId !== original?.agentId) {
         anyChanged = true
         return revokeCoordination(room)
       }
-      const roster = [owner, ...bots.filter((b) => b !== owner)].map((b) =>
+      const roster = [owner, ...bots.filter((b) => b !== owner && supportsCollabRooms(b.platformId))].map((b) =>
         members.find((m) => m.botId === b.id) ?? initialMember(b)
       )
       if (roster.length !== members.length || roster.some((m, i) => m !== members[i])) {
@@ -509,6 +515,9 @@ export function addMemberToRoom(roomId: string, botId: string): { ok: boolean; e
   const { bots, accounts } = useBotStore.getState()
   const bot = bots.find((b) => b.id === botId)
   if (!bot) return { ok: false, error: '未找到该 Bot' }
+  if (!supportsCollabRooms(bot.platformId)) {
+    return { ok: false, error: 'Orca Bot 暂不支持加入协作群聊（避免向其 Home 会话注入群聊指令）' }
+  }
   const storeStatus = accounts[bot.activeAccountId]?.status
   const adapterStatus = adapterRegistry.get(bot.platformId)?.getStatus(bot.activeAccountId)
   if (!isConnectedStatus(storeStatus) && !isConnectedStatus(adapterStatus)) {
@@ -562,6 +571,9 @@ export function moveMemberToRoom(
   if (source.coordinatorId || target.coordinatorId) return { ok: false, error: '管理员调度自动同步 Bot 列表' }
   const member = source.members.find((m) => m.botId === botId)
   if (!member) return { ok: false, error: '该成员不在当前群聊中' }
+  if (!supportsCollabRooms(member.platform)) {
+    return { ok: false, error: 'Orca Bot 暂不支持加入协作群聊（避免向其 Home 会话注入群聊指令）' }
+  }
   if (source.members.length <= 1) {
     return { ok: false, error: '当前群聊至少需要保留一位成员' }
   }

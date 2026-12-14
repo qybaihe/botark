@@ -93,8 +93,8 @@ const PLATFORM_SECURITY_SPECS: Record<
     credentialIsolation: '系统钥匙串 SafeStorage 加密存储令牌、Cookie 与 X25519 私钥（渲染层零暴露）'
   },
   orca: {
-    transportProtocol: 'Local `orca` CLI (JSON) to the Orca runtime / paired host',
-    credentialIsolation: 'No credentials stored in BotArk; authentication stays with the user Orca login'
+    transportProtocol: '本机 orca CLI（JSON）连接 Orca 运行时 / 配对主机',
+    credentialIsolation: 'BotArk 不保存任何凭据；认证由用户本机 Orca 登录态与 CLI 托管'
   }
 }
 

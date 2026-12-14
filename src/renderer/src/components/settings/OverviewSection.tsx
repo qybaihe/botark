@@ -212,7 +212,8 @@ export function OverviewSection({
                 { value: 'antigravity', label: `Antigravity (${botCounts.get('antigravity') ?? 0})` },
                 { value: 'cue', label: `Cue (${botCounts.get('cue') ?? 0})` },
                 { value: 'gemini', label: `Gemini (${botCounts.get('gemini') ?? 0})` },
-                { value: 'ds-bot', label: `DS Bot (${botCounts.get('ds-bot') ?? 0})` }
+                { value: 'ds-bot', label: `DS Bot (${botCounts.get('ds-bot') ?? 0})` },
+                { value: 'orca', label: `Orca (${botCounts.get('orca') ?? 0})` }
               ]}
             />
             <Select

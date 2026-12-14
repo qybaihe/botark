@@ -24,7 +24,7 @@ import {
 import { createShardedWorkspaceStorage } from './workspaceStorage'
 import {
   antigravityHistory, cueHistory, dotHistory, dsBotHistory, grokHistory, harkHistory, hermesHistory, mergeHydratedMessages, orcaHistory,
-  mergeIncomingReply, mergeReplyDelta, museHistory, sameChatMessage
+  mergeIncomingReply, mergeReplyDelta, museHistory, reconcileOrcaHistory, sameChatMessage
 } from './historyNormalizers'
 import { cancelPlatformTurn } from './platformCancel'
 import { markStalledReply, replyWatchdog } from './replyWatchdog'
@@ -708,42 +708,38 @@ export const useBotStore = create<BotHubState>()(
       if (hydrated.length > 0 || (resolvedSessionId && resolvedSessionId !== bot.activeSessionId)) {
         set((s) => {
           const existing = s.messages[bot.id] ?? []
-          const existingById = new Map(existing.map((m) => [m.id, m]))
-          // Preserve first-seen timestamps (CLI entries have none) and give
-          // newly appended messages a time after the last known one, so
-          // re-hydration never reshuffles the transcript.
-          let prevCreatedAt: number | undefined
-          const adjusted = hydrated.map((m, idx) => {
-            const known = existingById.get(m.id)
-            if (known) {
-              prevCreatedAt = known.createdAt
-              return { ...m, createdAt: known.createdAt }
-            }
-            const hasKnownAfter = hydrated.slice(idx + 1).some((later) => existingById.has(later.id))
-            const createdAt =
-              prevCreatedAt !== undefined && hasKnownAfter
-                ? prevCreatedAt + 1
-                : Math.max(m.createdAt, (prevCreatedAt ?? 0) + 1)
-            prevCreatedAt = createdAt
-            return { ...m, createdAt }
-          })
+          const reconciled = reconcileOrcaHistory(hydrated, existing, accountId, resolvedSessionId)
+          const hydratedIds = new Set(reconciled.map((m) => m.id))
+          const existingIds = new Set(existing.map((m) => m.id))
           // Local copies of turns now present in history (sent from BotArk
-          // before hydration existed, random local ids) would duplicate:
-          // drop count-matched role+text locals, keeping in-flight/failed.
-          const hydratedIds = new Set(adjusted.map((m) => m.id))
-          const historyCounts = new Map<string, number>()
-          for (const m of adjusted) {
+          // with random local ids) would duplicate: match them in order to
+          // newly seen remote occurrences, adopting the real local send time
+          // and clearing any premature no-reply flag, while keeping
+          // in-flight/failed locals untouched.
+          const remoteQueues = new Map<string, number[]>()
+          reconciled.forEach((m, idx) => {
+            if (existingIds.has(m.id)) return
             const k = `${m.role}:${m.text.trim()}`
-            historyCounts.set(k, (historyCounts.get(k) ?? 0) + 1)
-          }
+            const queue = remoteQueues.get(k)
+            if (queue) queue.push(idx)
+            else remoteQueues.set(k, [idx])
+          })
+          const adoptedCreatedAt = new Map<number, number>()
           const dedupedExisting = existing.filter((m) => {
-            if (m.accountId !== accountId || hydratedIds.has(m.id)) return true
+            if (m.accountId !== accountId || hydratedIds.has(m.id) || m.id.startsWith('orca_')) return true
             if (m.delivery === 'sending' || m.delivery === 'accepted' || m.delivery === 'failed') return true
             const k = `${m.role}:${m.text.trim()}`
-            const count = historyCounts.get(k) ?? 0
-            if (count === 0) return true
-            historyCounts.set(k, count - 1)
+            const remoteIdx = remoteQueues.get(k)?.shift()
+            if (remoteIdx === undefined) return true
+            adoptedCreatedAt.set(remoteIdx, m.createdAt)
             return false
+          })
+          const adjusted = reconciled.map((m, idx) => {
+            const adopted = adoptedCreatedAt.get(idx)
+            if (adopted === undefined) return m
+            return m.role === 'user'
+              ? { ...m, createdAt: adopted, delivery: 'sent' as const, error: undefined }
+              : { ...m, createdAt: adopted }
           })
           return {
             ...(resolvedSessionId && resolvedSessionId !== bot.activeSessionId
@@ -781,6 +777,7 @@ export const useBotStore = create<BotHubState>()(
   }
 
   const attempts = createDeliveryAttempts()
+  const orcaDeliveryAborts = new Map<string, Set<AbortController>>()
 
   /** Hand a stored user message to the bot's platform adapter. */
   const deliver = async (botId: string, messageId: string, retry = false) => {
@@ -799,7 +796,23 @@ export const useBotStore = create<BotHubState>()(
     const key = JSON.stringify([botId, messageId])
     const attempt = attempts.begin(key)
     if (!attempt) return
-    const finish = () => attempts.finish(key, attempt)
+    const abortController = bot.platformId === 'orca' ? new AbortController() : undefined
+    if (abortController) {
+      let controllers = orcaDeliveryAborts.get(botId)
+      if (!controllers) {
+        controllers = new Set()
+        orcaDeliveryAborts.set(botId, controllers)
+      }
+      controllers.add(abortController)
+    }
+    const finish = () => {
+      attempts.finish(key, attempt)
+      if (abortController) {
+        const controllers = orcaDeliveryAborts.get(botId)
+        controllers?.delete(abortController)
+        if (controllers?.size === 0) orcaDeliveryAborts.delete(botId)
+      }
+    }
     const accountIsCurrent = watchAccount(message.accountId)
     const isCurrent = () => attempts.isCurrent(key, attempt) && accountIsCurrent() &&
       get().messages[botId]?.some((m) => m.id === messageId && m.accountId === message.accountId)
@@ -839,6 +852,8 @@ export const useBotStore = create<BotHubState>()(
       if (!current || current.delivery === 'sent') return
       if (error instanceof SendTimeoutError) {
         updateMessage(botId, messageId, { delivery: 'no-reply', error: SEND_STILL_PENDING_TEXT })
+      } else if (abortController?.signal.aborted && error instanceof DOMException && error.name === 'AbortError') {
+        updateMessage(botId, messageId, deliveryAfterError(accepted, 'other', '已停止 Orca 运行'))
       } else if (error instanceof AdapterError && error.code === 'no-reply') {
         updateMessage(botId, messageId, deliveryAfterError(accepted, 'no-reply', error.message || NO_REPLY_TEXT))
       } else if (late && !accepted) {
@@ -865,7 +880,8 @@ export const useBotStore = create<BotHubState>()(
           attachments: message.attachments,
           replyToId: message.replyToId,
           replyQuote: message.replyQuote,
-          onAccepted
+          onAccepted,
+          ...(abortController ? { signal: abortController.signal } : {})
         }),
         SEND_HARD_TIMEOUT_MS,
         (late) => {
@@ -1660,6 +1676,13 @@ export const useBotStore = create<BotHubState>()(
       const selection = sessionSelections.get(botId)
       get().finishReply(botId)
       setChatActionError(botId)
+      if (bot.platformId === 'orca') {
+        const controllers = orcaDeliveryAborts.get(botId)
+        if (controllers) {
+          orcaDeliveryAborts.delete(botId)
+          for (const controller of controllers) controller.abort()
+        }
+      }
       try {
         await cancelPlatformTurn(bot)
       } catch (error) {

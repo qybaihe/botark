@@ -1493,7 +1493,7 @@ export type OrcaRpcRequest =
       /** Seconds to wait for the turn via `orca agent wait` (CLI caps at 600). */
       waitTimeoutSeconds?: number
     }
-  | { accountId: string; op: 'stopRun' }
+  | { accountId: string; op: 'stopRun'; requestId?: string }
 
 export type OrcaRpcResponse =
   | { ok: true; data: unknown }

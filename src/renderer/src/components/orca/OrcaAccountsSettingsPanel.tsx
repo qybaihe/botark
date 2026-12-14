@@ -20,6 +20,7 @@ export function OrcaAccountsSettingsPanel() {
   const accounts = useBotStore((s) => s.accounts)
   const selectBot = useBotStore((s) => s.selectBot)
   const connectAccount = useBotStore((s) => s.connectAccount)
+  const disconnectAccount = useBotStore((s) => s.disconnectAccount)
   const signOutAccount = useBotStore((s) => s.signOutAccount)
   const removeBot = useBotStore((s) => s.removeBot)
   const setSettingsOpen = useBotStore((s) => s.setSettingsOpen)
@@ -68,6 +69,14 @@ export function OrcaAccountsSettingsPanel() {
     } finally {
       setCheckingId(null)
     }
+  }
+
+  const handleDisconnect = async (accountId: string) => {
+    setError(undefined)
+    setHint(undefined)
+    await disconnectAccount(accountId)
+    await refreshMeta()
+    setHint(desktopCopy('已断开 Orca 连接（保留配置，可随时重新检查连接）', 'Disconnected from Orca. Configuration kept; re-check anytime to reconnect.'))
   }
 
   const handleRemoveAccount = async (accountId: string) => {
@@ -179,7 +188,7 @@ export function OrcaAccountsSettingsPanel() {
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() => void signOutAccount(acc.id)}
+                      onClick={() => void handleDisconnect(acc.id)}
                     >
                       <LogOut className="size-3.5" />
                       {desktopCopy('断开', 'Disconnect')}

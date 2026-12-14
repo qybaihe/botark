@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button'
 import { PlatformGlyph } from '@/components/ui/PlatformGlyph'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
+import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 
 interface OrcaConnectFormProps {
   accountId: string
@@ -19,6 +20,7 @@ interface OrcaConnectFormProps {
  * and a custom binary path. No credentials are entered or stored.
  */
 export function OrcaConnectForm({ accountId, onConnected }: OrcaConnectFormProps) {
+  useDesktopLocale()
   const [binaryPath, setBinaryPath] = useState('')
   const [environment, setEnvironment] = useState('')
   const [botName, setBotName] = useState('')
@@ -31,7 +33,7 @@ export function OrcaConnectForm({ accountId, onConnected }: OrcaConnectFormProps
   const detect = useCallback(async () => {
     const orca = getBridge()?.orca
     if (!orca?.detectLocal) {
-      setError('Connect Orca in the desktop app.')
+      setError(desktopCopy('请在 Electron 桌面端中连接 Orca。', 'Connect Orca in the desktop app.'))
       return
     }
     setDetecting(true)
@@ -46,7 +48,10 @@ export function OrcaConnectForm({ accountId, onConnected }: OrcaConnectFormProps
       if (!info.reachable) {
         setError(
           info.error ||
-            'Could not reach Orca. Make sure Orca is running and the CLI is registered under Settings → General → Orca CLI.'
+            desktopCopy(
+              '无法连接 Orca。请确认 Orca 正在运行，并已在 Orca「设置 → 通用 → Orca CLI」中注册命令行工具。',
+              'Could not reach Orca. Make sure Orca is running and the CLI is registered under Settings → General → Orca CLI.'
+            )
         )
       } else if (info.bots.length === 1) {
         setBotName((prev) => prev || info.bots[0]!.name)
@@ -68,11 +73,11 @@ export function OrcaConnectForm({ accountId, onConnected }: OrcaConnectFormProps
     event.preventDefault()
     const orca = getBridge()?.orca
     if (!orca?.configure) {
-      setError('Connect Orca in the desktop app.')
+      setError(desktopCopy('请在 Electron 桌面端中连接 Orca。', 'Connect Orca in the desktop app.'))
       return
     }
     if (!botName.trim()) {
-      setError('Pick or type an Orca bot name.')
+      setError(desktopCopy('请选择或输入 Orca Bot 名称。', 'Pick or type an Orca bot name.'))
       return
     }
     setBusy(true)
@@ -86,7 +91,7 @@ export function OrcaConnectForm({ accountId, onConnected }: OrcaConnectFormProps
         displayName: botName.trim()
       })
       if (!status.signedIn) {
-        setError(status.error || 'Could not connect to that Orca bot.')
+        setError(status.error || desktopCopy('无法连接到该 Orca Bot。', 'Could not connect to that Orca bot.'))
         return
       }
       onConnected({
@@ -107,21 +112,25 @@ export function OrcaConnectForm({ accountId, onConnected }: OrcaConnectFormProps
     <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3 pt-1">
       <div className="flex items-center gap-2">
         <PlatformGlyph platform={getPlatform('orca')} size="sm" className="size-4" />
-        <span className="text-[13.5px] font-semibold text-ink">Orca bot via local CLI</span>
+        <span className="text-[13.5px] font-semibold text-ink">
+          {desktopCopy('通过本机 CLI 连接 Orca Bot', 'Orca bot via local CLI')}
+        </span>
         {detected && bots.length > 0 && (
           <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-secondary">
             <CheckCircle2 className="size-3.5" aria-hidden />
-            {bots.length} bot{bots.length === 1 ? '' : 's'} found
+            {desktopCopy('发现 {0} 个 Bot', '{0} bot(s) found', [bots.length])}
           </span>
         )}
       </div>
       <p className="text-[12px] leading-relaxed text-ink-secondary">
-        BotArk talks to your running Orca through the documented <code>orca</code> CLI. No
-        credentials are stored. Approvals stay in the Orca app for now.
+        {desktopCopy(
+          'BotArk 通过官方 orca CLI 与正在运行的 Orca 通信，不保存任何凭据；审批暂在 Orca 应用中处理。',
+          'BotArk talks to your running Orca through the documented orca CLI. No credentials are stored. Approvals stay in the Orca app for now.'
+        )}
       </p>
 
       {bots.length > 0 && (
-        <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Orca bots">
+        <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={desktopCopy('Orca Bot 列表', 'Orca bots')}>
           {bots.map((bot) => (
             <button
               key={bot.id || bot.name}
@@ -130,7 +139,7 @@ export function OrcaConnectForm({ accountId, onConnected }: OrcaConnectFormProps
               aria-checked={botName === bot.name}
               onClick={() => setBotName(bot.name)}
               className={cn(
-                'press rounded-full border px-2.5 py-1 text-[12px] transition-colors',
+                'press rounded-full border px-2 py-1 text-[12px] transition-colors',
                 botName === bot.name
                   ? 'border-accent-600 bg-accent-50 text-ink'
                   : 'border-line bg-surface text-ink-secondary hover:border-line-strong'
@@ -144,7 +153,7 @@ export function OrcaConnectForm({ accountId, onConnected }: OrcaConnectFormProps
       )}
 
       <label className="flex flex-col gap-1 text-[12px] font-medium text-ink-muted">
-        Bot name
+        {desktopCopy('Bot 名称', 'Bot name')}
         <input
           value={botName}
           onChange={(event) => setBotName(event.target.value)}
@@ -155,22 +164,22 @@ export function OrcaConnectForm({ accountId, onConnected }: OrcaConnectFormProps
         />
       </label>
       <label className="flex flex-col gap-1 text-[12px] font-medium text-ink-muted">
-        Paired host (optional)
+        {desktopCopy('配对主机（可选）', 'Paired host (optional)')}
         <input
           value={environment}
           onChange={(event) => setEnvironment(event.target.value)}
-          placeholder="e.g. mini — leave empty for this computer"
+          placeholder={desktopCopy('例如 mini — 留空表示本机', 'e.g. mini — leave empty for this computer')}
           spellCheck={false}
           autoComplete="off"
           className={inputClass}
         />
       </label>
       <label className="flex flex-col gap-1 text-[12px] font-medium text-ink-muted">
-        orca binary path (optional)
+        {desktopCopy('orca 可执行文件路径（可选）', 'orca binary path (optional)')}
         <input
           value={binaryPath}
           onChange={(event) => setBinaryPath(event.target.value)}
-          placeholder="orca (from PATH)"
+          placeholder={desktopCopy('orca（从 PATH 查找）', 'orca (from PATH)')}
           spellCheck={false}
           autoComplete="off"
           className={inputClass}
@@ -179,17 +188,17 @@ export function OrcaConnectForm({ accountId, onConnected }: OrcaConnectFormProps
 
       {error && (
         <p role="alert" className="text-[12px] text-status-error">
-          {error}
+          {desktopNotice(error)}
         </p>
       )}
 
       <div className="flex items-center justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" disabled={detecting} onClick={() => void detect()}>
           <RefreshCw className={cn('size-3.5', detecting && 'animate-spin')} aria-hidden />
-          {detecting ? 'Checking…' : 'Re-check'}
+          {detecting ? desktopCopy('正在检查…', 'Checking…') : desktopCopy('重新检查', 'Re-check')}
         </Button>
         <Button type="submit" variant="primary" size="sm" disabled={busy || !botName.trim()}>
-          {busy ? 'Connecting…' : 'Connect & Continue'}
+          {busy ? desktopCopy('正在连接…', 'Connecting…') : desktopCopy('连接并继续', 'Connect & Continue')}
         </Button>
       </div>
     </form>

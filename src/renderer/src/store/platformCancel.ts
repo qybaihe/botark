@@ -76,5 +76,13 @@ export async function cancelPlatformTurn(bot: Bot): Promise<void> {
     if (res && res.ok === false) {
       throw new Error(res.message || '未能确认停止 DS Bot 运行')
     }
+  } else if (bot.platformId === 'orca' && bridge?.orca?.rpc) {
+    const res = await bridge.orca.rpc({
+      accountId: bot.activeAccountId,
+      op: 'stopRun'
+    })
+    if (res && res.ok === false) {
+      throw new Error(res.message || '未能确认停止 Orca 运行')
+    }
   }
 }

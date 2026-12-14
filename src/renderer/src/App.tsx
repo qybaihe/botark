@@ -79,7 +79,8 @@ export default function App() {
         account.platformId === 'hermes' ||
         account.platformId === 'antigravity' ||
         account.platformId === 'cue' ||
-        account.platformId === 'ds-bot'
+        account.platformId === 'ds-bot' ||
+        account.platformId === 'orca'
       ) {
         void connectAccount(account.id)
       }

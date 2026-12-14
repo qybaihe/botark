@@ -85,6 +85,9 @@ export function AccountList({ bot, accounts }: AccountListProps) {
       case 'ds-bot':
         useBotStore.getState().setSettingsOpen(true, 'ds-bot-accounts')
         return
+      case 'orca':
+        useBotStore.getState().setSettingsOpen(true, 'orca-accounts')
+        return
     }
   }
 

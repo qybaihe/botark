@@ -25,7 +25,11 @@ async function invokeOrcaRpc(request: OrcaRpcRequest): Promise<unknown> {
     if (res.code === 'aborted') throw new DOMException(res.message, 'AbortError')
     if (res.code === 'no-reply') throw new AdapterError('no-reply', res.message)
     throw new AdapterError(
-      res.status === 401 || res.status === 404 ? 'not-connected' : 'network',
+      res.status === 401 || res.status === 404
+        ? 'not-connected'
+        : res.status === 400 || res.code === 'invalid-input'
+          ? 'unsupported'
+          : 'network',
       res.message || `Orca RPC failed (${res.status})`
     )
   }
@@ -237,7 +241,7 @@ export class OrcaAdapter implements PlatformAdapter {
     }
     this.pendingAcceptances.set(requestId, markAccepted)
     const onAbort = (): void => {
-      void invokeOrcaRpc({ accountId, op: 'stopRun' }).catch(() => undefined)
+      void invokeOrcaRpc({ accountId, op: 'stopRun', requestId }).catch(() => undefined)
     }
     signal?.addEventListener('abort', onAbort, { once: true })
 

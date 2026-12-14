@@ -308,7 +308,7 @@ app.whenReady().then(async () => {
   registerCueIpc()
   registerGeminiIpc(() => mainWindow)
   registerDsBotIpc()
-  registerOrcaIpc()
+  registerOrcaIpc(() => mainWindow)
   registerMobileSyncIpc()
   registerVaultIpc()
   registerWorkspaceIpc(() => mainWindow)
