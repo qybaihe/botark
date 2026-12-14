@@ -15,9 +15,9 @@ import { useRooms } from '@/rooms/roomStore'
 import { useBotStore } from '@/store/botStore'
 import type { Bot, BotAccount, ChatMessage } from '@/types'
 import { deriveRoomTasks } from '@/workspace/roomTasks'
-import { createMobileSnapshotBuilder, resolveMediaForMobile } from './mobileSnapshotBuilder'
+import { createMobileSnapshotBuilder, isDesktopOnlyMobilePlatform, resolveMediaForMobile } from './mobileSnapshotBuilder'
 
-const MOBILE_PLATFORMS = new Set(['meta-muse', 'grok', 'hark', 'dot', 'hermes', 'antigravity', 'cue', 'ds-bot'])
+const MOBILE_PLATFORMS = new Set(['meta-muse', 'grok', 'hark', 'dot', 'hermes', 'antigravity', 'cue', 'ds-bot', 'orca'])
 const IMAGE_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 /** Unoptimized reference mapping preserved from the original full-rebuild snapshot builder. */
@@ -25,7 +25,7 @@ function buildReferenceSnapshot(approvals: Record<string, HermesApprovalView[]>)
   const s = useBotStore.getState()
   const accounts: Record<string, MobileSyncedAccount> = {}
   for (const [id, acc] of Object.entries(s.accounts)) {
-    if (acc.platformId === 'gemini' || acc.platformId === 'orca') continue
+    if (acc.platformId === 'gemini') continue
     accounts[id] = {
       id: acc.id,
       platformId: acc.platformId,
@@ -37,7 +37,7 @@ function buildReferenceSnapshot(approvals: Record<string, HermesApprovalView[]>)
   }
   const desktopOnlyBots = new Set<string>()
   const bots = s.bots.flatMap((b) => {
-    if (b.platformId === 'gemini' || b.platformId === 'orca') {
+    if (b.platformId === 'gemini') {
       desktopOnlyBots.add(b.id)
       return []
     }
@@ -328,5 +328,66 @@ describe('createMobileSnapshotBuilder', () => {
     expect(second).toEqual(buildReferenceSnapshot({}))
     const patch = diffMobileSnapshots(first, second, 'epoch', 1, 2)
     expect(applyMobileSnapshotPatch(first, patch!)).toEqual(second)
+  })
+
+  it('syncs orca bots, accounts, messages and room member platformId while gemini stays desktop-only', () => {
+    expect(isDesktopOnlyMobilePlatform('orca')).toBe(false)
+    expect(isDesktopOnlyMobilePlatform('gemini')).toBe(true)
+
+    useBotStore.setState((s) => ({
+      accounts: {
+        ...s.accounts,
+        acc_orca: { id: 'acc_orca', platformId: 'orca', displayName: 'Orcy', handle: 'Orcy @ local', status: 'online' },
+        acc_gem: { id: 'acc_gem', platformId: 'gemini', displayName: 'Gem', handle: '@gem', status: 'online' }
+      },
+      bots: [
+        ...s.bots,
+        {
+          id: 'bot_orca', name: 'Orcy', emoji: '', description: '', platformId: 'orca', groupId: 'grp',
+          accountIds: ['acc_orca'], activeAccountId: 'acc_orca', memory: [], notes: '', createdAt: 1, unread: 0
+        },
+        {
+          id: 'bot_gem', name: 'Gem', emoji: '', description: '', platformId: 'gemini', groupId: 'grp',
+          accountIds: ['acc_gem'], activeAccountId: 'acc_gem', memory: [], notes: '', createdAt: 1, unread: 0
+        }
+      ],
+      messages: {
+        ...s.messages,
+        bot_orca: [{ id: 'om1', botId: 'bot_orca', accountId: 'acc_orca', role: 'bot', text: 'From Orca', createdAt: 600 }],
+        bot_gem: [{ id: 'gm1', botId: 'bot_gem', accountId: 'acc_gem', role: 'bot', text: 'From Gemini', createdAt: 600 }]
+      },
+      selectedBotId: 'bot_orca'
+    }))
+    useRooms.setState((s) => ({
+      rooms: s.rooms.map((room, index) =>
+        index === 0
+          ? {
+              ...room,
+              members: [
+                ...room.members,
+                { botId: 'bot_orca', accountId: 'acc_orca', platform: 'orca' as const, name: 'Orcy', cursor: 0 },
+                { botId: 'bot_gem', accountId: 'acc_gem', platform: 'gemini' as const, name: 'Gem', cursor: 0 }
+              ]
+            }
+          : room
+      )
+    }))
+
+    const snapshot = createMobileSnapshotBuilder()(undefined, {})
+    expect(snapshot).toEqual(buildReferenceSnapshot({}))
+    expect(snapshot.bots.find((bot) => bot.id === 'bot_orca')).toMatchObject({
+      platformId: 'orca',
+      name: 'Orcy',
+      activeAccountId: 'acc_orca'
+    })
+    expect(snapshot.bots.some((bot) => bot.id === 'bot_gem')).toBe(false)
+    expect(snapshot.accounts['acc_orca']).toMatchObject({ platformId: 'orca', status: 'online' })
+    expect(snapshot.accounts['acc_gem']).toBeUndefined()
+    expect(snapshot.messages['bot_orca']?.[0]?.text).toBe('From Orca')
+    expect(snapshot.messages['bot_gem']).toBeUndefined()
+    expect(snapshot.selectedBotId).toBe('bot_orca')
+    const members = snapshot.rooms?.[0]?.members ?? []
+    expect(members.find((member) => member.botId === 'bot_orca')?.platformId).toBe('orca')
+    expect(members.find((member) => member.botId === 'bot_gem')?.platformId).toBeUndefined()
   })
 })

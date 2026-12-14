@@ -1,6 +1,15 @@
 import type { HermesApprovalView, MuseMediaPartView, MuseToolCallView } from './ipc'
 
-export type MobilePlatformId = 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot'
+export type MobilePlatformId =
+  | 'meta-muse'
+  | 'grok'
+  | 'hark'
+  | 'dot'
+  | 'hermes'
+  | 'antigravity'
+  | 'cue'
+  | 'ds-bot'
+  | 'orca'
 export type MobileConnectionStatus = 'online' | 'busy' | 'attention' | 'offline' | 'error'
 
 export const MOBILE_SYNC_CHANNELS = {
@@ -67,7 +76,11 @@ export interface MobileSyncedMessage {
 export interface MobileSyncedRoomMember {
   botId: string
   name: string
-  /** Omitted for platforms that v1 companion clients do not decode (e.g. gemini). */
+  /**
+   * Omitted for platforms companion clients do not decode: gemini always, and
+   * orca for clients that have not advertised `orca-platform-v1` (the server
+   * strips it from their snapshots; see `stripOrcaFromMobileSnapshot`).
+   */
   platformId?: MobilePlatformId
   role: 'coordinator' | 'member'
   state: 'working' | 'waiting' | 'done' | 'failed' | 'idle'
@@ -147,6 +160,92 @@ export interface MobileWorkspaceSnapshotUpdate extends MobileWorkspaceSnapshot {
 }
 
 export const MOBILE_SYNC_SNAPSHOT_PATCH_CAPABILITY = 'snapshot-patch-v1' as const
+
+/**
+ * Companion clients advertise this (WS `caps` query param or `hello`
+ * capabilities) once their platform enum decodes `'orca'`. Older builds
+ * decode platform IDs as a closed enum without it, so the desktop server
+ * must never send them Orca bots/accounts/messages — it serves them a
+ * snapshot with Orca stripped (`stripOrcaFromMobileSnapshot`) and withholds
+ * snapshot patches, which could reintroduce Orca entries.
+ */
+export const MOBILE_SYNC_ORCA_PLATFORM_CAPABILITY = 'orca-platform-v1' as const
+
+/**
+ * Returns a snapshot with every Orca entry removed, for companion clients
+ * that have not advertised `MOBILE_SYNC_ORCA_PLATFORM_CAPABILITY`: Orca bots
+ * and accounts are dropped, messages/approvals belonging to them are dropped,
+ * a selected Orca bot becomes `null`, and room members lose their
+ * `platformId: 'orca'` (the member itself stays). Pure; returns the input
+ * unchanged (same reference) when it contains no Orca entries, and otherwise
+ * reuses untouched sections/message tails/rooms by reference.
+ */
+export function stripOrcaFromMobileSnapshot(
+  snapshot: MobileWorkspaceSnapshot
+): MobileWorkspaceSnapshot {
+  const orcaBotIds = new Set<string>()
+  for (const bot of snapshot.bots) {
+    if (bot.platformId === 'orca') orcaBotIds.add(bot.id)
+  }
+  const orcaAccountIds = new Set<string>()
+  for (const account of Object.values(snapshot.accounts)) {
+    if (account.platformId === 'orca') orcaAccountIds.add(account.id)
+  }
+  const hasOrcaRoomMember = (snapshot.rooms ?? []).some((room) =>
+    room.members.some((member) => member.platformId === 'orca')
+  )
+  if (orcaBotIds.size === 0 && orcaAccountIds.size === 0 && !hasOrcaRoomMember) {
+    return snapshot
+  }
+
+  const accounts: Record<string, MobileSyncedAccount> = {}
+  for (const [id, account] of Object.entries(snapshot.accounts)) {
+    if (!orcaAccountIds.has(id)) accounts[id] = account
+  }
+
+  const messages: Record<string, MobileSyncedMessage[]> = {}
+  for (const [botId, list] of Object.entries(snapshot.messages)) {
+    if (!orcaBotIds.has(botId)) messages[botId] = list
+  }
+
+  let approvals = snapshot.approvals
+  if (Object.keys(approvals).some((accountId) => orcaAccountIds.has(accountId))) {
+    approvals = Object.fromEntries(
+      Object.entries(approvals).filter(([accountId]) => !orcaAccountIds.has(accountId))
+    )
+  }
+
+  let rooms = snapshot.rooms
+  if (rooms && hasOrcaRoomMember) {
+    rooms = rooms.map((room) => {
+      if (!room.members.some((member) => member.platformId === 'orca')) return room
+      return {
+        ...room,
+        members: room.members.map((member) => {
+          if (member.platformId !== 'orca') return member
+          const { platformId: _omitted, ...rest } = member
+          return rest
+        })
+      }
+    })
+  }
+
+  return {
+    version: 1,
+    updatedAtMs: snapshot.updatedAtMs,
+    hostName: snapshot.hostName,
+    selectedBotId:
+      snapshot.selectedBotId && orcaBotIds.has(snapshot.selectedBotId)
+        ? null
+        : snapshot.selectedBotId,
+    groups: snapshot.groups,
+    bots: snapshot.bots.filter((bot) => !orcaBotIds.has(bot.id)),
+    accounts,
+    messages,
+    approvals,
+    ...(rooms !== undefined ? { rooms } : {})
+  }
+}
 
 export type MobileSyncedRoomPatch =
   | MobileSyncedRoom
