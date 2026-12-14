@@ -3,13 +3,15 @@ import { AntigravityAdapter } from '@adapters/antigravity/AntigravityAdapter'
 import { HermesAdapter } from '@adapters/hermes/HermesAdapter'
 import { adapterRegistry } from '@adapters/registry'
 import type { AdapterListener } from '@adapters/types'
-import type {
-  MobileRelayCommand,
-  MobileRoomSendCommand,
-  MobileSendCommand,
-  MobileSendResult,
-  MobileSyncStateView,
-  MobileWorkspaceSnapshotUpdate
+import {
+  applyMobileSnapshotPatch,
+  type MobileRelayCommand,
+  type MobileRoomSendCommand,
+  type MobileSendCommand,
+  type MobileSendResult,
+  type MobileSyncStateView,
+  type MobileWorkspaceSnapshotPatch,
+  type MobileWorkspaceSnapshotUpdate
 } from '@shared/mobileSync'
 import { useRooms } from '@/rooms/roomStore'
 import { useBotStore } from '@/store/botStore'
@@ -272,7 +274,8 @@ describe('mobile collaboration rooms sync', () => {
     useBotStore.setState({
       accounts: {
         acc_grok: { id: 'acc_grok', platformId: 'grok', status: 'online', handle: '@grok', displayName: 'Grok' },
-        acc_gem: { id: 'acc_gem', platformId: 'gemini', status: 'online', handle: '@gem', displayName: 'Gemini' }
+        acc_gem: { id: 'acc_gem', platformId: 'gemini', status: 'online', handle: '@gem', displayName: 'Gemini' },
+        acc_orca: { id: 'acc_orca', platformId: 'orca', status: 'online', handle: 'Orcy @ local', displayName: 'Orcy' }
       },
       bots: [
         {
@@ -282,6 +285,10 @@ describe('mobile collaboration rooms sync', () => {
         {
           id: 'bot_gem', name: 'Gemini 审阅', emoji: '', description: '', platformId: 'gemini', groupId: 'group',
           accountIds: ['acc_gem'], activeAccountId: 'acc_gem', memory: [], notes: '', createdAt: 1, unread: 0
+        },
+        {
+          id: 'bot_orca', name: 'Orcy', emoji: '', description: '', platformId: 'orca', groupId: 'group',
+          accountIds: ['acc_orca'], activeAccountId: 'acc_orca', memory: [], notes: '', createdAt: 1, unread: 0
         }
       ]
     })
@@ -298,7 +305,8 @@ describe('mobile collaboration rooms sync', () => {
           createdAt: 10,
           members: [
             { botId: 'bot_grok', accountId: 'acc_grok', platform: 'grok', name: 'Grok 研究员', cursor: 0 },
-            { botId: 'bot_gem', accountId: 'acc_gem', platform: 'gemini', name: 'Gemini 审阅', cursor: 0 }
+            { botId: 'bot_gem', accountId: 'acc_gem', platform: 'gemini', name: 'Gemini 审阅', cursor: 0 },
+            { botId: 'bot_orca', accountId: 'acc_orca', platform: 'orca', name: 'Orcy', cursor: 0 }
           ],
           messages: [
             { id: 'm1', author: 'User', text: '@Grok 研究员 请检查发布清单', createdAt: 20 },
@@ -324,9 +332,12 @@ describe('mobile collaboration rooms sync', () => {
       isFinal: true,
       goal: '@Grok 研究员 请检查发布清单'
     })
+    expect(snap?.accounts && Object.keys(snap.accounts)).toEqual(['acc_grok'])
+    expect(snap?.bots?.map((b: { id: string }) => b.id)).toEqual(['bot_grok'])
     expect(room?.members).toEqual([
       { botId: 'bot_grok', name: 'Grok 研究员', platformId: 'grok', role: 'coordinator', state: 'done' },
-      { botId: 'bot_gem', name: 'Gemini 审阅', role: 'member', state: 'idle' }
+      { botId: 'bot_gem', name: 'Gemini 审阅', role: 'member', state: 'idle' },
+      { botId: 'bot_orca', name: 'Orcy', role: 'member', state: 'idle' }
     ])
     expect(room?.taskCounts).toMatchObject({ done: 1, total: 1 })
     expect(room?.messages).toHaveLength(2)
@@ -369,6 +380,64 @@ describe('mobile collaboration rooms sync', () => {
     useRooms.setState((s) => ({ speakers: { ...s.speakers, room_1: 'Grok 研究员' } }))
     onCommand({ kind: 'stopRoom', roomId: 'room_1' })
     expect(useRooms.getState().speakers.room_1).toBeUndefined()
+  })
+
+  it('sends dirty-section IPC patches after the base snapshot and skips no-op updates', async () => {
+    stop?.()
+    seedRoom()
+    const patches = vi.fn<(patch: MobileWorkspaceSnapshotPatch) => void>()
+    const unsubscribe = () => undefined
+    vi.stubGlobal('window', {
+      electron: {
+        mobileSync: {
+          pushSnapshot: snapshots,
+          pushSnapshotPatch: patches,
+          pushEvent: publishEvent,
+          getState: async () => connected,
+          onStateChanged: (listener: typeof onStateChanged) => { onStateChanged = listener; return unsubscribe },
+          onSendCommand: () => unsubscribe,
+          onSendRoomCommand: () => unsubscribe,
+          onCommand: () => unsubscribe
+        }
+      }
+    })
+    stop = startMobileSyncBridge()
+    onStateChanged(connected)
+    useBotStore.getState().toggleGroup('group')
+    await vi.advanceTimersByTimeAsync(750)
+    expect(snapshots).toHaveBeenCalledOnce()
+    expect(patches).not.toHaveBeenCalled()
+    let serverState = snapshots.mock.lastCall![0] as MobileWorkspaceSnapshotUpdate
+    expect(serverState.syncRevision).toBe(1)
+
+    useRooms.setState((s) => ({
+      liveReplies: { ...s.liveReplies, room_1: { id: 'draft', author: 'Grok 研究员', authorBotId: 'bot_grok', text: '流式输出' } }
+    }))
+    await vi.advanceTimersByTimeAsync(750)
+    expect(snapshots).toHaveBeenCalledOnce()
+    expect(patches).toHaveBeenCalledOnce()
+    const patch = patches.mock.lastCall![0]!
+    expect(patch.baseRevision).toBe(1)
+    expect(patch.revision).toBe(2)
+    expect(patch.rooms?.upsert).toEqual([
+      { id: 'room_1', running: true, liveReply: { id: 'draft', author: 'Grok 研究员', authorBotId: 'bot_grok', text: '流式输出' } }
+    ])
+    serverState = applyMobileSnapshotPatch(serverState, patch)
+    expect(serverState.rooms?.[0]?.liveReply?.text).toBe('流式输出')
+
+    // Stopping an already-idle room updates wrapper maps but produces no semantic diff.
+    onCommand({ kind: 'stopRoom', roomId: 'missing' })
+    await vi.advanceTimersByTimeAsync(750)
+    expect(patches).toHaveBeenCalledOnce()
+    expect(snapshots).toHaveBeenCalledOnce()
+
+    // Server restart clears its in-memory snapshot, forcing a fresh full base snapshot.
+    onStateChanged({ ...connected, running: false })
+    onStateChanged(connected)
+    useBotStore.getState().toggleGroup('group')
+    await vi.advanceTimersByTimeAsync(750)
+    expect(snapshots).toHaveBeenCalledTimes(2)
+    expect(snapshots.mock.lastCall?.[0].syncRevision).toBe(3)
   })
 })
 
