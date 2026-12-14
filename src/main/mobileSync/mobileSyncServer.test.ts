@@ -445,7 +445,7 @@ describe('MobileSyncServer zero-server LAN bridge', () => {
       const { base, deviceToken } = await pairTestDevice(server)
       const wsBase = `${base.replace('http:', 'ws:')}/api/mobile/v1/ws?token=${deviceToken}`
       const legacy = new WebSocket(wsBase)
-      const patched = new WebSocket(`${wsBase}&caps=snapshot-patch-v1`)
+      const patched = new WebSocket(`${wsBase}&caps=snapshot-patch-v1,orca-platform-v1`)
       const upgraded = new WebSocket(wsBase)
       sockets.push(legacy, patched, upgraded)
 
@@ -455,7 +455,7 @@ describe('MobileSyncServer zero-server LAN bridge', () => {
       patched.on('message', (raw) => patchedFrames.push(JSON.parse(String(raw))))
       await Promise.all([once(legacy, 'message'), once(patched, 'message'), once(upgraded, 'message')])
 
-      upgraded.send(JSON.stringify({ type: 'hello', capabilities: ['snapshot-patch-v1'] }))
+      upgraded.send(JSON.stringify({ type: 'hello', capabilities: ['snapshot-patch-v1', 'orca-platform-v1'] }))
       await once(upgraded, 'message')
 
       server.updateSnapshot({
@@ -521,6 +521,189 @@ describe('MobileSyncServer zero-server LAN bridge', () => {
         headers: { Authorization: `Bearer ${deviceToken}` }
       }).then((r) => r.json() as Promise<{ snapshot: { selectedBotId: string | null } }>)
       expect(afterMismatch.snapshot.selectedBotId).toBe('bot_1')
+    } finally {
+      for (const ws of sockets) ws.terminate()
+      await server.stop()
+    }
+  })
+
+  it('gates orca entries behind the orca-platform-v1 capability on pair, HTTP, WS, patches, live events and hello upgrade', async () => {
+    const server = new MobileSyncServer({ defaultPort: 0 })
+    const sockets: WebSocket[] = []
+    try {
+      const { port } = await server.start()
+      const base = `http://127.0.0.1:${port}`
+      server.updateSnapshot({
+        version: 1,
+        updatedAtMs: 1,
+        hostName: 'Test',
+        selectedBotId: 'bot_orca',
+        groups: [],
+        bots: [
+          { id: 'bot_hermes', platformId: 'hermes', name: 'Hermes', groupId: 'g', activeAccountId: 'acc_hermes', lastActivityAt: 1 },
+          { id: 'bot_orca', platformId: 'orca', name: 'Orcy', groupId: 'g', activeAccountId: 'acc_orca', lastActivityAt: 2 }
+        ],
+        accounts: {
+          acc_hermes: { id: 'acc_hermes', platformId: 'hermes', displayName: 'H', handle: 'h', status: 'online' },
+          acc_orca: { id: 'acc_orca', platformId: 'orca', displayName: 'Orcy', handle: 'Orcy @ local', status: 'online' }
+        },
+        messages: {
+          bot_hermes: [{ id: 'm1', botId: 'bot_hermes', accountId: 'acc_hermes', role: 'bot', text: 'hi', createdAt: 1 }],
+          bot_orca: [{ id: 'o1', botId: 'bot_orca', accountId: 'acc_orca', role: 'bot', text: 'orca v1', createdAt: 2 }]
+        },
+        approvals: {},
+        rooms: [{
+          id: 'room_1', title: 'Room', mode: 'auto', goal: '', isFinal: false, running: false,
+          turnLimit: 8, taskCounts: { open: 0, working: 0, done: 0, failed: 0, total: 0 },
+          members: [
+            { botId: 'bot_hermes', name: 'Hermes', platformId: 'hermes', role: 'coordinator', state: 'idle' },
+            { botId: 'bot_orca', name: 'Orcy', platformId: 'orca', role: 'member', state: 'idle' }
+          ],
+          tasks: [], messages: [], updatedAtMs: 1
+        }]
+      }, true, { epoch: 'epoch-orca', revision: 1 })
+
+      const pair = async (caps?: string) => {
+        const token = parsePairingUri(server.getState().pairUri!)?.token
+        const response = await fetch(`${base}/api/mobile/v1/pair${caps ? `?caps=${caps}` : ''}`, {
+          method: 'POST', body: JSON.stringify({ pairToken: token })
+        })
+        expect(response.status).toBe(200)
+        return await response.json() as {
+          deviceToken: string
+          snapshot: {
+            selectedBotId: string | null
+            bots: Array<{ id: string }>
+            accounts: Record<string, unknown>
+            messages: Record<string, unknown>
+            rooms: Array<{ members: Array<{ botId: string; platformId?: string }> }>
+          }
+        }
+      }
+
+      // Pairing without caps (older build): Orca stripped everywhere.
+      const legacyPair = await pair()
+      expect(legacyPair.snapshot.bots.map((b) => b.id)).toEqual(['bot_hermes'])
+      expect(Object.keys(legacyPair.snapshot.accounts)).toEqual(['acc_hermes'])
+      expect(Object.keys(legacyPair.snapshot.messages)).toEqual(['bot_hermes'])
+      expect(legacyPair.snapshot.selectedBotId).toBeNull()
+      expect(legacyPair.snapshot.rooms[0]?.members[1]).toEqual({ botId: 'bot_orca', name: 'Orcy', role: 'member', state: 'idle' })
+
+      // Pairing with caps=orca-platform-v1: Orca included.
+      const orcaPair = await pair('orca-platform-v1')
+      expect(orcaPair.snapshot.bots.map((b) => b.id)).toEqual(['bot_hermes', 'bot_orca'])
+      expect(orcaPair.snapshot.selectedBotId).toBe('bot_orca')
+      expect(orcaPair.snapshot.rooms[0]?.members[1]?.platformId).toBe('orca')
+
+      const deviceToken = legacyPair.deviceToken
+      const httpSnapshot = async (caps?: string) => {
+        const response = await fetch(`${base}/api/mobile/v1/snapshot${caps ? `?caps=${caps}` : ''}`, {
+          headers: { Authorization: `Bearer ${deviceToken}` }
+        })
+        expect(response.status).toBe(200)
+        return (await response.json() as { snapshot: { bots: Array<{ id: string }> } }).snapshot
+      }
+      expect((await httpSnapshot()).bots.map((b) => b.id)).toEqual(['bot_hermes'])
+      expect((await httpSnapshot('snapshot-patch-v1')).bots.map((b) => b.id)).toEqual(['bot_hermes'])
+      expect((await httpSnapshot('snapshot-patch-v1,orca-platform-v1')).bots.map((b) => b.id))
+        .toEqual(['bot_hermes', 'bot_orca'])
+
+      const connect = (caps?: string) => {
+        const ws = new WebSocket(
+          `${base.replace('http:', 'ws:')}/api/mobile/v1/ws?token=${deviceToken}${caps ? `&caps=${caps}` : ''}`
+        )
+        sockets.push(ws)
+        const frames: Array<Record<string, any>> = []
+        ws.on('message', (raw) => frames.push(JSON.parse(String(raw))))
+        return { ws, frames }
+      }
+      const waitForFrames = async (frames: unknown[], count: number) => {
+        const deadline = Date.now() + 2_000
+        while (frames.length < count) {
+          if (Date.now() > deadline) throw new Error(`Timed out waiting for ${count} frames, got ${frames.length}`)
+          await new Promise((r) => setTimeout(r, 5))
+        }
+      }
+      const legacy = connect()
+      const patchOnly = connect('snapshot-patch-v1')
+      const orcaPatch = connect('snapshot-patch-v1,orca-platform-v1')
+      const hello = connect()
+      const clients = [legacy, patchOnly, orcaPatch, hello]
+      await Promise.all(clients.map((c) => waitForFrames(c.frames, 1)))
+
+      const botIds = (frame: Record<string, any>) => frame.snapshot.bots.map((b: { id: string }) => b.id)
+      expect(botIds(legacy.frames[0]!)).toEqual(['bot_hermes'])
+      expect(legacy.frames[0]!.snapshotRevision).toBeUndefined()
+      expect(legacy.frames[0]!.snapshot.selectedBotId).toBeNull()
+      // Patch-capable but no Orca cap: full filtered snapshot, still versioned.
+      expect(botIds(patchOnly.frames[0]!)).toEqual(['bot_hermes'])
+      expect(patchOnly.frames[0]!.snapshotRevision).toBe(1)
+      expect(botIds(orcaPatch.frames[0]!)).toEqual(['bot_hermes', 'bot_orca'])
+      expect(orcaPatch.frames[0]!.snapshotRevision).toBe(1)
+      expect(botIds(hello.frames[0]!)).toEqual(['bot_hermes'])
+
+      // A patch touching Orca messages: only the Orca-capable client gets the
+      // patch; everyone else gets a full (filtered where required) snapshot.
+      server.applySnapshotPatch({
+        epoch: 'epoch-orca',
+        baseRevision: 1,
+        revision: 2,
+        updatedAtMs: 2,
+        messages: {
+          upsert: { bot_orca: [{ id: 'o1', botId: 'bot_orca', accountId: 'acc_orca', role: 'bot', text: 'orca v2', createdAt: 2 }] },
+          remove: []
+        }
+      })
+      await Promise.all(clients.map((c) => waitForFrames(c.frames, 2)))
+      expect(legacy.frames[1]!.type).toBe('snapshot')
+      expect(botIds(legacy.frames[1]!)).toEqual(['bot_hermes'])
+      expect(legacy.frames[1]!.snapshotRevision).toBeUndefined()
+      expect(patchOnly.frames[1]!.type).toBe('snapshot')
+      expect(botIds(patchOnly.frames[1]!)).toEqual(['bot_hermes'])
+      expect(patchOnly.frames[1]!.snapshotRevision).toBe(2)
+      expect(orcaPatch.frames[1]).toMatchObject({ type: 'snapshot_patch', patch: { revision: 2 } })
+      expect(hello.frames[1]!.type).toBe('snapshot')
+      expect(botIds(hello.frames[1]!)).toEqual(['bot_hermes'])
+
+      // Orca live events reach only Orca-capable clients; a Hermes event
+      // afterwards acts as a barrier proving the Orca ones were skipped.
+      server.broadcastLiveEvent({ type: 'message_delta', botId: 'bot_orca', accountId: 'acc_orca', messageId: 'o2', text: 'streaming' })
+      server.broadcastLiveEvent({ type: 'typing', botId: 'bot_orca', isTyping: true })
+      server.broadcastLiveEvent({ type: 'status', accountId: 'acc_orca', status: 'busy' })
+      server.broadcastLiveEvent({
+        type: 'message', botId: 'bot_orca',
+        message: { id: 'o3', botId: 'bot_orca', accountId: 'acc_orca', role: 'bot', text: 'done', createdAt: 3 }
+      })
+      server.broadcastLiveEvent({ type: 'approvals', accountId: 'acc_orca', pending: [] })
+      server.broadcastLiveEvent({ type: 'typing', botId: 'bot_hermes', isTyping: true })
+      await Promise.all([
+        waitForFrames(legacy.frames, 3),
+        waitForFrames(patchOnly.frames, 3),
+        waitForFrames(orcaPatch.frames, 8),
+        waitForFrames(hello.frames, 3)
+      ])
+      for (const client of [legacy, patchOnly, hello]) {
+        expect(client.frames[2]).toMatchObject({ type: 'typing', botId: 'bot_hermes' })
+        // No Orca platform/account entries (a room member may still carry
+        // the botId, just without its platformId).
+        expect(JSON.stringify(client.frames)).not.toContain('"orca"')
+        expect(JSON.stringify(client.frames)).not.toContain('acc_orca')
+      }
+      expect(orcaPatch.frames.slice(2).map((f) => f.type)).toEqual([
+        'message_delta', 'typing', 'status', 'message', 'approvals', 'typing'
+      ])
+
+      // Hello upgrade: full snapshot resent with Orca, then Orca events flow.
+      hello.ws.send(JSON.stringify({ type: 'hello', capabilities: ['orca-platform-v1'] }))
+      await waitForFrames(hello.frames, 4)
+      expect(hello.frames[3]!.type).toBe('snapshot')
+      expect(botIds(hello.frames[3]!)).toEqual(['bot_hermes', 'bot_orca'])
+      expect(hello.frames[3]!.snapshot.selectedBotId).toBe('bot_orca')
+      expect(hello.frames[3]!.snapshot.messages.bot_orca[0].text).toBe('orca v2')
+      expect(hello.frames[3]!.snapshotRevision).toBeUndefined()
+      server.broadcastLiveEvent({ type: 'typing', botId: 'bot_orca', isTyping: false })
+      await waitForFrames(hello.frames, 5)
+      expect(hello.frames[4]).toMatchObject({ type: 'typing', botId: 'bot_orca', isTyping: false })
     } finally {
       for (const ws of sockets) ws.terminate()
       await server.stop()

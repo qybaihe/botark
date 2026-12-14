@@ -17,7 +17,9 @@ import { WebSocketServer, WebSocket } from 'ws'
 import {
   applyMobileSnapshotPatch,
   buildPairingUri,
+  MOBILE_SYNC_ORCA_PLATFORM_CAPABILITY,
   MOBILE_SYNC_SNAPSHOT_PATCH_CAPABILITY,
+  stripOrcaFromMobileSnapshot,
   type DirectHermesCredential,
   type MobileBridgeLiveEvent,
   type MobileRelayCommand,
@@ -56,6 +58,23 @@ interface ClientSocket {
   awaitingPong: boolean
   ready: boolean
   supportsSnapshotPatch: boolean
+  /**
+   * Advertised `orca-platform-v1`: this client's platform enum decodes
+   * `'orca'`. Clients without it get Orca stripped from every snapshot,
+   * never receive snapshot patches (a patch could reintroduce Orca
+   * entries), and never receive live events for Orca bots/accounts.
+   */
+  supportsOrcaPlatform: boolean
+}
+
+/** Parses a `caps=a,b` query value into a capability set. */
+function parseCapabilities(raw: string | null | undefined): Set<string> {
+  return new Set(
+    (raw || '')
+      .split(',')
+      .map((cap) => cap.trim())
+      .filter(Boolean)
+  )
 }
 
 interface PendingSend {
@@ -171,6 +190,10 @@ export class MobileSyncServer {
   private pairExpiresAtMs: number | null = null
   private includeDirectCredentials = true
   private latestSnapshot: MobileWorkspaceSnapshot
+  /** Cached Orca-stripped view of `latestSnapshot`, keyed by its identity. */
+  private legacySnapshotCache:
+    | { source: MobileWorkspaceSnapshot; filtered: MobileWorkspaceSnapshot }
+    | undefined
   private syncEpoch: string | undefined
   private syncRevision = 0
   private readonly snapshotJson = new MobileSnapshotJsonEncoder()
@@ -348,10 +371,12 @@ export class MobileSyncServer {
           socket.destroy()
           return
         }
-        const caps = (u.searchParams.get('caps') || '').split(',').map((c) => c.trim())
-        const supportsSnapshotPatch = caps.includes(MOBILE_SYNC_SNAPSHOT_PATCH_CAPABILITY)
+        const caps = parseCapabilities(u.searchParams.get('caps'))
         wss.handleUpgrade(req, socket, head, (ws) => {
-          void this.connectSocket(ws, device.deviceId, supportsSnapshotPatch)
+          void this.connectSocket(ws, device.deviceId, {
+            supportsSnapshotPatch: caps.has(MOBILE_SYNC_SNAPSHOT_PATCH_CAPABILITY),
+            supportsOrcaPlatform: caps.has(MOBILE_SYNC_ORCA_PLATFORM_CAPABILITY)
+          })
         })
       } catch {
         socket.destroy()
@@ -507,37 +532,123 @@ export class MobileSyncServer {
     this.broadcastSnapshot(patch)
   }
 
+  /** Snapshot as a client may see it: Orca stripped unless it advertised `orca-platform-v1`. */
+  private snapshotForClient(supportsOrcaPlatform: boolean): MobileWorkspaceSnapshot {
+    if (supportsOrcaPlatform) return this.latestSnapshot
+    if (this.legacySnapshotCache?.source !== this.latestSnapshot) {
+      this.legacySnapshotCache = {
+        source: this.latestSnapshot,
+        filtered: stripOrcaFromMobileSnapshot(this.latestSnapshot)
+      }
+    }
+    return this.legacySnapshotCache.filtered
+  }
+
+  /** Full-snapshot frame for one client (revision only for patch-capable clients, as before). */
+  private encodeSnapshotForClient(client: ClientSocket): string {
+    return this.snapshotJson.encodeSnapshotEvent(
+      this.snapshotForClient(client.supportsOrcaPlatform),
+      client.supportsSnapshotPatch ? this.syncRevision : undefined
+    )
+  }
+
   private broadcastSnapshot(patch?: MobileWorkspaceSnapshotPatch): void {
-    let fullLegacy: string | undefined
-    let fullVersioned: string | undefined
-    let patchEncoded: string | undefined
+    const encodedByClientKind = new Map<string, string>()
     for (const [ws, client] of this.sockets) {
       if (!client.ready) continue
-      if (client.supportsSnapshotPatch && patch) {
-        patchEncoded ??= JSON.stringify({ type: 'snapshot_patch', patch })
+      // Clients without the Orca capability always get a full filtered
+      // snapshot: a patch could reintroduce Orca bots/accounts/messages
+      // their closed platform enum cannot decode.
+      if (client.supportsSnapshotPatch && client.supportsOrcaPlatform && patch) {
+        let patchEncoded = encodedByClientKind.get('patch')
+        if (patchEncoded === undefined) {
+          patchEncoded = JSON.stringify({ type: 'snapshot_patch', patch })
+          encodedByClientKind.set('patch', patchEncoded)
+        }
         this.sendWs(ws, patchEncoded)
-      } else if (client.supportsSnapshotPatch) {
-        fullVersioned ??= this.snapshotJson.encodeSnapshotEvent(this.latestSnapshot, this.syncRevision)
-        this.sendWs(ws, fullVersioned)
       } else {
-        fullLegacy ??= this.snapshotJson.encodeSnapshotEvent(this.latestSnapshot)
-        this.sendWs(ws, fullLegacy)
+        const kind = `${client.supportsOrcaPlatform ? 'orca' : 'legacy'}:${
+          client.supportsSnapshotPatch ? 'versioned' : 'plain'
+        }`
+        let encoded = encodedByClientKind.get(kind)
+        if (encoded === undefined) {
+          encoded = this.encodeSnapshotForClient(client)
+          encodedByClientKind.set(kind, encoded)
+        }
+        this.sendWs(ws, encoded)
       }
     }
   }
 
+  /** True when a live event belongs to an Orca bot/account in the latest snapshot. */
+  private isOrcaLiveEvent(event: MobileBridgeLiveEvent): boolean {
+    const botIds: string[] = []
+    const accountIds: string[] = []
+    switch (event.type) {
+      case 'message_delta':
+        botIds.push(event.botId)
+        accountIds.push(event.accountId)
+        break
+      case 'message':
+        botIds.push(event.botId, event.message.botId)
+        accountIds.push(event.message.accountId)
+        break
+      case 'typing':
+        botIds.push(event.botId)
+        break
+      case 'status':
+      case 'approvals':
+        accountIds.push(event.accountId)
+        break
+      case 'snapshot':
+      case 'snapshot_patch':
+        return false
+    }
+    return (
+      botIds.some(
+        (botId) => this.latestSnapshot.bots.find((bot) => bot.id === botId)?.platformId === 'orca'
+      ) ||
+      accountIds.some((accountId) => this.latestSnapshot.accounts[accountId]?.platformId === 'orca')
+    )
+  }
+
   broadcastLiveEvent(event: MobileBridgeLiveEvent): void {
     let encoded: string | undefined
+    let encodedLegacySnapshot: string | undefined
+    const orcaEvent = this.isOrcaLiveEvent(event)
     for (const [ws, client] of this.sockets) {
       if (!client.ready) continue
-      if (event.type === 'snapshot_patch' && !client.supportsSnapshotPatch) continue
+      if (event.type === 'snapshot_patch') {
+        // Same rule as broadcastSnapshot: no patch without both capabilities.
+        if (!client.supportsSnapshotPatch || !client.supportsOrcaPlatform) continue
+      } else if (!client.supportsOrcaPlatform) {
+        if (orcaEvent) continue
+        if (event.type === 'snapshot') {
+          encodedLegacySnapshot ??= JSON.stringify({
+            ...event,
+            snapshot: stripOrcaFromMobileSnapshot(event.snapshot)
+          })
+          this.sendWs(ws, encodedLegacySnapshot)
+          continue
+        }
+      }
       encoded ??= JSON.stringify(event)
       this.sendWs(ws, encoded)
     }
   }
 
-  private async connectSocket(ws: WebSocket, deviceId: string, supportsSnapshotPatch = false): Promise<void> {
-    const client: ClientSocket = { deviceId, ready: false, awaitingPong: false, supportsSnapshotPatch }
+  private async connectSocket(
+    ws: WebSocket,
+    deviceId: string,
+    capabilities: { supportsSnapshotPatch?: boolean; supportsOrcaPlatform?: boolean } = {}
+  ): Promise<void> {
+    const client: ClientSocket = {
+      deviceId,
+      ready: false,
+      awaitingPong: false,
+      supportsSnapshotPatch: Boolean(capabilities.supportsSnapshotPatch),
+      supportsOrcaPlatform: Boolean(capabilities.supportsOrcaPlatform)
+    }
     ws.on('error', () => this.dropSocket(ws))
     ws.on('close', () => {
       if (this.sockets.delete(ws)) this.emitState()
@@ -551,15 +662,26 @@ export class MobileSyncServer {
         const msg = JSON.parse(String(raw)) as { type?: string; capabilities?: unknown }
         if (msg?.type === 'ping') {
           this.sendWs(ws, JSON.stringify({ type: 'pong', ts: Date.now() }))
-        } else if (
-          msg?.type === 'hello' &&
-          Array.isArray(msg.capabilities) &&
-          msg.capabilities.includes(MOBILE_SYNC_SNAPSHOT_PATCH_CAPABILITY) &&
-          !client.supportsSnapshotPatch
-        ) {
-          client.supportsSnapshotPatch = true
-          if (client.ready) {
-            this.sendWs(ws, this.snapshotJson.encodeSnapshotEvent(this.latestSnapshot, this.syncRevision))
+        } else if (msg?.type === 'hello' && Array.isArray(msg.capabilities)) {
+          // Capability upgrade after connect: resend a full snapshot in the
+          // newly negotiated form (with Orca and/or a patch revision).
+          let upgraded = false
+          if (
+            msg.capabilities.includes(MOBILE_SYNC_SNAPSHOT_PATCH_CAPABILITY) &&
+            !client.supportsSnapshotPatch
+          ) {
+            client.supportsSnapshotPatch = true
+            upgraded = true
+          }
+          if (
+            msg.capabilities.includes(MOBILE_SYNC_ORCA_PLATFORM_CAPABILITY) &&
+            !client.supportsOrcaPlatform
+          ) {
+            client.supportsOrcaPlatform = true
+            upgraded = true
+          }
+          if (upgraded && client.ready) {
+            this.sendWs(ws, this.encodeSnapshotForClient(client))
           }
         }
       } catch {
@@ -577,10 +699,7 @@ export class MobileSyncServer {
       await this.options.refreshSnapshot?.()
       if (this.sockets.get(ws) !== client) return
       client.ready = true
-      this.sendWs(ws, this.snapshotJson.encodeSnapshotEvent(
-        this.latestSnapshot,
-        client.supportsSnapshotPatch ? this.syncRevision : undefined
-      ))
+      this.sendWs(ws, this.encodeSnapshotForClient(client))
     } catch {
       this.dropSocket(ws)
     }
@@ -622,7 +741,10 @@ export class MobileSyncServer {
       version: 1,
       exportedAtMs: Date.now(),
       hostName: this.hostLabel,
-      snapshot: this.latestSnapshot,
+      // No capability handshake on bundle import: strip Orca so older
+      // companion builds can still decode the bundle (live sync re-adds it
+      // for clients that advertise `orca-platform-v1`).
+      snapshot: this.snapshotForClient(false),
       directCredentials
     })
     const ciphertext = encryptAesGcmCombined(innerPayload, transferKey)
@@ -644,8 +766,11 @@ export class MobileSyncServer {
   private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = (req.method || 'GET').toUpperCase()
     let pathname = '/'
+    let searchParams = new URLSearchParams()
     try {
-      pathname = new URL(req.url || '/', 'http://localhost').pathname
+      const url = new URL(req.url || '/', 'http://localhost')
+      pathname = url.pathname
+      searchParams = url.searchParams
     } catch {
       sendJson(res, 400, { ok: false, message: 'Bad URL' })
       return
@@ -734,13 +859,22 @@ export class MobileSyncServer {
           sendJson(res, 401, { ok: false, message: '设备未授权或已被电脑端移除' })
           return
         }
+        // Include Orca only when the pairing client advertised it via
+        // `?caps=orca-platform-v1` (or a `capabilities` body field); older
+        // builds send neither and get the filtered snapshot they can decode.
+        const pairCaps = parseCapabilities(searchParams.get('caps'))
+        if (Array.isArray(body['capabilities'])) {
+          for (const cap of body['capabilities']) {
+            if (typeof cap === 'string') pairCaps.add(cap.trim())
+          }
+        }
         sendJson(res, 200, {
           ok: true,
           deviceId,
           deviceToken,
           hostName: this.hostLabel,
           fp,
-          snapshot: this.latestSnapshot,
+          snapshot: this.snapshotForClient(pairCaps.has(MOBILE_SYNC_ORCA_PLATFORM_CAPABILITY)),
           ...(directCredentialsEnc ? { directCredentialsEnc } : {})
         })
         return
@@ -755,7 +889,13 @@ export class MobileSyncServer {
       if (method === 'GET' && pathname === '/api/mobile/v1/snapshot') {
         await this.options.refreshSnapshot?.()
         if (this.devices.has(device.deviceId)) {
-          sendJson(res, 200, { ok: true, snapshot: this.latestSnapshot })
+          // Orca only for `?caps=orca-platform-v1`; no caps (older builds)
+          // is the safe filtered default.
+          const caps = parseCapabilities(searchParams.get('caps'))
+          sendJson(res, 200, {
+            ok: true,
+            snapshot: this.snapshotForClient(caps.has(MOBILE_SYNC_ORCA_PLATFORM_CAPABILITY))
+          })
         } else {
           sendJson(res, 401, { ok: false, message: '设备未授权或已被电脑端移除' })
         }
