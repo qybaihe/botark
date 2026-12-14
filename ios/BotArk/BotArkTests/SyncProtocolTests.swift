@@ -191,6 +191,70 @@ final class SyncProtocolTests: XCTestCase {
         XCTAssertTrue(room.messages[0].isUser)
     }
 
+    /// Desktop syncs platformId "orca" bots/accounts/room members only to
+    /// clients advertising the `orca-platform-v1` capability; this build must
+    /// decode them (older builds without the case never receive them).
+    func testDecodesOrcaBotAccountAndRoomMember() throws {
+        let json = """
+        {
+          "version": 1,
+          "updatedAtMs": 100,
+          "hostName": "Mac",
+          "selectedBotId": "bot_orca",
+          "groups": [],
+          "bots": [{
+            "id": "bot_orca",
+            "platformId": "orca",
+            "name": "Orcy",
+            "groupId": "group",
+            "activeAccountId": "acc_orca",
+            "lastActivityAt": 90
+          }],
+          "accounts": {
+            "acc_orca": {
+              "id": "acc_orca",
+              "platformId": "orca",
+              "displayName": "Orca",
+              "handle": "mini",
+              "status": "online"
+            }
+          },
+          "messages": {},
+          "approvals": {},
+          "rooms": [{
+            "id": "room_1",
+            "title": "评审",
+            "mode": "auto",
+            "goal": "",
+            "isFinal": false,
+            "running": false,
+            "turnLimit": 6,
+            "taskCounts": {"open": 0, "working": 0, "done": 0, "failed": 0, "total": 0},
+            "members": [
+              {"botId": "bot_orca", "name": "Orcy", "platformId": "orca", "role": "member", "state": "idle"}
+            ],
+            "tasks": [],
+            "messages": [],
+            "updatedAtMs": 50
+          }]
+        }
+        """
+        let decoded = try JSONDecoder().decode(WorkspaceSnapshot.self, from: Data(json.utf8))
+        let bot = try XCTUnwrap(decoded.bots.first)
+        XCTAssertEqual(bot.platformId, .orca)
+        XCTAssertEqual(decoded.accounts["acc_orca"]?.platformId, .orca)
+        let member = try XCTUnwrap(decoded.collaborationRooms.first?.members.first)
+        XCTAssertEqual(member.platformId, "orca")
+        XCTAssertEqual(member.platform, .orca)
+
+        XCTAssertEqual(PlatformId.orca.displayName, "Orca")
+        XCTAssertEqual(PlatformId.orca.shortLabel, "Orca")
+        XCTAssertEqual(PlatformId.orca.assetImageName, "PlatformOrca")
+        XCTAssertEqual(PlatformId.orca.defaultHomeUrl, "https://orca.dev/docs/bots")
+        // Orca is desktop-configured; never offer on-device account creation.
+        XCTAssertFalse(PlatformId.pickerOrder.contains(.orca))
+    }
+
     func testDesktopSnapshotReconcilesOptimisticRoomSendByID() {
         var pending = SyncedRoomMessage(id: "room-client-1", author: "User", text: "@Grok 检查一下", delivery: "sending")
         pending.isLocalRelayMessage = true

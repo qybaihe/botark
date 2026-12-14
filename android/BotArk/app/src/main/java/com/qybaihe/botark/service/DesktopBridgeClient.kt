@@ -65,6 +65,16 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
             .build()
     )
 
+    companion object {
+        /**
+         * Advertised to the desktop as `caps=orca-platform-v1` so it may sync
+         * Orca bots/accounts/room members to this build. Older builds do not
+         * send it and must never receive Orca entries (their PlatformId enum
+         * cannot decode "orca"); the desktop gates on this capability.
+         */
+        const val CAPS_QUERY = "caps=orca-platform-v1"
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
@@ -118,7 +128,7 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
         )
 
         val req = Request.Builder()
-            .url("http://$activeHost:${payload.port}/api/mobile/v1/pair")
+            .url("http://$activeHost:${payload.port}/api/mobile/v1/pair?$CAPS_QUERY")
             .post(bodyJson.toRequestBody(jsonMedia))
             .build()
 
@@ -154,7 +164,7 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
 
     suspend fun fetchSnapshot(desktop: PairedDesktopInfo): WorkspaceSnapshot = withContext(Dispatchers.IO) {
         val req = Request.Builder()
-            .url("http://${desktop.activeHost}:${desktop.port}/api/mobile/v1/snapshot")
+            .url("http://${desktop.activeHost}:${desktop.port}/api/mobile/v1/snapshot?$CAPS_QUERY")
             .header("Authorization", "Bearer ${desktop.deviceToken}")
             .get()
             .build()
@@ -260,7 +270,7 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
     ) {
         disconnectWebSocket()
         val req = Request.Builder()
-            .url("ws://${desktop.activeHost}:${desktop.port}/api/mobile/v1/ws?token=${desktop.deviceToken}")
+            .url("ws://${desktop.activeHost}:${desktop.port}/api/mobile/v1/ws?token=${desktop.deviceToken}&$CAPS_QUERY")
             .build()
         activeSocket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {

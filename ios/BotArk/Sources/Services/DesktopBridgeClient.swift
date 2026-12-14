@@ -22,6 +22,13 @@ public enum DesktopBridgeError: LocalizedError {
 }
 
 public actor DesktopBridgeClient {
+    /// Sync capabilities advertised to the desktop via the `caps` query param.
+    /// `orca-platform-v1`: this build can decode platformId "orca" bots,
+    /// accounts, and room members, so the desktop may include them in
+    /// snapshots. Builds without the capability must never receive them
+    /// (their closed PlatformId enum would fail snapshot decoding).
+    static let syncCapabilities = "orca-platform-v1"
+
     private let session: URLSession
     private var wsTask: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
@@ -73,7 +80,7 @@ public actor DesktopBridgeClient {
         guard let activeHost = await probeBestHost(hosts: payload.hosts, port: payload.port) else {
             throw DesktopBridgeError.noReachableHost(payload.hosts)
         }
-        guard let url = URL(string: "http://\(activeHost):\(payload.port)/api/mobile/v1/pair") else {
+        guard let url = URL(string: "http://\(activeHost):\(payload.port)/api/mobile/v1/pair?caps=\(Self.syncCapabilities)") else {
             throw DesktopBridgeError.invalidResponse("Bad pair URL")
         }
 
@@ -123,7 +130,7 @@ public actor DesktopBridgeClient {
     }
 
     public func fetchSnapshot(desktop: PairedDesktopInfo) async throws -> WorkspaceSnapshot {
-        guard let url = URL(string: "http://\(desktop.activeHost):\(desktop.port)/api/mobile/v1/snapshot") else {
+        guard let url = URL(string: "http://\(desktop.activeHost):\(desktop.port)/api/mobile/v1/snapshot?caps=\(Self.syncCapabilities)") else {
             throw DesktopBridgeError.invalidResponse("Invalid URL")
         }
         var req = URLRequest(url: url)
@@ -269,7 +276,7 @@ public actor DesktopBridgeClient {
     ) {
         disconnectWebSocket()
         guard let tokenParam = desktop.deviceToken.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "ws://\(desktop.activeHost):\(desktop.port)/api/mobile/v1/ws?token=\(tokenParam)") else {
+              let url = URL(string: "ws://\(desktop.activeHost):\(desktop.port)/api/mobile/v1/ws?token=\(tokenParam)&caps=\(Self.syncCapabilities)") else {
             onDisconnect(DesktopBridgeError.invalidResponse("Bad WS URL"))
             return
         }

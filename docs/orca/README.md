@@ -78,8 +78,27 @@ no-reply rather than an error.
 - One Orca bot per BotArk bot; add the platform again for another bot/host.
 - Orca bots are 1-1 only for now: they are excluded from collaboration rooms
   (so room transcripts and `[TOOL]` prompts never land in a bot's personal
-  Home chat) and from the mobile companions (whose platform enum is closed
-  in protocol v1).
+  Home chat).
+
+## Phone sync (iOS / Android companions)
+
+Orca bots sync to the mobile companions over the same LAN Mobile Sync bridge
+as every other platform: the bot, its account status, and its Home-chat
+history appear on the phone, and messages sent from the phone are relayed
+through the desktop's Orca adapter (so the desktop must be running and
+paired; the phone never talks to Orca directly). Replies arrive as full
+messages when the turn finishes, matching the desktop behavior above.
+
+Older companion builds decode platform IDs as a closed enum without
+`orca`, so sync is capability-gated: updated apps advertise
+`orca-platform-v1` (WebSocket `caps` query param / `hello` capabilities, and
+`caps` on the pair and snapshot HTTP endpoints). Clients that do not
+advertise it keep working unchanged — the desktop strips Orca bots,
+accounts, and messages from their snapshots, omits the Orca platform from
+room members, withholds snapshot patches (which could reintroduce Orca
+entries) in favor of full filtered snapshots, and skips Orca live events.
+The offline `.botark-sync` bundle likewise omits Orca, since bundle import
+has no capability handshake; live sync adds Orca back for updated apps.
 
 ## Schema verification
 

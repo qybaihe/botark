@@ -8,6 +8,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
     case hermes = "hermes"
     case antigravity = "antigravity"
     case cue = "cue"
+    case orca = "orca"
 
     public var id: String { rawValue }
 
@@ -20,6 +21,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .hermes: return "Hermes"
         case .antigravity: return "Antigravity"
         case .cue: return "Cue (Manus)"
+        case .orca: return "Orca"
         }
     }
 
@@ -32,6 +34,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .hermes: return "Hermes"
         case .antigravity: return "Antigravity"
         case .cue: return "Cue"
+        case .orca: return "Orca"
         }
     }
 
@@ -44,6 +47,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .hermes: return "PlatformHermes"
         case .antigravity: return "PlatformAntigravity"
         case .cue: return "PlatformCue"
+        case .orca: return "PlatformOrca"
         }
     }
 
@@ -59,6 +63,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .dot: return "https://chatgpt.com/dots"
         case .hark: return "https://app.hark.com"
         case .cue: return "https://cue.im"
+        case .orca: return "https://orca.dev/docs/bots"
         case .hermes: return ""
         }
     }
@@ -72,6 +77,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .hark: return String(localized: "Hark Personal Assistant")
         case .cue: return String(localized: "Manus Cue Personal Agent")
         case .hermes: return String(localized: "Open-Source SSE Gateway")
+        case .orca: return "Orca Desktop Agent"
         }
     }
 
@@ -79,6 +85,9 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         self == .hermes ? String(localized: "Direct Connection") : String(localized: "Standalone Sign-In")
     }
 
+    /// Standalone add-bot picker order. Orca is intentionally excluded: it is
+    /// configured on the desktop (via the `orca` CLI) and only synced to the
+    /// phone, so it must not be offered for on-device account creation.
     public static let pickerOrder: [PlatformId] = [
         .antigravity, .metaMuse, .grok, .dot, .hark, .cue, .hermes
     ]

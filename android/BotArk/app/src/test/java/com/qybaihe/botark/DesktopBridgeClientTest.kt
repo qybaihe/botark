@@ -22,6 +22,12 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class DesktopBridgeClientTest {
+    @Test
+    fun advertisesOrcaPlatformCapability() {
+        // The desktop only syncs Orca entries to clients advertising this cap.
+        assertEquals("caps=orca-platform-v1", DesktopBridgeClient.CAPS_QUERY)
+    }
+
     private val commands = mutableListOf<Request>()
     private val desktop = PairedDesktopInfo(
         deviceId = "test-device",

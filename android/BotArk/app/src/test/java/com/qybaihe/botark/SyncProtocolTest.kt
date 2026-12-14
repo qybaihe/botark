@@ -154,6 +154,47 @@ class SyncProtocolTest {
     }
 
     @Test
+    fun decodesOrcaBotAccountAndRoomMember() {
+        val json = Json { ignoreUnknownKeys = true }
+        val decoded = json.decodeFromString<WorkspaceSnapshot>(
+            """
+            {
+              "version": 1,
+              "bots": [{
+                "id": "bot_orca",
+                "platformId": "orca",
+                "name": "Orcy",
+                "activeAccountId": "acc_orca",
+                "activeSessionId": "home"
+              }],
+              "accounts": {
+                "acc_orca": {
+                  "id": "acc_orca",
+                  "platformId": "orca",
+                  "displayName": "Orcy",
+                  "handle": "mini",
+                  "status": "online"
+                }
+              },
+              "rooms": [{
+                "id": "room_orca",
+                "title": "Orca 评审",
+                "members": [
+                  {"botId": "bot_orca", "name": "Orcy", "platformId": "orca", "role": "member", "state": "idle"}
+                ]
+              }]
+            }
+            """.trimIndent()
+        )
+        assertEquals(PlatformId.ORCA, decoded.bots.first().platformId)
+        assertEquals("Orca", decoded.bots.first().platformId.displayName)
+        assertEquals(PlatformId.ORCA, decoded.accounts["acc_orca"]?.platformId)
+        assertEquals(PlatformId.ORCA, decoded.rooms.first().members.first().platform)
+        // Orca is desktop-configured; the phone must not offer standalone creation.
+        assertEquals(false, PlatformId.pickerOrder.contains(PlatformId.ORCA))
+    }
+
+    @Test
     fun desktopSnapshotReconcilesOptimisticRoomSendById() {
         val pending = SyncedRoomMessage("room-client-1", "User", text = "Draft", delivery = "sending", isLocalRelayMessage = true)
         val current = WorkspaceSnapshot(rooms = listOf(SyncedRoom("room_1", "评审", messages = listOf(pending))))

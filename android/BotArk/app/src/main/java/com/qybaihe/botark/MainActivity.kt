@@ -158,7 +158,11 @@ private fun BotArkRoot(
     var pendingWebPlatform by remember { mutableStateOf<PlatformId?>(null) }
 
     val handlePickPlatform: (PlatformId) -> Unit = { platform ->
-        if (platform == PlatformId.HERMES) {
+        // Orca is desktop-configured and synced to the phone; it is excluded
+        // from the standalone picker and must never start a phone-side add flow.
+        if (platform == PlatformId.ORCA) {
+            // no-op
+        } else if (platform == PlatformId.HERMES) {
             showAddHermes = true
         } else {
             pendingWebPlatform = platform

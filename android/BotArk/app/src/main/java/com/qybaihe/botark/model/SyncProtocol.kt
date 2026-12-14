@@ -31,7 +31,10 @@ enum class PlatformId(
     ANTIGRAVITY("antigravity", "Antigravity", "Antigravity"),
 
     @SerialName("cue")
-    CUE("cue", "Cue (Manus)", "Cue");
+    CUE("cue", "Cue (Manus)", "Cue"),
+
+    @SerialName("orca")
+    ORCA("orca", "Orca", "Orca");
 
     val supportsQuickNewSession: Boolean
         get() = this == META_MUSE || this == GROK || this == HERMES || this == ANTIGRAVITY
@@ -45,6 +48,7 @@ enum class PlatformId(
             HARK -> "https://app.hark.com"
             CUE -> "https://cue.im"
             HERMES -> ""
+            ORCA -> "https://orca.dev/docs/bots"
         }
 
     val standaloneSubtitle: String
@@ -56,12 +60,21 @@ enum class PlatformId(
             HARK -> "Hark 个人助手"
             CUE -> "Manus Cue 个人智能体"
             HERMES -> "开源 SSE 网关"
+            ORCA -> "本机 / 配对主机 Orca Bot"
         }
 
     val standaloneTag: String
-        get() = if (this == HERMES) "原生直连" else "独立登录"
+        get() = when (this) {
+            HERMES -> "原生直连"
+            // Orca is configured on the desktop and only synced to the phone.
+            ORCA -> "桌面同步"
+            else -> "独立登录"
+        }
 
     companion object {
+        // Standalone add-bot picker only: ORCA is deliberately excluded because
+        // Orca accounts are configured on the desktop; the phone displays and
+        // chats with synced Orca bots through the desktop bridge.
         val pickerOrder: List<PlatformId> = listOf(
             ANTIGRAVITY, META_MUSE, GROK, DOT, HARK, CUE, HERMES
         )

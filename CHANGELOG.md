@@ -2,6 +2,12 @@
 
 All notable changes to **BotArk** (formerly BotHub) are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Orca bots on the iOS & Android companions**: Orca bots, account status, and Home-chat history now sync over the LAN Mobile Sync bridge, and phone sends relay through the desktop Orca adapter. Sync is capability-gated for backward compatibility — updated apps advertise `orca-platform-v1` (WebSocket `caps`/`hello`, plus `caps` on the pair and snapshot HTTP endpoints), while older builds, whose platform enum cannot decode `orca`, receive snapshots with Orca stripped, full filtered snapshots instead of snapshot patches, and no Orca live events; the offline `.botark-sync` bundle omits Orca for the same reason.
+
 ## [0.21.0] - 2026-12-14
 
 ### Added
