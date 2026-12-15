@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { ConnectionStatus } from '@adapters/types'
 import { FolderInput, Pin, PinOff, Palette, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import { BotAvatar } from '@/components/ui/Avatar'
@@ -7,6 +7,7 @@ import { InlineEdit } from '@/components/ui/InlineEdit'
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/components/ui/Menu'
 import { cn } from '@/lib/cn'
 import { previewTextSnippet } from '@/lib/format'
+import { useOverlayLock } from '@/lib/overlay'
 import { useBotStore } from '@/store/botStore'
 import type { Bot, BotActivity, ChatMessage } from '@/types'
 import { t } from '@/lib/i18n'
@@ -88,6 +89,25 @@ export const BotListItem = memo(function BotListItem({
   const [gaze, setGaze] = useState<[number, number] | null>(null)
   const [pokeSignal, setPokeSignal] = useState(0)
   const rowRef = useRef<HTMLButtonElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  // Keep the native WebContentsView detached for the whole menu → inline rename
+  // handoff. If the view re-attaches while the input is open, Electron moves
+  // native focus to it ~750ms later and the input blurs shut before the user
+  // can type. Holding one lock across both states avoids the re-attach.
+  useOverlayLock(menuOpen || renaming)
+
+  // Rows live inside a draggable <li>/tile; disable dragging while renaming so
+  // selecting text in the input doesn't start a row drag.
+  useEffect(() => {
+    if (!renaming) return
+    const draggableParent = rootRef.current?.parentElement
+    if (!draggableParent?.draggable) return
+    draggableParent.draggable = false
+    return () => {
+      draggableParent.draggable = true
+    }
+  }, [renaming])
 
   const preview = previewText(last, typing, activity)
   const live = Boolean(activityPhrase(activity))
@@ -116,6 +136,11 @@ export const BotListItem = memo(function BotListItem({
     onSelect(bot.id)
   }
 
+  const handleRenameDone = () => {
+    setRenaming(false)
+    requestAnimationFrame(() => rowRef.current?.focus())
+  }
+
   const isPinnedTile = layout === 'pinned'
   const isCollapsedRail = layout === 'collapsed'
 
@@ -142,9 +167,19 @@ export const BotListItem = memo(function BotListItem({
           </span>
         )}
       </div>
-      <span className="mt-1.5 block w-full truncate text-center text-[12px] leading-4 font-medium text-ink">
-        {bot.name}
-      </span>
+      {renaming ? (
+        <InlineEdit
+          value={bot.name}
+          label={t('Bot name')}
+          className="mt-1.5 h-7 px-1 text-center text-[12px] leading-4"
+          onCommit={(name) => renameBot(bot.id, name)}
+          onDone={handleRenameDone}
+        />
+      ) : (
+        <span className="mt-1.5 block w-full truncate text-center text-[12px] leading-4 font-medium text-ink">
+          {bot.name}
+        </span>
+      )}
     </>
   ) : isCollapsedRail ? (
     <div className="relative flex items-center justify-center">
@@ -191,10 +226,7 @@ export const BotListItem = memo(function BotListItem({
             label={t('Bot name')}
             className="-ml-1.5 text-[14px]"
             onCommit={(name) => renameBot(bot.id, name)}
-            onDone={() => {
-              setRenaming(false)
-              requestAnimationFrame(() => rowRef.current?.focus())
-            }}
+            onDone={handleRenameDone}
           />
         ) : (
           <span className="flex items-baseline justify-between gap-1.5">
@@ -253,15 +285,17 @@ export const BotListItem = memo(function BotListItem({
 
   return (
     <div
+      ref={rootRef}
       className={cn('group relative', fresh && 'animate-step-in')}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
       onContextMenu={(event) => {
+        if (renaming) return
         event.preventDefault()
         setMenuOpen(true)
       }}
     >
-      {renaming && !isPinnedTile && !isCollapsedRail ? (
+      {renaming && !isCollapsedRail ? (
         <div className={rowClass}>{body}</div>
       ) : (
         <button
@@ -300,7 +334,12 @@ export const BotListItem = memo(function BotListItem({
             <MenuItem onSelect={() => togglePinBot(bot.id)}>
               {bot.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />} {bot.pinned ? t('Unpin') : t('Pin')}
             </MenuItem>
-            <MenuItem onSelect={() => setRenaming(true)}>
+            <MenuItem
+              onSelect={() => {
+                setMenuOpen(false)
+                setRenaming(true)
+              }}
+            >
               <Pencil aria-hidden /> {t('Rename')}
             </MenuItem>
             <MenuItem onSelect={() => setAvatarEditorOpen(true)}>

@@ -5,6 +5,7 @@ import { ArkProjectStackSvg } from '@/components/ui/ArkGlyphs'
 import { InlineEdit } from '@/components/ui/InlineEdit'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/Menu'
 import { cn } from '@/lib/cn'
+import { useOverlayLock } from '@/lib/overlay'
 import { getBotStatus, lastMessage } from '@/lib/selectors'
 import { useBotStore } from '@/store/botStore'
 import { applyDropOutOfRoom, BOT_DRAG_MIME, isRoomMemberDrag, showRoomDndNotice } from '@/rooms/roomDnd'
@@ -43,6 +44,9 @@ function SectionHeader({
   const groups = useBotStore((s) => s.groups)
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  // Hold the overlay lock across the menu → inline rename handoff so the native
+  // web view doesn't re-attach (and steal focus from the input) mid-rename.
+  useOverlayLock(menuOpen || renaming)
   const only = groups.length <= 1
   const listId = `group-${group.id}`
 
@@ -98,7 +102,12 @@ function SectionHeader({
             <MoreHorizontal className="size-3.5" />
           </MenuTrigger>
           <MenuContent align="start" side="bottom" className="min-w-44">
-            <MenuItem onSelect={() => setRenaming(true)}>
+            <MenuItem
+              onSelect={() => {
+                setMenuOpen(false)
+                setRenaming(true)
+              }}
+            >
               <Pencil aria-hidden /> {t('Rename')}
             </MenuItem>
             <MenuSeparator />
