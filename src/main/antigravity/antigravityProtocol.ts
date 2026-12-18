@@ -8,8 +8,19 @@
  * Zero Electron imports so every encoder, decoder, stream parser, and auth helper is unit-testable.
  */
 
-import { createHash } from 'node:crypto'
 import type { AntigravityMainEvent } from '@shared/ipc'
+import {
+  buildGoogleAuthUserCandidates,
+  buildSapisidAuthHeader as buildGoogleSapisidAuthHeader,
+  GOOGLE_DEFAULT_AUTH_USER_INDICES,
+  GOOGLE_SESSION_COOKIE_NAMES,
+  GOOGLE_SIGNING_COOKIE_NAMES,
+  googleAuthUserFromUrl,
+  isGoogleSessionCookie,
+  isGoogleSigningCookie,
+  mergeGoogleCookies,
+  parseGoogleAuthUser
+} from '../googleFirstPartyAuth'
 import { cleanChromeUserAgentForGoogle } from '../googleOAuthUaGuard'
 
 export const ANTIGRAVITY_ORIGIN = 'https://antigravity.google.com'
@@ -196,95 +207,26 @@ export function isAllowedAntigravityUrl(url: string): boolean {
 
 export const cleanAntigravityChromeUserAgent = cleanChromeUserAgentForGoogle
 
-export const ANTIGRAVITY_SIGNING_COOKIE_NAMES = ['SAPISID', '__Secure-1PAPISID', '__Secure-3PAPISID'] as const
-export const ANTIGRAVITY_SESSION_COOKIE_NAMES = ['SID', '__Secure-1PSID', '__Secure-3PSID'] as const
+export const ANTIGRAVITY_SIGNING_COOKIE_NAMES = GOOGLE_SIGNING_COOKIE_NAMES
+export const ANTIGRAVITY_SESSION_COOKIE_NAMES = GOOGLE_SESSION_COOKIE_NAMES
 
-export function isAntigravitySigningCookie(name: string): boolean {
-  return (ANTIGRAVITY_SIGNING_COOKIE_NAMES as readonly string[]).includes(name)
-}
-
-export function isAntigravitySessionCookie(name: string): boolean {
-  return (ANTIGRAVITY_SESSION_COOKIE_NAMES as readonly string[]).includes(name)
-}
-
-export function mergeAntigravityCookies(
-  cookieGroups: ReadonlyArray<ReadonlyArray<{ name: string; value: string }>>
-): Array<{ name: string; value: string }> {
-  const merged = new Map<string, string>()
-  for (const cookies of cookieGroups) {
-    const namesAtOrigin = new Set<string>()
-    for (const cookie of cookies) {
-      if (cookie.value && !namesAtOrigin.has(cookie.name)) {
-        namesAtOrigin.add(cookie.name)
-        merged.set(cookie.name, cookie.value)
-      }
-    }
-  }
-  return [...merged.entries()].map(([name, value]) => ({ name, value }))
-}
-
-export function parseAntigravityAuthUser(value: string | null | undefined): string | undefined {
-  return value && /^(?:0|[1-9]\d{0,2})$/.test(value) ? value : undefined
-}
-
-export const ANTIGRAVITY_DEFAULT_AUTH_USER_INDICES = ['0', '1', '2', '3'] as const
-
-export function buildAntigravityAuthUserCandidates(
-  preferredAuthUser?: string,
-  savedAuthUser?: string
-): string[] {
-  const candidates: string[] = []
-  for (const value of [
-    parseAntigravityAuthUser(preferredAuthUser),
-    parseAntigravityAuthUser(savedAuthUser),
-    ...ANTIGRAVITY_DEFAULT_AUTH_USER_INDICES
-  ]) {
-    if (value !== undefined && !candidates.includes(value)) candidates.push(value)
-  }
-  return candidates
-}
+export const isAntigravitySigningCookie = isGoogleSigningCookie
+export const isAntigravitySessionCookie = isGoogleSessionCookie
+export const mergeAntigravityCookies = mergeGoogleCookies
+export const parseAntigravityAuthUser = parseGoogleAuthUser
+export const ANTIGRAVITY_DEFAULT_AUTH_USER_INDICES = GOOGLE_DEFAULT_AUTH_USER_INDICES
+export const buildAntigravityAuthUserCandidates = buildGoogleAuthUserCandidates
 
 export function antigravityAuthUserFromUrl(rawUrl: string): string | undefined {
-  try {
-    const url = new URL(rawUrl)
-    if (url.origin !== ANTIGRAVITY_ORIGIN && url.origin !== ANTIGRAVITY_API_ORIGIN) return
-    return parseAntigravityAuthUser(url.searchParams.get('authuser') ?? /^\/u\/(\d+)(?:\/|$)/.exec(url.pathname)?.[1])
-  } catch {
-    return undefined
-  }
+  return googleAuthUserFromUrl(rawUrl, [ANTIGRAVITY_ORIGIN, ANTIGRAVITY_API_ORIGIN])
 }
 
-function sha1Hex(input: string): string {
-  return createHash('sha1').update(input, 'utf8').digest('hex')
-}
-
-function formatSapisidToken(scheme: string, cookieValue: string, origin: string, tsSec: number): string {
-  const digest = sha1Hex(`${tsSec} ${cookieValue} ${origin}`)
-  return `${scheme} ${tsSec}_${digest}`
-}
-
-/**
- * Compute Google's first-party Authorization header (`SAPISIDHASH ... SAPISID1PHASH ... SAPISID3PHASH ...`)
- * matching `_.Ah.auth_firstparty.getAuthHeaderValueForFirstParty([])` in `antigravity.google.com`.
- */
 export function buildSapisidAuthHeader(
   cookies: ReadonlyArray<{ name: string; value: string }>,
   origin: string = ANTIGRAVITY_ORIGIN,
   nowSec: number = Math.floor(Date.now() / 1000)
 ): string | null {
-  const map = new Map<string, string>()
-  for (const c of cookies) {
-    if (c.name && c.value) map.set(c.name, c.value)
-  }
-  const sapisid = map.get('SAPISID') || map.get('__Secure-3PAPISID')
-  const sapisid1p = map.get('__Secure-1PAPISID')
-  const sapisid3p = map.get('__Secure-3PAPISID')
-
-  const parts: string[] = []
-  if (sapisid) parts.push(formatSapisidToken('SAPISIDHASH', sapisid, origin, nowSec))
-  if (sapisid1p) parts.push(formatSapisidToken('SAPISID1PHASH', sapisid1p, origin, nowSec))
-  if (sapisid3p) parts.push(formatSapisidToken('SAPISID3PHASH', sapisid3p, origin, nowSec))
-  return parts.length > 0 ? parts.join(' ') : null
+  return buildGoogleSapisidAuthHeader(cookies, origin, nowSec)
 }
 
 /** Set a 1-based protobuf field index on a JSPB array (filling gaps with null). */

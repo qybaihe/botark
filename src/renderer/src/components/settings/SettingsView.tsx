@@ -99,7 +99,8 @@ export function SettingsView() {
     { id: 'dot-accounts', label: 'ChatGPT Dot', icon: Users, platformId: 'dot', count: accountCount('dot') },
     { id: 'grok-accounts', label: 'Grok Bot', icon: Users, platformId: 'grok', count: accountCount('grok') },
     { id: 'hark-accounts', label: 'Hark', icon: Users, platformId: 'hark', count: accountCount('hark') },
-    { id: 'gemini-accounts', label: 'Google Gemini', icon: Sparkles, platformId: 'gemini', count: accountCount('gemini') },
+    { id: 'gemini-accounts', label: 'Gemini API Key', icon: Sparkles, platformId: 'gemini', count: accountCount('gemini') },
+    { id: 'gemini-web-accounts', label: 'Gemini Web', icon: Sparkles, platformId: 'gemini-web', count: accountCount('gemini-web') },
     { id: 'hermes-accounts', label: 'Hermes', icon: Server, platformId: 'hermes', count: accountCount('hermes') },
     {
       id: 'antigravity-accounts',

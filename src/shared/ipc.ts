@@ -1520,7 +1520,7 @@ export interface SecurityStoreAudit {
 
 export interface SecurityAccountAudit {
   accountId: string
-  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'orca'
+  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'gemini-web' | 'orca'
   partition: string
   transportProtocol: string
   credentialIsolation: string
@@ -1547,7 +1547,7 @@ export interface SecurityVaultStatus {
 
 export interface VaultStatusRequest {
   accountId?: string
-  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'orca'
+  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'gemini-web' | 'orca'
 }
 
 export const CUE_CHANNELS = {
@@ -2125,3 +2125,115 @@ export const GEMINI_CHANNELS = {
   cancelChat: 'bothub:gemini:cancelChat',
   event: 'bothub:gemini:event'
 } as const
+
+export const GEMINI_WEB_CHANNELS = {
+  openLogin: 'bothub:gemini-web:open-login',
+  cancelLogin: 'bothub:gemini-web:cancel-login',
+  importCredentials: 'bothub:gemini-web:import-credentials',
+  clearAuth: 'bothub:gemini-web:clear-auth',
+  authStatus: 'bothub:gemini-web:auth-status',
+  listAccounts: 'bothub:gemini-web:list-accounts',
+  sendMessage: 'bothub:gemini-web:send-message',
+  cancelRun: 'bothub:gemini-web:cancel-run',
+  rpc: 'bothub:gemini-web:rpc',
+  event: 'bothub:gemini-web:event'
+} as const
+
+export interface GeminiWebOpenLoginRequest {
+  accountId: string
+}
+
+export interface GeminiWebImportCredentialsRequest {
+  accountId: string
+  rawInput: string
+}
+
+export interface GeminiWebAuthStatus {
+  accountId: string
+  signedIn: boolean
+  handle?: string
+  displayName?: string
+  planDisplayName?: string
+  gemId?: string
+  gemName?: string
+  sessionCookieNames: string[]
+  error?: string
+}
+
+export interface GeminiWebSendRequest {
+  accountId: string
+  conversationId: string
+  sessionId?: string
+  text: string
+  clientMessageId?: string
+  gemId?: string
+}
+
+export type GeminiWebSendResponse =
+  | { ok: true; sessionId: string; messageId: string }
+  | { ok: false; status: number; message: string }
+
+export interface GeminiWebRpcRequest {
+  accountId: string
+  action:
+    | 'profile'
+    | 'listConversations'
+    | 'getConversation'
+    | 'renameConversation'
+    | 'deleteConversation'
+    | 'setPrefs'
+  pageSize?: number
+  conversationId?: string
+  title?: string
+  gemId?: string
+  gemName?: string
+}
+
+export type GeminiWebRpcResponse =
+  | { ok: true; status: number; data: unknown }
+  | { ok: false; status: number; message: string }
+
+export type GeminiWebMainEvent =
+  | {
+      type: 'login'
+      accountId: string
+      signedIn: true
+      handle?: string
+      displayName?: string
+      planDisplayName?: string
+    }
+  | {
+      type: 'login'
+      accountId: string
+      signedIn: false
+      windowClosed?: boolean
+    }
+  | {
+      type: 'accepted'
+      accountId: string
+      conversationId?: string
+      sessionId?: string
+      messageId: string
+    }
+  | {
+      type: 'stream'
+      accountId: string
+      conversationId?: string
+      sessionId?: string
+      messageId: string
+      replyId?: string
+      text: string
+      done: boolean
+      thought?: string
+      tools?: MuseToolCallView[]
+      media?: MuseMediaPartView[]
+      richWidgets?: import('./gemini').GeminiSearchWidget[]
+    }
+  | {
+      type: 'activity'
+      accountId: string
+      messageId?: string
+      activityCode: string
+      activityText?: string | null
+      busy: boolean
+    }

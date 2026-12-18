@@ -59,6 +59,7 @@ function ConnectionNotice({
   const isDot = account.platformId === 'dot'
   const isHermes = account.platformId === 'hermes'
   const isAntigravity = account.platformId === 'antigravity'
+  const isGeminiWeb = account.platformId === 'gemini-web'
   const isCue = account.platformId === 'cue'
   const isDsBot = account.platformId === 'ds-bot'
   return (
@@ -69,7 +70,7 @@ function ConnectionNotice({
       )}
       role="status"
     >
-      {isMuse || isHark || isDot || isAntigravity || isCue ? (
+      {isMuse || isHark || isDot || isAntigravity || isGeminiWeb || isCue ? (
         <LogIn className="size-4 shrink-0 text-accent-600" aria-hidden />
       ) : (
         <PlugZap className="size-4 shrink-0 text-ink-muted" aria-hidden />
@@ -86,6 +87,8 @@ function ConnectionNotice({
                 : isDot
                   ? desktopCopy("登录 ChatGPT Dot 或在右侧导入 AT / RT 后即可发消息", "Sign in to ChatGPT Dot or import credentials to send messages.")
                   : account.platformId === 'gemini' ? t('Connect a Gemini API key to send messages')
+                  : isGeminiWeb
+                    ? desktopCopy("登录 Gemini 网页版（gemini.google.com）后即可发消息，支持 Gems 与已关联服务", "Sign in to Gemini Web (gemini.google.com) to send messages with Gems and linked services.")
                   : isHermes
                     ? desktopCopy("连接 Hermes API Server（hermes gateway）后即可发消息", "Connect a Hermes gateway to send messages.")
                     : isAntigravity
@@ -100,6 +103,19 @@ function ConnectionNotice({
         <Button size="sm" onClick={() => useBotStore.getState().setSettingsOpen(true, 'gemini-accounts')}>
           {t('Configure Gemini connection')}
         </Button>
+      ) : isGeminiWeb && !isError ? (
+        <>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => void useBotStore.getState().openGeminiWebLogin(account.id)}
+            disabled={account.pending}
+          >
+            {account.pending && <Loader2 className="animate-spin" aria-hidden />}
+            {account.pending ? desktopCopy("登录中…", "Signing in…") : desktopCopy("登录 Gemini 网页版", "Sign in to Gemini Web")}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={onConnect} disabled={account.pending}>{desktopCopy("刷新会话", "Refresh Session")}</Button>
+        </>
       ) : isMuse && onMuseLogin && !isError ? (
         <>
           <Button size="sm" variant="primary" onClick={onMuseLogin} disabled={account.pending}>

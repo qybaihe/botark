@@ -121,6 +121,9 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
     } else if (initialPlatform === 'antigravity') {
       autoStartedRef.current = true
       login.start('antigravity')
+    } else if (initialPlatform === 'gemini-web') {
+      autoStartedRef.current = true
+      login.start('gemini-web')
     } else if (initialPlatform === 'cue') {
       autoStartedRef.current = true
       login.start('cue')
@@ -781,6 +784,7 @@ const SYSTEM_LOGIN_URLS: Partial<Record<PlatformId, string>> = {
   hark: 'https://app.hark.com/login',
   dot: 'https://chatgpt.com/dots',
   antigravity: 'https://antigravity.google.com/',
+  'gemini-web': 'https://gemini.google.com/app',
   'meta-muse': 'https://muse.ai/',
   cue: 'https://cue.im/login'
 }
@@ -814,7 +818,7 @@ export function LoginWaiting({
   const [showRaw, setShowRaw] = useState(false)
   const [browserOpened, setBrowserOpened] = useState(false)
   const pasteAfterBrowserLogin =
-    platformId === 'hark' || platformId === 'dot' || platformId === 'cue' || platformId === 'antigravity'
+    platformId === 'hark' || platformId === 'dot' || platformId === 'cue' || platformId === 'antigravity' || platformId === 'gemini-web'
 
   useEffect(() => actionRef.current?.focus(), [])
 
@@ -952,6 +956,35 @@ export function LoginWaiting({
       onImported?.()
     } catch {
       setErr(t('Could not import your Antigravity credentials. Please try again.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const quickImportGeminiWebRaw = async () => {
+    if (!accountId || !rawInput.trim() || busy) return
+    setBusy(true)
+    setErr('')
+    try {
+      const status = await window.electron?.geminiWeb?.importCredentials?.({
+        accountId,
+        rawInput: rawInput.trim()
+      })
+      if (!status) {
+        setErr(t('Gemini Web credential import is unavailable here.'))
+        return
+      }
+      if (!status.signedIn) {
+        setErr(
+          status.error?.trim() ||
+            t('Could not verify your Gemini Web session. Check the credentials and try again.')
+        )
+        return
+      }
+      setRawInput('')
+      onImported?.()
+    } catch {
+      setErr(t('Could not import your Gemini Web credentials. Please try again.'))
     } finally {
       setBusy(false)
     }
@@ -1134,6 +1167,35 @@ export function LoginWaiting({
             variant="primary"
             disabled={busy || !accountId || !rawInput.trim()}
             onClick={() => void quickImportAntigravityRaw()}
+          >
+            {busy ? t('Verifying session…') : t('Connect & Continue')}
+          </Button>
+        </div>
+      )}
+
+      {platformId === 'gemini-web' && showRaw && (
+        <div className="flex w-full flex-col gap-2 text-left">
+          <p id={importInstructionsId} className="text-[12px] leading-relaxed text-ink-secondary">
+            {t('Sign in to gemini.google.com in Chrome or Edge. Open DevTools (F12 on Windows or ⌘⌥I on macOS) and go to Network. Select any request to gemini.google.com (such as batchexecute), then choose Copy as cURL or copy its Cookie request header (copying document.cookie in Console is not enough because HttpOnly cookies such as SID are required). You can also export JSON from Cookie-Editor. Paste it below and select Connect & Continue.')}
+          </p>
+          <textarea
+            value={rawInput}
+            onChange={(event) => setRawInput(event.target.value)}
+            aria-label={t('Gemini Web credentials')}
+            aria-describedby={importInstructionsId}
+            placeholder={t('Paste a cURL command, Cookie header, or Cookie-Editor JSON')}
+            rows={3}
+            spellCheck={false}
+            autoComplete="off"
+            autoCapitalize="off"
+            disabled={busy}
+            className="w-full rounded-lg border border-line bg-surface p-2 font-mono text-[11.5px] text-ink outline-none focus:border-accent-600"
+          />
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy || !accountId || !rawInput.trim()}
+            onClick={() => void quickImportGeminiWebRaw()}
           >
             {busy ? t('Verifying session…') : t('Connect & Continue')}
           </Button>

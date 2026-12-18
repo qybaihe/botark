@@ -77,9 +77,9 @@ export interface MobileSyncedRoomMember {
   botId: string
   name: string
   /**
-   * Omitted for platforms companion clients do not decode: gemini always, and
-   * orca for clients that have not advertised `orca-platform-v1` (the server
-   * strips it from their snapshots; see `stripOrcaFromMobileSnapshot`).
+   * Omitted for platforms companion clients do not decode: gemini and gemini-web
+   * always, and orca for clients that have not advertised `orca-platform-v1`
+   * (the server strips it from their snapshots; see `stripOrcaFromMobileSnapshot`).
    */
   platformId?: MobilePlatformId
   role: 'coordinator' | 'member'

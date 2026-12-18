@@ -52,12 +52,21 @@ export const PLATFORMS: readonly PlatformDescriptor[] = [
   },
   {
     id: 'gemini',
-    name: 'Google Gemini',
-    description: 'Google 多模态助手 · 流式对话、搜索引用与本地会话历史',
+    name: 'Google Gemini (API Key)',
+    description: 'Google Gemini API Key · 多模态流式对话、搜索引用与本地会话历史',
     availability: 'available',
     monogram: 'Ge',
     homeUrl: 'https://gemini.google.com/app',
     loginUrl: 'https://aistudio.google.com/apikey'
+  },
+  {
+    id: 'gemini-web',
+    name: 'Gemini Web (网页版)',
+    description: 'Gemini 网页版 · Google 账号登录、Gems 自定义应用、关联服务与云端会话',
+    availability: 'available',
+    monogram: 'Gw',
+    homeUrl: 'https://gemini.google.com/app',
+    loginUrl: 'https://gemini.google.com/app'
   },
   {
     id: 'hermes',

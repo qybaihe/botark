@@ -49,7 +49,8 @@ export const PLATFORM_LABELS: Record<PlatformId, string> = {
   dot: 'ChatGPT Dot',
   grok: 'Grok Bot',
   hark: 'Hark Pro',
-  gemini: 'Google Gemini',
+  gemini: 'Google Gemini (API Key)',
+  'gemini-web': 'Gemini Web',
   hermes: 'Hermes',
   antigravity: 'Antigravity',
   cue: 'Cue (Manus)',
@@ -1293,6 +1294,89 @@ function AntigravityAccountsSection({ accounts: antigravityAccounts, botsByAccou
   )
 }
 
+function GeminiWebAccountsSection({ accounts: geminiWebAccounts, botsByAccountId }: AccountListProps) {
+  useDesktopLocale()
+  const setSettingsOpen = useBotStore((s) => s.setSettingsOpen)
+
+  return (
+    <div className="flex flex-col gap-5 animate-veil-in">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-[17px] font-semibold tracking-tight text-ink">{desktopCopy("Gemini 网页版账号", "Gemini Web Accounts")}</h2>
+          <p className="mt-1 text-[13px] text-ink-secondary">{desktopCopy("在独立隔离分区登录 gemini.google.com，使用 Google AI Pro / Ultra 网页版权益、Gems 自定义应用与已关联服务；与 Gemini API Key 账号互不影响。", "Sign in to gemini.google.com in isolated profiles to use Google AI Pro / Ultra web features, Gems, and linked services, alongside separate Gemini API Key accounts.")}</p>
+        </div>
+        <Button
+          size="sm"
+          variant="primary"
+          onClick={() => useBotStore.getState().setAddBotOpen(true, 'gemini-web')}
+        >{desktopCopy("添加 Gemini 网页版账号", "Add Gemini Web Account")}</Button>
+      </div>
+
+      {geminiWebAccounts.length === 0 ? (
+        <div className="rounded-2xl border border-line bg-surface p-8 text-center">
+          <p className="text-[13.5px] font-medium text-ink">{desktopCopy("尚未添加 Gemini 网页版账号", "No Gemini Web account added yet")}</p>
+          <p className="mt-1 text-[12px] text-ink-muted">{desktopCopy("点击右上角「添加 Gemini 网页版账号」，在弹出的安全登录窗口完成 Google 登录即可。", "Choose Add Gemini Web Account, then sign in with Google in the secure window.")}</p>
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-soft">
+          <ul className="divide-y divide-line">
+            {geminiWebAccounts.map((acc) => {
+              const bot = botsByAccountId.get(acc.id)?.find((b) => b.platformId === 'gemini-web')
+              const online = isOnlineStatus(acc.status)
+              return (
+                <li
+                  key={acc.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-[13.5px] font-medium text-ink">
+                        {bot?.name || acc.displayName}
+                      </span>
+                      <span
+                        className={cn(
+                          'rounded-full px-2 py-0.5 text-[11px] font-medium',
+                          online
+                            ? 'bg-status-online/15 text-status-online-ink'
+                            : 'bg-sunken text-ink-muted'
+                        )}
+                      >
+                        {online ? desktopCopy("在线", "Online") : desktopCopy("离线", "Offline")}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[11.5px] text-ink-muted">
+                      {acc.handle || acc.id}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => void useBotStore.getState().openGeminiWebLogin(acc.id)}
+                    >
+                      {online ? desktopCopy("重新登录", "Sign in again") : desktopCopy("登录", "Login")}
+                    </Button>
+                    {bot && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          useBotStore.getState().selectBot(bot.id)
+                          setSettingsOpen(false)
+                        }}
+                      >{desktopCopy("打开对话", "Open conversation")}</Button>
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function CueAccountsSection({
   active, accounts: cueAccounts, botsByAccountId, activity, credentialRevision
 }: AccountImportProps) {
@@ -1540,6 +1624,12 @@ export function PlatformAccountsSection({
       {tab === 'antigravity-accounts' && (
         <AntigravityAccountsSection
           accounts={accountsByPlatform.get('antigravity') ?? EMPTY_ACCOUNTS}
+          botsByAccountId={botsByAccountId}
+        />
+      )}
+      {tab === 'gemini-web-accounts' && (
+        <GeminiWebAccountsSection
+          accounts={accountsByPlatform.get('gemini-web') ?? EMPTY_ACCOUNTS}
           botsByAccountId={botsByAccountId}
         />
       )}

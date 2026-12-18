@@ -555,6 +555,17 @@ class ElectronHarness {
         cancelRun: (accountId: string) => this.invokeIpc('bothub:antigravity:cancel-run', accountId),
         onEvent: subChannel('bothub:antigravity:event')
       },
+      geminiWeb: {
+        openLogin: (req: unknown) => this.invokeIpc('bothub:gemini-web:open-login', req),
+        cancelLogin: (accountId: string) => this.invokeIpc('bothub:gemini-web:cancel-login', accountId),
+        clearAuth: (accountId: string) => this.invokeIpc('bothub:gemini-web:clear-auth', accountId),
+        authStatus: (accountId: string) => this.invokeIpc('bothub:gemini-web:auth-status', accountId),
+        listAccounts: () => this.invokeIpc('bothub:gemini-web:list-accounts'),
+        sendMessage: (req: unknown) => this.invokeIpc('bothub:gemini-web:send-message', req),
+        cancelRun: (accountId: string) => this.invokeIpc('bothub:gemini-web:cancel-run', accountId),
+        rpc: (req: unknown) => this.invokeIpc('bothub:gemini-web:rpc', req),
+        onEvent: subChannel('bothub:gemini-web:event')
+      },
       cue: {
         openLogin: (req: unknown) => this.invokeIpc('bothub:cue:open-login', req),
         cancelLogin: (accountId: string) => this.invokeIpc('bothub:cue:cancel-login', accountId),

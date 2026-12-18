@@ -1,0 +1,440 @@
+import { createId } from '@shared/id'
+import type { GeminiWebTurnEvent } from '../../main/gemini-web/geminiWebProtocol'
+import { thoughtTools } from '../gemini/adapter'
+import { getBotHubBridge } from '../meta-muse/electronBridge'
+import { statusAfterSendFailure } from '../sendFailure'
+import {
+  AdapterError,
+  type AdapterEvent,
+  type AdapterListener,
+  type ConnectionStatus,
+  type IncomingMessage,
+  type MuseToolCall,
+  type OutgoingMessage,
+  type PlatformAccount,
+  type PlatformAdapter,
+  type SendReceipt,
+  type Unsubscribe
+} from '../types'
+
+interface TurnOutcome {
+  hasReply: boolean
+  sessionId?: string
+}
+
+interface PendingTurn {
+  id: string
+  conversationId: string
+  acceptedAt?: number
+  hasReply: boolean
+  onAccepted?: () => void
+  resolve: (outcome: TurnOutcome) => void
+  reject: (error: AdapterError) => void
+  cleanupAbort?: () => void
+}
+
+function mergeThoughtTools(id: string, thought?: string, tools?: MuseToolCall[], done = false): MuseToolCall[] | undefined {
+  if (tools?.length) {
+    return tools.map((tool) => (done && tool.status === 'running' ? { ...tool, status: 'completed' as const } : tool))
+  }
+  return thoughtTools(id, thought, done)
+}
+
+/**
+ * Gemini Web (`https://gemini.google.com/`) adapter.
+ *
+ * Coexists alongside the `gemini` AI Studio API Key adapter. Uses Google sign-in
+ * inside an isolated Electron partition and streams BardChatUi `StreamGenerate`
+ * replies through the main-process `geminiWeb` bridge.
+ */
+export class GeminiWebAdapter implements PlatformAdapter {
+  readonly id = 'gemini-web' as const
+  readonly name = 'Gemini Web'
+
+  private readonly accounts = new Map<string, PlatformAccount>()
+  private readonly statuses = new Map<string, ConnectionStatus>()
+  private readonly listeners = new Set<AdapterListener>()
+  private readonly pendingTurns = new Map<string, PendingTurn>()
+  private bridgeUnsub: Unsubscribe | null = null
+
+  constructor() {
+    this.bindBridgeEvents()
+  }
+
+  private bindBridgeEvents(): void {
+    const b = getBotHubBridge()
+    if (!b?.geminiWeb || this.bridgeUnsub) return
+    this.bridgeUnsub = b.geminiWeb.onEvent((event) => this.handleMainEvent(event))
+  }
+
+  private handleMainEvent(event: GeminiWebTurnEvent): void {
+    if (event.type === 'login') {
+      if (event.signedIn) {
+        this.emit({
+          type: 'login',
+          accountId: event.accountId,
+          signedIn: true,
+          handle: event.handle,
+          displayName: event.displayName
+        })
+        this.upsertAccount(event.accountId, {
+          displayName: event.displayName,
+          handle: event.handle
+        })
+        this.setStatus(event.accountId, 'online')
+        return
+      }
+      const err = new AdapterError('not-connected', 'Signed out of Gemini Web')
+      this.rejectPendingTurn(event.accountId, err)
+      this.emit({
+        type: 'login',
+        accountId: event.accountId,
+        signedIn: false,
+        windowClosed: event.windowClosed
+      })
+      this.setStatus(event.accountId, 'offline')
+      return
+    }
+
+    const turn = this.pendingTurns.get(event.accountId)
+    if (event.type === 'activity') {
+      if (event.messageId && (!turn || event.messageId !== turn.id)) return
+      this.emit({
+        type: 'activity',
+        accountId: event.accountId,
+        activity: {
+          code: event.activityCode,
+          text: event.activityText ?? null,
+          emoji: null,
+          agentId: null,
+          subagents: 0,
+          busy: event.busy
+        }
+      })
+      if (event.busy && this.getStatus(event.accountId) !== 'busy') {
+        this.setStatus(event.accountId, 'busy')
+      }
+      return
+    }
+
+    if (!turn || event.messageId !== turn.id) return
+
+    if (event.type === 'accepted') {
+      this.acceptTurn(turn)
+      return
+    }
+
+    this.acceptTurn(turn)
+    if (event.error) {
+      const failure = this.sendError(event.error.status, event.error.message, turn.acceptedAt !== undefined)
+      this.clearTurn(event.accountId, turn)
+      this.emit({ type: 'typing', conversationId: turn.conversationId, accountId: event.accountId, isTyping: false })
+      this.emitIdle(event.accountId)
+      turn.reject(failure)
+      this.setStatus(event.accountId, statusAfterSendFailure(failure), failure.message)
+      return
+    }
+
+    const replyId = event.replyId || `geminiweb_reply_${turn.id}`
+    const tools = mergeThoughtTools(replyId, event.thought, event.tools, event.done)
+    const hasContent = Boolean(event.text || tools?.length || event.media?.length || event.richWidgets?.length)
+    if (hasContent) turn.hasReply = true
+
+    this.emit({
+      type: 'typing',
+      sessionId: event.sessionId,
+      conversationId: turn.conversationId,
+      accountId: event.accountId,
+      isTyping: !event.done
+    })
+
+    if (!event.done && hasContent) {
+      this.emit({
+        type: 'message_delta',
+        sessionId: event.sessionId,
+        messageId: replyId,
+        conversationId: turn.conversationId,
+        accountId: event.accountId,
+        text: event.text,
+        tools,
+        media: event.media,
+        richWidgets: event.richWidgets
+      })
+    }
+
+    if (event.done) {
+      this.clearTurn(event.accountId, turn)
+      this.emitIdle(event.accountId)
+      if (hasContent) {
+        this.emit({
+          type: 'message',
+          message: {
+            id: replyId,
+            sessionId: event.sessionId,
+            conversationId: turn.conversationId,
+            accountId: event.accountId,
+            text: event.text,
+            createdAt: Date.now(),
+            tools,
+            media: event.media,
+            richWidgets: event.richWidgets
+          }
+        })
+      }
+      this.setStatus(event.accountId, 'online')
+      turn.resolve({ hasReply: turn.hasReply, sessionId: event.sessionId })
+    }
+  }
+
+  private upsertAccount(accountId: string, patch?: { displayName?: string; handle?: string; avatarUrl?: string }): void {
+    const existing = this.accounts.get(accountId)
+    this.accounts.set(accountId, {
+      id: accountId,
+      platformId: 'gemini-web',
+      displayName: patch?.displayName ?? existing?.displayName ?? 'Gemini Web',
+      handle: patch?.handle ?? existing?.handle ?? accountId,
+      avatarUrl: patch?.avatarUrl ?? existing?.avatarUrl
+    })
+  }
+
+  private acceptTurn(turn: PendingTurn): void {
+    if (turn.acceptedAt !== undefined) return
+    turn.acceptedAt = Date.now()
+    turn.onAccepted?.()
+  }
+
+  private sendError(status: number, message: string, accepted: boolean): AdapterError {
+    if (accepted) {
+      const err = new AdapterError('no-reply', message)
+      if (status === 499) err.name = 'AbortError'
+      return err
+    }
+    const code = status === 401 || status === 403 ? 'not-connected' : status === 504 ? 'timeout' : 'network'
+    const err = new AdapterError(code, message)
+    if (status === 499) err.name = 'AbortError'
+    return err
+  }
+
+  private clearTurn(accountId: string, turn: PendingTurn): void {
+    if (this.pendingTurns.get(accountId) === turn) this.pendingTurns.delete(accountId)
+    turn.cleanupAbort?.()
+  }
+
+  private rejectPendingTurn(accountId: string, error: AdapterError): void {
+    const turn = this.pendingTurns.get(accountId)
+    if (!turn) return
+    const failure = turn.acceptedAt !== undefined && error.code !== 'no-reply'
+      ? new AdapterError('no-reply', error.message)
+      : error
+    this.clearTurn(accountId, turn)
+    this.emit({ type: 'typing', conversationId: turn.conversationId, accountId, isTyping: false })
+    turn.reject(failure)
+  }
+
+  private emitIdle(accountId: string): void {
+    this.emit({
+      type: 'activity',
+      accountId,
+      activity: { code: 'idle', text: null, emoji: null, agentId: null, subagents: 0, busy: false }
+    })
+  }
+
+  private emit(event: AdapterEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event)
+      } catch (error) {
+        console.error('[gemini-web] listener error', error)
+      }
+    }
+  }
+
+  private setStatus(accountId: string, status: ConnectionStatus, detail?: string): void {
+    this.statuses.set(accountId, status)
+    this.emit({ type: 'status', accountId, status, detail })
+  }
+
+  async listAccounts(): Promise<PlatformAccount[]> {
+    return [...this.accounts.values()]
+  }
+
+  getStatus(accountId: string): ConnectionStatus {
+    return this.statuses.get(accountId) ?? 'offline'
+  }
+
+  async connect(accountId: string): Promise<ConnectionStatus> {
+    this.bindBridgeEvents()
+    const bridge = getBotHubBridge()?.geminiWeb
+    if (!bridge) {
+      this.setStatus(accountId, 'offline', 'Electron main required')
+      return 'offline'
+    }
+    try {
+      const status = await bridge.authStatus(accountId)
+      if (status.signedIn) {
+        this.upsertAccount(accountId, { displayName: status.displayName, handle: status.handle })
+        this.setStatus(accountId, this.pendingTurns.has(accountId) ? 'busy' : 'online')
+        return this.getStatus(accountId)
+      }
+      this.setStatus(accountId, 'offline', status.error || '需要重新登录 Gemini 网页版')
+      return 'offline'
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      this.setStatus(accountId, 'error', msg)
+      return 'error'
+    }
+  }
+
+  async disconnect(accountId: string): Promise<void> {
+    this.rejectPendingTurn(accountId, new AdapterError('not-connected', 'Disconnected'))
+    const bridge = getBotHubBridge()?.geminiWeb
+    await bridge?.cancelRun(accountId).catch(() => undefined)
+    this.setStatus(accountId, 'offline')
+  }
+
+  async openLogin(accountId: string): Promise<ConnectionStatus> {
+    this.bindBridgeEvents()
+    const bridge = getBotHubBridge()?.geminiWeb
+    if (!bridge) {
+      throw new AdapterError('not-connected', 'Gemini Web IPC unavailable')
+    }
+    const status = await bridge.openLogin({ accountId })
+    if (status.signedIn) {
+      this.upsertAccount(accountId, { displayName: status.displayName, handle: status.handle })
+      this.setStatus(accountId, 'online')
+      return 'online'
+    }
+    this.setStatus(accountId, 'offline', '在弹出的窗口里完成 Gemini 网页版 Google 登录')
+    return 'offline'
+  }
+
+  async cancelLogin(accountId: string): Promise<void> {
+    this.rejectPendingTurn(accountId, new AdapterError('not-connected', 'Login cancelled'))
+    const bridge = getBotHubBridge()?.geminiWeb
+    await bridge?.cancelLogin(accountId).catch(() => undefined)
+    this.accounts.delete(accountId)
+    this.statuses.delete(accountId)
+  }
+
+  async sendMessage(message: OutgoingMessage): Promise<SendReceipt> {
+    this.bindBridgeEvents()
+    const bridge = getBotHubBridge()?.geminiWeb
+    if (!bridge) {
+      throw new AdapterError('not-connected', 'Gemini Web IPC unavailable')
+    }
+    if (message.signal?.aborted) {
+      const aborted = new AdapterError('network', 'Aborted')
+      aborted.name = 'AbortError'
+      throw aborted
+    }
+    if (message.attachments?.length) {
+      throw new AdapterError('unsupported', 'Gemini 网页版暂不支持直接发送附件；可在内置网页会话中上传，历史图片与文件会自动同步')
+    }
+
+    const { accountId, signal } = message
+    this.rejectPendingTurn(accountId, new AdapterError('network', 'Superseded by new message'))
+
+    const id = createId('geminiweb_msg')
+    let resolveTurn!: PendingTurn['resolve']
+    let rejectTurn!: PendingTurn['reject']
+    const completion = new Promise<TurnOutcome>((resolve, reject) => {
+      resolveTurn = resolve
+      rejectTurn = reject
+    })
+    let rejectInterrupted!: PendingTurn['reject']
+    const interrupted = new Promise<never>((_, reject) => { rejectInterrupted = reject })
+    void completion.catch(() => undefined)
+    void interrupted.catch(() => undefined)
+
+    const turn: PendingTurn = {
+      id,
+      conversationId: message.conversationId,
+      hasReply: false,
+      onAccepted: message.onAccepted,
+      resolve: resolveTurn,
+      reject: (error) => {
+        rejectTurn(error)
+        rejectInterrupted(error)
+      }
+    }
+    this.pendingTurns.set(accountId, turn)
+
+    const onAbort = () => {
+      if (this.pendingTurns.get(accountId) !== turn) return
+      const accepted = turn.acceptedAt !== undefined
+      const aborted = new AdapterError(accepted ? 'no-reply' : 'network', accepted ? 'Gemini 网页版回复已取消' : 'Aborted')
+      aborted.name = 'AbortError'
+      this.rejectPendingTurn(accountId, aborted)
+      void bridge.cancelRun(accountId).catch(() => undefined)
+      this.emitIdle(accountId)
+      this.setStatus(accountId, 'online')
+    }
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true })
+      turn.cleanupAbort = () => signal.removeEventListener('abort', onAbort)
+    }
+
+    try {
+      this.setStatus(accountId, 'busy')
+      this.emit({ type: 'typing', accountId, conversationId: message.conversationId, sessionId: message.sessionId, isTyping: true })
+      if (signal?.aborted) throw new AdapterError('network', 'Aborted')
+      const response = await Promise.race([
+        bridge.sendMessage({
+          accountId,
+          conversationId: message.conversationId,
+          sessionId: message.sessionId,
+          text: message.text,
+          clientMessageId: id
+        }),
+        interrupted
+      ])
+      if (!response.ok) throw this.sendError(response.status, response.message, turn.acceptedAt !== undefined)
+      if (response.messageId !== id) throw new AdapterError('network', 'Gemini Web acknowledged a different message')
+      if (signal?.aborted) {
+        const aborted = new AdapterError(turn.acceptedAt !== undefined ? 'no-reply' : 'network', 'Aborted')
+        aborted.name = 'AbortError'
+        throw aborted
+      }
+
+      const outcome = await completion
+      return {
+        messageId: id,
+        acceptedAt: turn.acceptedAt ?? Date.now(),
+        sessionId: response.sessionId || outcome.sessionId,
+        ...(outcome.hasReply ? {} : { noReply: true })
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      const failure = error instanceof AdapterError ? error : new AdapterError('network', detail)
+      if (signal?.aborted && failure.name !== 'AbortError') {
+        const aborted = new AdapterError(turn.acceptedAt !== undefined ? 'no-reply' : 'network', failure.message)
+        aborted.name = 'AbortError'
+        throw aborted
+      }
+      if (this.pendingTurns.get(accountId) === turn) {
+        this.rejectPendingTurn(accountId, failure)
+        this.emitIdle(accountId)
+        this.setStatus(accountId, statusAfterSendFailure(failure), failure.message)
+      }
+      throw failure
+    }
+  }
+
+  subscribe(listener: AdapterListener): Unsubscribe {
+    this.bindBridgeEvents()
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  onMessage(listener: (message: IncomingMessage) => void): Unsubscribe {
+    return this.subscribe((event) => {
+      if (event.type === 'message') listener(event.message)
+    })
+  }
+}
+
+export function createGeminiWebAdapter(): GeminiWebAdapter {
+  return new GeminiWebAdapter()
+}

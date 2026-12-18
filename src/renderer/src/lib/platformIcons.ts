@@ -24,6 +24,7 @@ const ICONS: Partial<Record<PlatformId, string>> = {
   hark: harkIcon,
   dot: dotIcon,
   gemini: geminiIcon,
+  "gemini-web": geminiIcon,
   hermes: hermesIcon,
   antigravity: antigravityIcon,
   cue: cueIcon,

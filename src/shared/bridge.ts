@@ -72,6 +72,14 @@ import type {
   DsBotMainEvent,
   DsBotRpcRequest,
   DsBotRpcResponse,
+  GeminiWebAuthStatus,
+  GeminiWebImportCredentialsRequest,
+  GeminiWebMainEvent,
+  GeminiWebOpenLoginRequest,
+  GeminiWebRpcRequest,
+  GeminiWebRpcResponse,
+  GeminiWebSendRequest,
+  GeminiWebSendResponse,
   OrcaAuthStatus,
   OrcaConfigureRequest,
   OrcaLocalDetection,
@@ -256,6 +264,19 @@ export interface AntigravityBridge {
   onEvent(listener: (event: AntigravityMainEvent) => void): () => void
 }
 
+export interface GeminiWebBridge {
+  openLogin(request: GeminiWebOpenLoginRequest): Promise<GeminiWebAuthStatus>
+  cancelLogin(accountId: string): Promise<void>
+  importCredentials?(request: GeminiWebImportCredentialsRequest): Promise<GeminiWebAuthStatus>
+  clearAuth(accountId: string): Promise<{ signedIn: false }>
+  authStatus(accountId: string): Promise<GeminiWebAuthStatus>
+  listAccounts(): Promise<string[]>
+  sendMessage(request: GeminiWebSendRequest): Promise<GeminiWebSendResponse>
+  cancelRun(accountId: string): Promise<void>
+  rpc(request: GeminiWebRpcRequest): Promise<GeminiWebRpcResponse>
+  onEvent(listener: (event: GeminiWebMainEvent) => void): () => void
+}
+
 export interface CueBridge {
   openLogin(request: CueOpenLoginRequest): Promise<CueAuthStatus>
   cancelLogin(accountId: string): Promise<CueAuthStatus>
@@ -335,6 +356,7 @@ export interface BotHubBridge {
   readonly dot: DotBridge
   readonly hermes: HermesBridge
   readonly antigravity: AntigravityBridge
+  readonly geminiWeb?: GeminiWebBridge
   readonly cue?: CueBridge
   readonly dsBot?: DsBotBridge
   readonly orca?: OrcaBridge

@@ -26,13 +26,13 @@ const MAX_MOBILE_IMAGE_BYTES = 6 * 1024 * 1024
 const MAX_MOBILE_VIDEO_BYTES = 8 * 1024 * 1024
 
 /**
- * Version 1 companion clients decode platform IDs as closed enums. Gemini is
- * not in that enum at all, so it never syncs. Orca syncs, but the desktop
- * server strips it back out for clients that have not advertised the
+ * Version 1 companion clients decode platform IDs as closed enums. Gemini and
+ * Gemini Web are not in that enum, so they never sync. Orca syncs, but the
+ * desktop server strips it back out for clients that have not advertised the
  * `orca-platform-v1` capability (see `stripOrcaFromMobileSnapshot`).
  */
-export function isDesktopOnlyMobilePlatform(platformId: PlatformId): platformId is 'gemini' {
-  return platformId === 'gemini'
+export function isDesktopOnlyMobilePlatform(platformId: PlatformId): platformId is 'gemini' | 'gemini-web' {
+  return platformId === 'gemini' || platformId === 'gemini-web'
 }
 
 const resolvedMediaCache = new Map<string, MuseMediaPartView>()

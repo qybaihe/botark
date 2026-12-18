@@ -46,6 +46,7 @@ interface PlatformGuideItem {
     | 'hark-accounts'
     | 'dot-accounts'
     | 'gemini-accounts'
+    | 'gemini-web-accounts'
     | 'hermes-accounts'
     | 'antigravity-accounts'
     | 'cue-accounts'
@@ -124,7 +125,7 @@ const PLATFORM_GUIDE_ITEMS: PlatformGuideItem[] = [
   },
   {
     id: 'gemini',
-    title: 'Google Gemini',
+    title: 'Google Gemini (API Key)',
     settingsTab: 'gemini-accounts',
     accountRule: "API keys, models, and local chats are saved separately for each account.",
     importMethods: "Get an API key from Google AI Studio, test the connection, and choose a model.",
@@ -135,6 +136,20 @@ const PLATFORM_GUIDE_ITEMS: PlatformGuideItem[] = [
     shape: 'sparkle',
     color: 'blue',
     grokState: 'thinking'
+  },
+  {
+    id: 'gemini-web',
+    title: 'Gemini Web (gemini.google.com)',
+    settingsTab: 'gemini-web-accounts',
+    accountRule: "Sign in to Gemini Web with Google in isolated profiles, separate from Gemini API Key accounts.",
+    importMethods: "Sign in at gemini.google.com in the built-in browser, or paste a cURL / Cookie header.",
+    workbenchCards: [
+      { title: "Google AI Pro & Ultra web features", summary: "Use your web subscription, Gems (custom apps), and linked Google services." },
+      { title: "Streamed replies and cloud history", summary: "Stream markdown and code replies, stop generation, and sync gemini.google.com conversations." }
+    ],
+    shape: 'sparkle',
+    color: 'cyan',
+    grokState: 'streaming'
   },
   {
     id: 'hermes',
@@ -259,6 +274,7 @@ function FullScreenGuideBody({
       | 'hark-accounts'
       | 'dot-accounts'
       | 'gemini-accounts'
+      | 'gemini-web-accounts'
       | 'hermes-accounts'
       | 'antigravity-accounts'
       | 'cue-accounts'

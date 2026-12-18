@@ -53,7 +53,7 @@ const AUDITED_STORES: ReadonlyArray<{ id: string; label: string; fileName: strin
 ]
 
 const PLATFORM_SECURITY_SPECS: Record<
-  'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'orca',
+  'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'gemini-web' | 'orca',
   { transportProtocol: string; credentialIsolation: string }
 > = {
   'meta-muse': {
@@ -75,6 +75,10 @@ const PLATFORM_SECURITY_SPECS: Record<
   gemini: {
     transportProtocol: 'Gemini REST + SSE · 主进程代理转发',
     credentialIsolation: '系统钥匙串加密 API Key + 独立网页会话分区'
+  },
+  'gemini-web': {
+    transportProtocol: 'Gemini Web BardChatUi batchexecute (StreamGenerate) · TLS 1.3',
+    credentialIsolation: '独立 persist 分区 Google 会话 + 主进程 SAPISIDHASH 签名（渲染层零 Cookie 接触）'
   },
   hermes: {
     transportProtocol: 'Hermes Gateway REST + Native Session SSE（主进程代理转发）',

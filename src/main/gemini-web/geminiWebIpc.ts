@@ -1,0 +1,257 @@
+import { BrowserWindow, ipcMain, session as electronSession } from 'electron'
+import {
+  GEMINI_WEB_CHANNELS,
+  type GeminiWebAuthStatus,
+  type GeminiWebImportCredentialsRequest,
+  type GeminiWebOpenLoginRequest,
+  type GeminiWebRpcRequest,
+  type GeminiWebRpcResponse,
+  type GeminiWebSendRequest,
+  type GeminiWebSendResponse
+} from '@shared/ipc'
+import { partitionForAccount } from '../webContentsViewManager'
+import {
+  cancelAllGeminiWebRuns,
+  cancelGeminiWebRun,
+  clearGeminiWebAccountState,
+  deleteGeminiWebConversation,
+  fetchGeminiWebConversation,
+  fetchGeminiWebConversations,
+  fetchGeminiWebProfile,
+  GeminiWebRpcError,
+  getGeminiWebAccountPrefs,
+  listGeminiWebAccounts,
+  listGeminiWebCookieNames,
+  probeGeminiWebSession,
+  renameGeminiWebConversation,
+  sendAndStreamGeminiWebMessage,
+  setGeminiWebAccountPrefs
+} from './geminiWebClient'
+import { GeminiWebCredentialError, importGeminiWebCredentials, withGeminiWebCredentials } from './geminiWebCredentials'
+import {
+  closeGeminiWebLoginWindow,
+  completeGeminiWebCredentialImport,
+  onGeminiWebLoginEvent,
+  openGeminiWebLoginWindow
+} from './geminiWebLogin'
+import type { GeminiWebTurnEvent } from './geminiWebProtocol'
+
+let registered = false
+
+function broadcast(event: GeminiWebTurnEvent): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(GEMINI_WEB_CHANNELS.event, event)
+    }
+  }
+}
+
+async function getAuthStatus(accountId: string): Promise<GeminiWebAuthStatus> {
+  const probe = await probeGeminiWebSession(accountId)
+  const cookieNames = await listGeminiWebCookieNames(accountId)
+  const prefs = getGeminiWebAccountPrefs(accountId)
+  if (probe.signedIn) {
+    return {
+      accountId,
+      signedIn: true,
+      handle: probe.profile.email,
+      displayName: probe.profile.displayName || probe.profile.email?.split('@')[0] || 'Gemini Web',
+      planDisplayName: probe.profile.planDisplayName,
+      gemId: prefs.gemId,
+      gemName: prefs.gemName,
+      sessionCookieNames: cookieNames
+    }
+  }
+  return {
+    accountId,
+    signedIn: false,
+    sessionCookieNames: cookieNames,
+    error: probe.reason === 'no-cookies' ? undefined : probe.message
+  }
+}
+
+async function clearAccountPartition(accountId: string): Promise<void> {
+  if (accountId === '*') {
+    cancelAllGeminiWebRuns('*')
+    for (const id of listGeminiWebAccounts()) await clearAccountPartition(id)
+    return
+  }
+  closeGeminiWebLoginWindow(accountId)
+  clearGeminiWebAccountState(accountId)
+  const ses = electronSession.fromPartition(partitionForAccount(accountId))
+  await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers'] })
+}
+
+export function registerGeminiWebIpc(): void {
+  if (registered) return
+  registered = true
+
+  onGeminiWebLoginEvent((ev) => {
+    if (ev.signedIn) {
+      broadcast({
+        type: 'login',
+        accountId: ev.accountId,
+        signedIn: true,
+        handle: ev.handle,
+        displayName: ev.displayName,
+        planDisplayName: ev.planDisplayName
+      })
+    } else {
+      broadcast({
+        type: 'login',
+        accountId: ev.accountId,
+        signedIn: false,
+        windowClosed: ev.windowClosed
+      })
+    }
+  })
+
+  ipcMain.handle(GEMINI_WEB_CHANNELS.openLogin, async (event, request: unknown): Promise<GeminiWebAuthStatus> => {
+    if (typeof request !== 'object' || request === null) {
+      throw new TypeError('Invalid gemini-web openLogin request')
+    }
+    const { accountId } = request as GeminiWebOpenLoginRequest
+    if (typeof accountId !== 'string' || !accountId) {
+      throw new TypeError('Invalid accountId')
+    }
+    const parent = BrowserWindow.fromWebContents(event.sender) ?? undefined
+    await openGeminiWebLoginWindow(accountId, parent)
+    return withGeminiWebCredentials(accountId, () => getAuthStatus(accountId))
+  })
+
+  ipcMain.handle(GEMINI_WEB_CHANNELS.importCredentials, async (_event, request: unknown): Promise<GeminiWebAuthStatus> => {
+    if (typeof request !== 'object' || request === null) {
+      throw new TypeError('Invalid gemini-web importCredentials request')
+    }
+    const { accountId, rawInput } = request as GeminiWebImportCredentialsRequest
+    if (typeof accountId !== 'string' || !accountId.trim() || typeof rawInput !== 'string') {
+      throw new TypeError('Invalid gemini-web importCredentials fields')
+    }
+    return withGeminiWebCredentials(accountId, async () => {
+      try {
+        const profile = await importGeminiWebCredentials(accountId, rawInput)
+        const status = await completeGeminiWebCredentialImport(accountId, profile)
+        const prefs = getGeminiWebAccountPrefs(accountId)
+        return { ...status, gemId: prefs.gemId, gemName: prefs.gemName }
+      } catch (error) {
+        return {
+          accountId,
+          signedIn: false,
+          sessionCookieNames: await listGeminiWebCookieNames(accountId),
+          error: error instanceof GeminiWebCredentialError ? error.message : '无法导入 Gemini 网页版凭据。请重试。'
+        }
+      }
+    })
+  })
+
+  ipcMain.handle(GEMINI_WEB_CHANNELS.cancelLogin, async (_event, accountId: unknown) => {
+    if (typeof accountId !== 'string' || !accountId) return
+    await withGeminiWebCredentials(accountId, () => clearAccountPartition(accountId))
+  })
+
+  ipcMain.handle(GEMINI_WEB_CHANNELS.clearAuth, async (_event, accountId: unknown): Promise<{ signedIn: false }> => {
+    if (typeof accountId === 'string' && accountId) {
+      await withGeminiWebCredentials(accountId, async () => {
+        await clearAccountPartition(accountId)
+        broadcast({ type: 'login', accountId, signedIn: false })
+      })
+    }
+    return { signedIn: false }
+  })
+
+  ipcMain.handle(GEMINI_WEB_CHANNELS.authStatus, async (_event, accountId: unknown): Promise<GeminiWebAuthStatus> => {
+    if (typeof accountId !== 'string' || !accountId) {
+      throw new TypeError('Invalid accountId')
+    }
+    return withGeminiWebCredentials(accountId, () => getAuthStatus(accountId))
+  })
+
+  ipcMain.handle(GEMINI_WEB_CHANNELS.listAccounts, async () => listGeminiWebAccounts())
+
+  ipcMain.handle(GEMINI_WEB_CHANNELS.cancelRun, (_event, accountId: unknown) => {
+    if (typeof accountId === 'string' && accountId) {
+      cancelGeminiWebRun(accountId)
+    }
+  })
+
+  ipcMain.handle(GEMINI_WEB_CHANNELS.sendMessage, async (_event, request: unknown): Promise<GeminiWebSendResponse> => {
+    if (typeof request !== 'object' || request === null) {
+      return { ok: false, status: 400, message: 'Invalid gemini-web sendMessage request' }
+    }
+    const req = request as GeminiWebSendRequest
+    if (!req.accountId || !req.conversationId || typeof req.text !== 'string' || !req.text.trim()) {
+      return { ok: false, status: 400, message: 'Invalid gemini-web sendMessage fields' }
+    }
+    try {
+      const res = await sendAndStreamGeminiWebMessage({
+        accountId: req.accountId,
+        conversationId: req.conversationId,
+        sessionId: req.sessionId,
+        text: req.text,
+        clientMessageId: req.clientMessageId,
+        gemId: req.gemId,
+        onEvent: broadcast
+      })
+      return { ok: true, sessionId: res.sessionId, messageId: res.messageId }
+    } catch (error) {
+      const status = error instanceof GeminiWebRpcError ? error.status : 500
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, status, message }
+    }
+  })
+
+  ipcMain.handle(GEMINI_WEB_CHANNELS.rpc, async (_event, request: unknown): Promise<GeminiWebRpcResponse> => {
+    if (typeof request !== 'object' || request === null) {
+      return { ok: false, status: 400, message: 'Invalid gemini-web rpc request' }
+    }
+    const req = request as GeminiWebRpcRequest
+    if (!req.accountId || !req.action) {
+      return { ok: false, status: 400, message: 'Missing accountId or action' }
+    }
+    try {
+      switch (req.action) {
+        case 'profile': {
+          const profile = await fetchGeminiWebProfile(req.accountId)
+          const prefs = getGeminiWebAccountPrefs(req.accountId)
+          return { ok: true, status: 200, data: { profile, ...prefs } }
+        }
+        case 'listConversations':
+          return {
+            ok: true,
+            status: 200,
+            data: await fetchGeminiWebConversations(req.accountId, req.pageSize ?? 30)
+          }
+        case 'getConversation':
+          if (!req.conversationId) return { ok: false, status: 400, message: 'Missing conversationId' }
+          return {
+            ok: true,
+            status: 200,
+            data: await fetchGeminiWebConversation(req.accountId, req.conversationId)
+          }
+        case 'renameConversation':
+          if (!req.conversationId || typeof req.title !== 'string' || !req.title.trim()) {
+            return { ok: false, status: 400, message: 'Missing conversationId or title' }
+          }
+          await renameGeminiWebConversation(req.accountId, req.conversationId, req.title)
+          return { ok: true, status: 200, data: { ok: true } }
+        case 'deleteConversation':
+          if (!req.conversationId) return { ok: false, status: 400, message: 'Missing conversationId' }
+          await deleteGeminiWebConversation(req.accountId, req.conversationId)
+          return { ok: true, status: 200, data: { ok: true } }
+        case 'setPrefs': {
+          const next = setGeminiWebAccountPrefs(req.accountId, {
+            ...(req.gemId !== undefined ? { gemId: req.gemId || undefined } : {}),
+            ...(req.gemName !== undefined ? { gemName: req.gemName || undefined } : {})
+          })
+          return { ok: true, status: 200, data: next }
+        }
+        default:
+          return { ok: false, status: 400, message: 'Unknown gemini-web RPC action' }
+      }
+    } catch (error) {
+      const status = error instanceof GeminiWebRpcError ? error.status : 500
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, status, message }
+    }
+  })
+}

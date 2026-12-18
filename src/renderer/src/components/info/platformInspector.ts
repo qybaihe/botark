@@ -75,8 +75,16 @@ export const PLATFORM_INSPECTORS: Record<PlatformId, PlatformInspectorSpec> = {
   },
   gemini: {
     platformId: 'gemini',
-    displayName: 'Google Gemini',
+    displayName: 'Google Gemini (API Key)',
     protocolLabel: 'Gemini API · REST + SSE',
+    supportsWebSession: true,
+    supportsQuickNewConversation: true,
+    tabs: [{ id: 'overview', label: 'Overview' }]
+  },
+  'gemini-web': {
+    platformId: 'gemini-web',
+    displayName: 'Gemini Web',
+    protocolLabel: 'BardChatUi · batchexecute StreamGenerate',
     supportsWebSession: true,
     supportsQuickNewConversation: true,
     tabs: [{ id: 'overview', label: 'Overview' }]

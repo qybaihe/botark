@@ -41,7 +41,8 @@ const PLATFORM_LOGIN_LABELS: Record<PlatformId, string> = {
   grok: '使用 Grok Bot 登录',
   hark: '使用 Hark 登录',
   dot: '使用 ChatGPT Dot 登录',
-  gemini: '配置 Gemini 连接',
+  gemini: '配置 Gemini API Key 连接',
+  'gemini-web': '登录 Gemini 网页版',
   hermes: '配置 Hermes 连接',
   antigravity: '使用 Antigravity 登录',
   cue: '使用 Cue 登录',
@@ -200,6 +201,8 @@ export function ChatArea() {
         return
       case 'antigravity':
         return onAntigravityLogin(activeAccount.id)
+      case 'gemini-web':
+        return useBotStore.getState().openGeminiWebLogin(activeAccount.id)
       case 'cue':
         return onCueLogin(activeAccount.id)
       case 'ds-bot':

@@ -74,7 +74,7 @@ export function museHistory(rows: readonly MuseHistoryMessageView[], botId: stri
   }))
 }
 
-type AssistantHistoryRow = Pick<ChatMessage, 'id' | 'text' | 'createdAt' | 'tools' | 'media'> & {
+type AssistantHistoryRow = Pick<ChatMessage, 'id' | 'text' | 'createdAt' | 'tools' | 'media' | 'richWidgets'> & {
   role: 'user' | 'assistant'
 }
 
@@ -82,7 +82,8 @@ function assistantHistory(
   rows: readonly AssistantHistoryRow[],
   botId: string,
   accountId: string,
-  includeMedia: boolean
+  includeMedia: boolean,
+  includeWidgets = false
 ): ChatMessage[] {
   return rows.map((row) => ({
     id: row.id,
@@ -93,7 +94,8 @@ function assistantHistory(
     createdAt: row.createdAt,
     delivery: row.role === 'user' ? 'sent' : undefined,
     ...(row.tools?.length ? { tools: row.tools } : {}),
-    ...(includeMedia && row.media?.length ? { media: row.media } : {})
+    ...(includeMedia && row.media?.length ? { media: row.media } : {}),
+    ...(includeWidgets && row.richWidgets?.length ? { richWidgets: row.richWidgets } : {})
   }))
 }
 
@@ -282,6 +284,16 @@ export function reconcileOrcaHistory(
 export function antigravityHistory(data: unknown, botId: string, accountId: string): ChatMessage[] | undefined {
   const rows = asObj(data)?.messages
   if (Array.isArray(rows)) return assistantHistory(rows as AssistantHistoryRow[], botId, accountId, false)
+}
+
+export function geminiWebHistory(data: unknown, botId: string, accountId: string): ChatMessage[] | undefined {
+  const rows = asObj(data)?.messages
+  if (!Array.isArray(rows)) return undefined
+  const valid = rows.filter((row): row is AssistantHistoryRow => {
+    const obj = asObj(row)
+    return Boolean(obj && typeof obj.id === 'string' && (obj.role === 'user' || obj.role === 'assistant'))
+  })
+  return assistantHistory(valid, botId, accountId, true, true)
 }
 
 export function grokHistory(data: unknown, botId: string, accountId: string, agentId: string): ChatMessage[] | undefined {

@@ -9,6 +9,7 @@ export const PROXY_POOL_PLATFORMS: ReadonlySet<PlatformId> = new Set([
   'dot',
   'hark',
   'gemini',
+  'gemini-web',
   'antigravity',
   'cue'
 ])
@@ -145,13 +146,14 @@ export function materializeAccounts(
   return { ids, created }
 }
 
-/** Pool bookkeeping lists: cloud platforms (Muse, Grok, Dot, Hark, Antigravity, Cue) can receive 1-to-1 pool assignments. */
+/** Pool bookkeeping lists: cloud platforms (Muse, Grok, Dot, Hark, Gemini, Gemini Web, Antigravity, Cue) can receive 1-to-1 pool assignments. */
 export function poolAccountIds(accounts: Record<string, { id: string; platformId: string }>): {
   museIds: string[]
   grokIds: string[]
   dotIds: string[]
   harkIds: string[]
   antigravityIds: string[]
+  geminiWebIds: string[]
   cueIds: string[]
   keepIds: string[]
   assignableIds: string[]
@@ -162,6 +164,7 @@ export function poolAccountIds(accounts: Record<string, { id: string; platformId
   const dotIds = all.filter((a) => a.platformId === 'dot').map((a) => a.id)
   const harkIds = all.filter((a) => a.platformId === 'hark').map((a) => a.id)
   const antigravityIds = all.filter((a) => a.platformId === 'antigravity').map((a) => a.id)
+  const geminiWebIds = all.filter((a) => a.platformId === 'gemini-web').map((a) => a.id)
   const cueIds = all.filter((a) => a.platformId === 'cue').map((a) => a.id)
   // Keep `keepIds` as all non-Muse accounts so MuseBatchImport.tsx never drops other platforms' slots.
   const keepIds = all.filter((a) => a.platformId !== 'meta-muse').map((a) => a.id)
@@ -171,9 +174,10 @@ export function poolAccountIds(accounts: Record<string, { id: string; platformId
     dotIds,
     harkIds,
     antigravityIds,
+    geminiWebIds,
     cueIds,
     keepIds,
-    assignableIds: [...museIds, ...grokIds, ...dotIds, ...harkIds, ...antigravityIds, ...cueIds]
+    assignableIds: [...museIds, ...grokIds, ...dotIds, ...harkIds, ...antigravityIds, ...geminiWebIds, ...cueIds]
   }
 }
 

@@ -20,3 +20,4 @@ Technical documentation for the four personal agent platforms supported in BotAr
 | **ChatGPT Dot** (`chatgpt.com/dots`) | [`docs/dot/protocol.md`](./dot/protocol.md) | OAuth & token import, Orbit personas, Calpico room SSE & REST, Pages, Library & cross-account memory migration |
 | **Meta Muse** (`muse.ai`) | [`docs/museai/protocol.md`](./museai/protocol.md) | `Noise_XX_25519_ChaChaPoly_SHA256` WebSocket gateway, batch OTP sign-in, approvals, schedules, files & cloud VM |
 | **Hark** (`hark.com`) | [`docs/hark/protocol.md`](./hark/protocol.md) | Session auth, NDJSON streaming, home cards, scheduled tasks, cloud browser preview & workspace connectors |
+| **Gemini Web** (`gemini.google.com`) | [`docs/gemini-web/README.md`](./gemini-web/README.md) | Isolated Google partition sign-in, `WIZ_global_data` / `AF_initDataCallback` bootstrap, `batchexecute` `StreamGenerate` streaming, Gems & cloud history sync |

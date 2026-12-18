@@ -1,0 +1,127 @@
+# Gemini Web (`gemini.google.com`) in BotArk
+
+BotArk supports two independent ways to use Google Gemini:
+
+| Mode | Platform ID | Entry point | Credentials | Best for |
+| :--- | :--- | :--- | :--- | :--- |
+| **Gemini API Key** | `gemini` | AI Studio API Key (`aistudio.google.com/apikey`) | Keychain-encrypted API key (`internal.gemini.*` vault prefix) | Programmatic Gemini API (`generativelanguage.googleapis.com/v1beta/`), multimodal uploads, local SQLite sessions |
+| **Gemini Web** | `gemini-web` | `https://gemini.google.com/app` | Isolated Chromium `persist:` partition Google cookies (or cURL / Cookie / JSON import) | Google AI Pro / Ultra web subscriptions, **Gems** (custom apps), linked Google services, and `gemini.google.com` cloud conversations |
+
+The two modes do **not** share bots, account IDs, vault keys, or session stores. Existing `gemini` bots and configs continue to use the Gemini API without any migration.
+
+## Architecture
+
+Follows the Google Antigravity (`src/main/antigravity/`) web-session pattern:
+
+```
+Renderer UI / Collaboration Room
+  └── GeminiWebAdapter (`src/adapters/gemini-web/GeminiWebAdapter.ts`)
+        └── window.electron.geminiWeb (`src/preload/index.ts`, `src/shared/bridge.ts`)
+              └── IPC (`src/main/gemini-web/geminiWebIpc.ts`)
+                    ├── geminiWebLogin.ts       — isolated BrowserWindow + Google OAuth UA guard
+                    ├── geminiWebCredentials.ts — cURL / Cookie / JSON import with rollback
+                    └── geminiWebClient.ts      — ses.fetch on partitionForAccount(accountId)
+                          └── geminiWebProtocol.ts — pure bootstrap / batchexecute / StreamGenerate parsers
+```
+
+Shared Google first-party helpers (`src/main/googleFirstPartyAuth.ts` and
+`src/main/googleCookieImport.ts`) are reused by both Antigravity and Gemini Web:
+
+- `SAPISIDHASH` / `SAPISID1PHASH` / `SAPISID3PHASH` signing against `https://gemini.google.com`,
+  with server-clock offset tracking from Google's HTTP `Date` header.
+- Multi-account `authuser` probing (`preferred` → saved → `0`, `1`, `2`, `3`); the verified index is
+  stored as an HttpOnly cookie on the reserved origin `gemini-web.botark.invalid` inside the account's
+  partition so it survives restarts and is wiped on sign-out.
+- Per-account proxy routing via `applyProxyToPartition(accountId)` before every request.
+- Cookies and `Authorization` headers never cross into the renderer and are never logged.
+
+## Protocol notes
+
+Gemini Web's frontend (`BardChatUi`) uses Google's Wiz bootstrap + `batchexecute` RPC transport:
+
+1. **Session probe & bootstrap (`GET /app`, `/u/<n>/app`, or `/app/<c_id>`)**
+   - `WIZ_global_data` supplies the anti-CSRF token `SNlM0e` (`at`), build label `FdrFJe` (`bl`),
+     and session ID `qNYULb` (`f.sid`).
+   - `AF_initDataCallback({key: 'ds:...', data: [...]})` embeds recent conversations and, on
+     `/app/<c_id>`, the conversation turns.
+   - Parsed with a safe JS-literal reader (`parseJsLiteral`) — no `eval`.
+   - Redirects to `accounts.google.com/ServiceLogin` or a missing `SNlM0e` mark the session as
+     signed out / expired.
+
+2. **RPC transport (`POST /_/BardChatUi/data/batchexecute?rpcids=<id>&source-path=...&f.sid=...&bl=...&rt=c`)**
+   - Form body: `f.req=<urlencoded [[ [rpcId, JSON.stringify(payload), null, "generic"] ]]>&at=<SNlM0e>&`.
+   - Response: XSSI prefix `)]}'` followed by `<length>\n<json>\n` frames containing
+     `["wrb.fr", rpcId, "<inner JSON string>", ...]` envelopes (or `["e", code, ...]` errors).
+   - `GeminiWebBatchexecuteParser` reassembles arbitrarily split chunks and enforces frame size limits.
+
+3. **RPCs used**
+   - `hNvQHb` (`StreamGenerate`): payload `[null, JSON.stringify([[prompt], null, [c_id, r_id, rc_id]])]`.
+     Streamed candidate snapshots are reassembled by `GeminiWebStreamAccumulator` (cumulative
+     snapshots and delta chunks, primary-draft selection, thought summaries, tool/search badges,
+     and Google-hosted image/file metadata).
+   - `MaZiqc`: conversation list (falls back to `/app` bootstrap conversations if empty or rotated).
+   - Conversation history: `/app/<c_id>` `AF_initDataCallback` primary, `khRoWe` RPC fallback.
+   - `z6a0Od` / `ST9vvd`: rename / delete conversation.
+   - Gems: optional Gem ID or `https://gemini.google.com/gem/<id>` URL sets `source-path` to
+     `/gem/<id>` and bootstraps from the Gem page.
+
+4. **Acceptance, cancellation & recovery**
+   - The adapter fires `onAccepted` once `StreamGenerate` acknowledges the turn; any error or
+     cancellation after acceptance is surfaced as `no-reply` (`AbortError` on cancel) so
+     collaboration rooms never blindly re-send.
+   - Stop aborts the in-flight `StreamGenerate` stream. (Gemini Web has no documented standalone
+     cancel RPC; closing the stream stops waiting for further chunks locally.)
+   - If the stream drops mid-turn after acceptance, the client falls back to reading
+     `/app/<c_id>` history to recover the assistant reply.
+
+## Verification status (honest matrix)
+
+| Area | Status |
+| :--- | :--- |
+| `WIZ_global_data` / `AF_initDataCallback` bootstrap extraction (no `eval`) | Unit-tested with recorded-shape fixtures |
+| `batchexecute` request encoding & incremental chunk framing (every split boundary, errors, size cap) | Unit-tested |
+| `StreamGenerate` candidate reassembly (cumulative + delta chunks, drafts, thoughts, media metadata) | Unit-tested with recorded-shape fixtures |
+| Conversation list & transcript normalization (markdown/code, attachments, follow-up cursor) | Unit-tested |
+| Cookie / cURL / Windows cmd / JSON import & rollback on failed verification | Unit-tested |
+| Session probe across multi-account `authuser` indices & expired-session detection | Unit-tested with mocked `ses.fetch` |
+| Adapter registration, streaming events, abort, `no-reply`, error mapping, mobile gating & API Key coexistence | Unit-tested |
+| **Live Google sign-in at `gemini.google.com` (embedded window + passkey/compat fallback)** | **Needs live Google account verification** |
+| **Current production RPC IDs (`hNvQHb`, `MaZiqc`, `khRoWe`, `z6a0Od`, `ST9vvd`) and candidate field indices** | **Needs live verification against a signed-in session** |
+| **Live Gem (`/gem/<id>`) streaming & linked-service tool output shapes** | **Needs live Google AI Pro/Ultra verification** |
+
+## MVP limitations
+
+- **Outgoing attachments** are not uploaded through `batchexecute` yet; the adapter rejects sends
+  that carry attachments with an explicit `unsupported` error instead of silently dropping them.
+  You can upload files/images in the built-in Gemini Web session (`WebSessionPane`); image and file
+  metadata from cloud conversations is parsed and synced into BotArk.
+- **Stop generation** aborts the local `StreamGenerate` HTTP stream; Gemini Web does not expose a
+  documented standalone cancel RPC in `batchexecute`.
+- **Mobile sync**: `gemini-web` is desktop-only alongside `gemini`, because iOS/Android companions
+  do not yet decode `'gemini-web'` in their platform enum. Gemini Web bots can still join desktop
+  collaboration rooms (their room-member `platformId` is omitted in mobile snapshots).
+
+## Manual test checklist (requires a Google account)
+
+1. **Coexistence**: open an existing **Google Gemini (API Key)** bot; confirm its saved API key,
+   model list, and local conversations still load and stream.
+2. **Add Gemini Web**: **New bot → Gemini Web (网页版)** → sign in with Google in the pop-up window
+   at `gemini.google.com/app`. Confirm the window closes automatically and the account shows online.
+3. **Paste import**: sign out, choose **Open in system browser → Paste credentials**, paste a
+   `Copy as cURL` from a `gemini.google.com` `batchexecute` request, and confirm verification succeeds.
+   Paste invalid cookies and confirm previous session cookies are preserved.
+4. **Send & stream**: send a prompt asking for markdown and a fenced code block; confirm progressive
+   `message_delta` updates and final formatting.
+5. **Follow-up & new chat**: send a follow-up in the same chat (confirm it threads onto `c_...`),
+   then click **New conversation** and confirm a fresh chat starts.
+6. **Stop**: click Stop mid-stream; confirm typing clears, the account returns online, and the next
+   message sends cleanly.
+7. **History sync**: open `gemini.google.com` in a browser, send a message with an image, then click
+   **Sync conversation** / switch to that conversation in the right inspector (`⌘I`). Confirm turns,
+   code blocks, and image metadata appear. Rename and delete a conversation from the inspector.
+8. **Multi-account**: add a second Google account on Gemini Web; confirm cookies, proxies, and
+   conversations stay isolated and both can stream in parallel.
+9. **Session expiry & rate limit**: clear Google cookies externally and send a message (expect a
+   re-login prompt, not a silent failure); verify 429 surfaces a retryable rate-limit message.
+10. **Collaboration room**: add a Gemini Web bot to a room, run a round, and stop a slow turn;
+    confirm the room does not double-send accepted prompts.

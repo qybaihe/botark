@@ -1,0 +1,306 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  GEMINI_WEB_AUTH_USER_HOST,
+  cancelGeminiWebRun,
+  clearGeminiWebAccountState,
+  deleteGeminiWebConversation,
+  fetchGeminiWebConversation,
+  fetchGeminiWebConversations,
+  getGeminiWebAuthUser,
+  probeGeminiWebSession,
+  renameGeminiWebConversation,
+  sendAndStreamGeminiWebMessage
+} from './geminiWebClient'
+import { GEMINI_WEB_ORIGIN, type GeminiWebTurnEvent } from './geminiWebProtocol'
+
+const { fetchRpc, getUserAgent, getCookies, savedAuthUsers } = vi.hoisted(() => ({
+  fetchRpc: vi.fn<(url: string, opts: RequestInit) => Promise<Response>>(),
+  getUserAgent: vi.fn(() => 'Mozilla/5.0 Chrome/140.0.0.0 Electron/45.0.0 BotArk/0.21.0'),
+  getCookies: vi.fn(async (_filter: { url: string }) => [
+    { name: 'SAPISID', value: 'fixture-sapisid' },
+    { name: '__Secure-1PSID', value: 'fixture-1psid' }
+  ]),
+  savedAuthUsers: new Map<string, { name: string; value: string }>()
+}))
+
+vi.mock('electron', () => ({
+  session: {
+    fromPartition: (partition: string) => ({
+      fetch: fetchRpc,
+      getUserAgent,
+      cookies: {
+        get: async (filter: { url: string }) => {
+          if (new URL(filter.url).hostname !== GEMINI_WEB_AUTH_USER_HOST) return getCookies(filter)
+          const saved = savedAuthUsers.get(partition)
+          return saved ? [saved] : []
+        },
+        set: async (details: { name: string; value: string }) => {
+          savedAuthUsers.set(partition, { name: details.name, value: details.value })
+        }
+      }
+    })
+  }
+}))
+vi.mock('../muse/accountProxy', () => ({ applyProxyToPartition: async () => undefined }))
+vi.mock('../webContentsViewManager', () => ({ partitionForAccount: (id: string) => id }))
+
+const APP_HTML = `<!doctype html><html><body>
+  <script>window.WIZ_global_data = {"SNlM0e":"at-fixture-token","FdrFJe":"bl-fixture","qNYULb":"-99","opf0pb":"person@example.com"};</script>
+  <div>Google AI Ultra</div>
+  <script>AF_initDataCallback({key: 'ds:0', data:[[["c_bootstrap1234567", "From bootstrap", [1700000000, 0]]]]});</script>
+</body></html>`
+
+function encodeChunk(rows: unknown[]): string {
+  const json = JSON.stringify(rows)
+  return `${json.length}\n${json}\n`
+}
+
+function wrb(rpcId: string, payload: unknown): string {
+  return encodeChunk([['wrb.fr', rpcId, JSON.stringify(payload), null, null, null, 'generic']])
+}
+
+function withUrl(res: Response, url: string): Response {
+  Object.defineProperty(res, 'url', { value: url })
+  return res
+}
+
+function htmlResponse(html: string, url?: string): Response {
+  const res = new Response(html, { status: 200, headers: { 'content-type': 'text/html' } })
+  return url ? withUrl(res, url) : res
+}
+
+function streamResponse(chunks: string[], hooks?: { onCancel?: () => void; onRelease?: () => void; failAfterFirst?: boolean }): Response {
+  const queue = [...chunks]
+  let sentFirst = false
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    body: {
+      getReader: () => ({
+        read: async () => {
+          if (hooks?.failAfterFirst && sentFirst) throw new Error('socket reset mid-stream')
+          const next = queue.shift()
+          if (next !== undefined) sentFirst = true
+          return { done: next === undefined, value: next !== undefined ? new TextEncoder().encode(next) : undefined }
+        },
+        cancel: async () => { hooks?.onCancel?.() },
+        releaseLock: () => { hooks?.onRelease?.() }
+      })
+    }
+  } as unknown as Response
+}
+
+describe('Gemini Web session probing', () => {
+  beforeEach(() => {
+    fetchRpc.mockReset()
+    getCookies.mockReset()
+    getCookies.mockResolvedValue([
+      { name: 'SAPISID', value: 'fixture-sapisid' },
+      { name: '__Secure-1PSID', value: 'fixture-1psid' }
+    ])
+    savedAuthUsers.clear()
+    clearGeminiWebAccountState('acct')
+  })
+
+  it('returns no-cookies without making network calls when signing cookies are absent', async () => {
+    getCookies.mockResolvedValue([{ name: 'NID', value: 'anon' }])
+    const probe = await probeGeminiWebSession('acct')
+    expect(probe).toMatchObject({ signedIn: false, reason: 'no-cookies' })
+    expect(fetchRpc).not.toHaveBeenCalled()
+  })
+
+  it('verifies /app bootstrap with SAPISIDHASH and a clean Chrome User-Agent', async () => {
+    fetchRpc.mockResolvedValueOnce(withUrl(htmlResponse(APP_HTML), `${GEMINI_WEB_ORIGIN}/app`))
+    const probe = await probeGeminiWebSession('acct')
+    expect(probe).toMatchObject({
+      signedIn: true,
+      profile: { email: 'person@example.com', planDisplayName: 'Google AI Ultra' }
+    })
+    const [url, req] = fetchRpc.mock.lastCall!
+    expect(url).toBe(`${GEMINI_WEB_ORIGIN}/app`)
+    const headers = new Headers(req.headers)
+    expect(headers.get('Authorization')).toMatch(/^SAPISIDHASH /)
+    expect(headers.get('User-Agent')).toContain('Chrome/')
+    expect(headers.get('User-Agent')).not.toContain('Electron')
+    expect(headers.get('User-Agent')).not.toContain('BotArk')
+    expect(req.credentials).toBe('include')
+  })
+
+  it('falls back across multi-account authuser indices on 401 and persists the verified index', async () => {
+    fetchRpc.mockImplementation(async (_url, req) => {
+      const authUser = new Headers(req.headers).get('X-Goog-AuthUser')
+      if (authUser !== '2') return new Response('Unauthorized', { status: 401 })
+      return withUrl(htmlResponse(APP_HTML), `${GEMINI_WEB_ORIGIN}/u/2/app?authuser=2`)
+    })
+    await expect(probeGeminiWebSession('acct', '0')).resolves.toMatchObject({ signedIn: true })
+    expect(fetchRpc.mock.calls.map(([, req]) => new Headers(req.headers).get('X-Goog-AuthUser'))).toEqual(['0', '1', '2'])
+    await expect(getGeminiWebAuthUser('acct')).resolves.toBe('2')
+  })
+
+  it('detects redirects to Google ServiceLogin as an expired / signed-out session', async () => {
+    fetchRpc.mockImplementation(async () =>
+      withUrl(new Response('<html>Sign in</html>'), 'https://accounts.google.com/ServiceLogin?continue=https://gemini.google.com/app')
+    )
+    await expect(probeGeminiWebSession('acct')).resolves.toMatchObject({ signedIn: false, reason: 'unauthorized' })
+  })
+
+  it('explains when document.cookie was pasted without HttpOnly SID cookies', async () => {
+    getCookies.mockResolvedValue([{ name: 'SAPISID', value: 'only-sapisid' }])
+    fetchRpc.mockImplementation(async () => new Response('Unauthorized', { status: 401 }))
+    const probe = await probeGeminiWebSession('acct')
+    expect(probe.signedIn).toBe(false)
+    if (!probe.signedIn) expect(probe.message).toContain('SID')
+  })
+
+  it('classifies HTTP 429 as rate-limited without exhausting authuser candidates', async () => {
+    fetchRpc.mockResolvedValueOnce(new Response('Slow down', { status: 429 }))
+    await expect(probeGeminiWebSession('acct')).resolves.toMatchObject({ signedIn: false, reason: 'rate-limited' })
+    expect(fetchRpc).toHaveBeenCalledOnce()
+  })
+})
+
+describe('Gemini Web conversation RPCs', () => {
+  beforeEach(() => {
+    fetchRpc.mockReset()
+    savedAuthUsers.clear()
+    clearGeminiWebAccountState('acct')
+  })
+
+  it('lists conversations via batchexecute MaZiqc and falls back to bootstrap conversations', async () => {
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(new Response(
+      `)]}'\n\n${wrb('MaZiqc', [[['c_rpc12345678901', 'RPC chat', [1700000500, 0]]], 'tok'])}`,
+      { status: 200 }
+    ))
+    const list = await fetchGeminiWebConversations('acct')
+    expect(list.map((c) => c.conversationId)).toEqual(['c_rpc12345678901'])
+    const [, rpcReq] = fetchRpc.mock.lastCall!
+    const body = new URLSearchParams(String(rpcReq.body))
+    expect(body.get('at')).toBe('at-fixture-token')
+    expect(JSON.parse(body.get('f.req')!)[0][0][0]).toBe('MaZiqc')
+
+    clearGeminiWebAccountState('acct')
+    fetchRpc.mockReset()
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(new Response('Not found', { status: 404 }))
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    const fallback = await fetchGeminiWebConversations('acct')
+    expect(fallback.map((c) => c.conversationId)).toEqual(['c_bootstrap1234567'])
+  })
+
+  it('loads, renames, and deletes cloud conversations', async () => {
+    const convHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_u1", ["Hi"], null, [1700000000, 0]], [["rc_a1", ["Hello!"], null, [1700000001, 0]]]]]]});</script></html>`
+    fetchRpc.mockResolvedValueOnce(htmlResponse(convHtml, `${GEMINI_WEB_ORIGIN}/app/c_conv1234567890`))
+    const transcript = await fetchGeminiWebConversation('acct', 'conv1234567890')
+    expect(transcript.messages.map((m) => [m.role, m.text])).toEqual([['user', 'Hi'], ['assistant', 'Hello!']])
+    expect(transcript.lastTurn).toEqual({ conversationId: 'c_conv1234567890', responseId: 'r_u1', candidateId: 'rc_a1' })
+
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(new Response(`)]}'\n${wrb('z6a0Od', [])}`))
+    await renameGeminiWebConversation('acct', 'c_conv1234567890', 'Renamed')
+
+    fetchRpc.mockResolvedValueOnce(new Response(`)]}'\n${wrb('ST9vvd', [])}`))
+    await deleteGeminiWebConversation('acct', 'c_conv1234567890')
+    const rpcIds = fetchRpc.mock.calls
+      .filter(([, req]) => req.method === 'POST')
+      .map(([, req]) => JSON.parse(new URLSearchParams(String(req.body)).get('f.req')!)[0][0][0])
+    expect(rpcIds).toEqual(['z6a0Od', 'ST9vvd'])
+  })
+})
+
+describe('Gemini Web StreamGenerate turns', () => {
+  beforeEach(() => {
+    fetchRpc.mockReset()
+    savedAuthUsers.clear()
+    clearGeminiWebAccountState('acct')
+  })
+  afterEach(() => {
+    cancelGeminiWebRun('acct')
+  })
+
+  it('streams accepted -> deltas -> final reply, then threads follow-ups onto the cached cursor', async () => {
+    const cancelReader = vi.fn()
+    const releaseReader = vi.fn()
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_new1234567890', 'r_1', 'rc_1']], ['Hello']]]),
+      wrb('hNvQHb', [[[['c_new1234567890', 'r_1', 'rc_1']], ['Hello **world**']]])
+    ], { onCancel: cancelReader, onRelease: releaseReader }))
+
+    const events: GeminiWebTurnEvent[] = []
+    const ack = await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-1',
+      text: 'Hi',
+      onEvent: (e) => events.push(e)
+    })
+    expect(ack).toEqual({ sessionId: '', messageId: 'msg-1' })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    const streams = events.filter((e) => e.type === 'stream')
+    expect(events.some((e) => e.type === 'accepted' && e.sessionId === 'c_new1234567890')).toBe(true)
+    expect(streams[0]).toMatchObject({ done: false, text: 'Hello', sessionId: 'c_new1234567890', replyId: 'geminiweb_rc_1' })
+    expect(streams.at(-1)).toMatchObject({ done: true, text: 'Hello **world**', sessionId: 'c_new1234567890' })
+    expect(cancelReader).toHaveBeenCalledOnce()
+    expect(releaseReader).toHaveBeenCalledOnce()
+
+    // Follow-up turn reuses bootstrap and sends the previous (c_, r_, rc_) cursor.
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_new1234567890', 'r_2', 'rc_2']], ['Follow-up answer']]])
+    ]))
+    const followEvents: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      sessionId: 'c_new1234567890',
+      clientMessageId: 'msg-2',
+      text: 'Next',
+      onEvent: (e) => followEvents.push(e)
+    })
+    await vi.waitFor(() => expect(followEvents.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    const [, followReq] = fetchRpc.mock.lastCall!
+    const freq = JSON.parse(new URLSearchParams(String(followReq.body)).get('f.req')!)
+    const inner = JSON.parse(JSON.parse(freq[0][0][1])[1])
+    expect(inner).toEqual([['Next'], null, ['c_new1234567890', 'r_1', 'rc_1']])
+  })
+
+  it('rejects pre-acceptance HTTP errors without emitting accepted', async () => {
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(new Response('Rate limited', { status: 429 }))
+    const events: GeminiWebTurnEvent[] = []
+    await expect(sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-err',
+      text: 'Hi',
+      onEvent: (e) => events.push(e)
+    })).rejects.toMatchObject({ status: 429 })
+    expect(events.some((e) => e.type === 'accepted')).toBe(false)
+  })
+
+  it('recovers the assistant reply from conversation history when the stream drops after acceptance', async () => {
+    const convHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_u1", ["Recover me"], null, [1700000000, 0]], [["rc_recovered", ["Recovered reply"], null, [1700000001, 0]]]]]]});</script></html>`
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_rec1234567890', 'r_u1', 'rc_recovered']], ['Recov']]])
+    ], { failAfterFirst: true }))
+    fetchRpc.mockResolvedValueOnce(htmlResponse(convHtml, `${GEMINI_WEB_ORIGIN}/app/c_rec1234567890`))
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-rec',
+      text: 'Recover me',
+      onEvent: (e) => events.push(e)
+    })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    const last = events.filter((e) => e.type === 'stream').at(-1)
+    expect(last).toMatchObject({ done: true, text: 'Recovered reply', sessionId: 'c_rec1234567890' })
+    expect(last && 'error' in last ? last.error : undefined).toBeUndefined()
+  })
+})
