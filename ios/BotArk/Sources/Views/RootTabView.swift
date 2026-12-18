@@ -38,6 +38,8 @@ struct RootTabView: View {
     @Namespace private var dockNamespace
 
     private func handlePickPlatform(_ platform: PlatformId) {
+        // Orca is desktop-configured and synced; never start a phone-side add flow.
+        if platform == .orca { return }
         if platform == .hermes {
             showAddHermes = true
         } else {

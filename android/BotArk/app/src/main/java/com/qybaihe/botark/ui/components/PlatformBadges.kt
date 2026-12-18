@@ -412,13 +412,9 @@ fun BotAvatar(
                     text = bot.emoji,
                     fontSize = (size.value * 0.45f).sp
                 )
-                else -> Image(
-                    painter = painterResource(bot.platformId.drawableRes()),
-                    contentDescription = bot.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .size(size)
-                        .padding(size * 0.18f)
+                else -> PlatformIcon(
+                    platform = bot.platformId,
+                    size = size * 0.64f
                 )
             }
         }

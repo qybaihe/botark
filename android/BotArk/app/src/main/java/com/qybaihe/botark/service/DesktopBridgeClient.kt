@@ -110,6 +110,15 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
         deferred.awaitAll().firstOrNull { it != null }
     }
 
+    internal fun pairUrl(host: String, port: Int): String =
+        "http://$host:$port/api/mobile/v1/pair?$CAPS_QUERY"
+
+    internal fun snapshotUrl(desktop: PairedDesktopInfo): String =
+        "http://${desktop.activeHost}:${desktop.port}/api/mobile/v1/snapshot?$CAPS_QUERY"
+
+    internal fun webSocketUrl(desktop: PairedDesktopInfo): String =
+        "ws://${desktop.activeHost}:${desktop.port}/api/mobile/v1/ws?token=${desktop.deviceToken}&$CAPS_QUERY"
+
     suspend fun pair(
         payload: PairingPayload
     ): Triple<PairedDesktopInfo, WorkspaceSnapshot, List<DirectHermesCredential>> = withContext(Dispatchers.IO) {
@@ -128,7 +137,7 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
         )
 
         val req = Request.Builder()
-            .url("http://$activeHost:${payload.port}/api/mobile/v1/pair?$CAPS_QUERY")
+            .url(pairUrl(activeHost, payload.port))
             .post(bodyJson.toRequestBody(jsonMedia))
             .build()
 
@@ -164,7 +173,7 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
 
     suspend fun fetchSnapshot(desktop: PairedDesktopInfo): WorkspaceSnapshot = withContext(Dispatchers.IO) {
         val req = Request.Builder()
-            .url("http://${desktop.activeHost}:${desktop.port}/api/mobile/v1/snapshot?$CAPS_QUERY")
+            .url(snapshotUrl(desktop))
             .header("Authorization", "Bearer ${desktop.deviceToken}")
             .get()
             .build()
@@ -270,7 +279,7 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
     ) {
         disconnectWebSocket()
         val req = Request.Builder()
-            .url("ws://${desktop.activeHost}:${desktop.port}/api/mobile/v1/ws?token=${desktop.deviceToken}&$CAPS_QUERY")
+            .url(webSocketUrl(desktop))
             .build()
         activeSocket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {

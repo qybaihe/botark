@@ -26,6 +26,19 @@ class DesktopBridgeClientTest {
     fun advertisesOrcaPlatformCapability() {
         // The desktop only syncs Orca entries to clients advertising this cap.
         assertEquals("caps=orca-platform-v1", DesktopBridgeClient.CAPS_QUERY)
+        val bridge = bridgeResponding { 200 }
+        assertEquals(
+            "http://127.0.0.1:19472/api/mobile/v1/pair?caps=orca-platform-v1",
+            bridge.pairUrl("127.0.0.1", 19472)
+        )
+        assertEquals(
+            "http://127.0.0.1:19472/api/mobile/v1/snapshot?caps=orca-platform-v1",
+            bridge.snapshotUrl(desktop)
+        )
+        assertEquals(
+            "ws://127.0.0.1:19472/api/mobile/v1/ws?token=test-token&caps=orca-platform-v1",
+            bridge.webSocketUrl(desktop)
+        )
     }
 
     private val commands = mutableListOf<Request>()

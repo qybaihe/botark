@@ -10,7 +10,8 @@ import {
   type MobileRelayCommand,
   type MobileRoomSendCommand,
   type MobileSendCommand,
-  type MobileSendResult
+  type MobileSendResult,
+  type MobileWorkspaceSnapshot
 } from '@shared/mobileSync'
 import {
   decryptAesGcmCombined,
@@ -708,6 +709,61 @@ describe('MobileSyncServer zero-server LAN bridge', () => {
       for (const ws of sockets) ws.terminate()
       await server.stop()
     }
+  })
+
+  it('strips orca bots, accounts, messages, approvals and room platformIds from offline encrypted bundles', () => {
+    const server = new MobileSyncServer({ defaultPort: 0 })
+    server.updateSnapshot({
+      version: 1,
+      updatedAtMs: 1,
+      hostName: 'Test',
+      selectedBotId: 'bot_orca',
+      groups: [],
+      bots: [
+        { id: 'bot_hermes', platformId: 'hermes', name: 'Hermes', groupId: 'g', activeAccountId: 'acc_hermes', lastActivityAt: 1 },
+        { id: 'bot_orca', platformId: 'orca', name: 'Orcy', groupId: 'g', activeAccountId: 'acc_orca', lastActivityAt: 2 }
+      ],
+      accounts: {
+        acc_hermes: { id: 'acc_hermes', platformId: 'hermes', displayName: 'H', handle: 'h', status: 'online' },
+        acc_orca: { id: 'acc_orca', platformId: 'orca', displayName: 'Orcy', handle: 'Orcy @ local', status: 'online' }
+      },
+      messages: {
+        bot_hermes: [{ id: 'm1', botId: 'bot_hermes', accountId: 'acc_hermes', role: 'bot', text: 'hi', createdAt: 1 }],
+        bot_orca: [{ id: 'o1', botId: 'bot_orca', accountId: 'acc_orca', role: 'bot', text: 'orca v1', createdAt: 2 }]
+      },
+      approvals: {
+        acc_hermes: [{ id: 'ap_h', status: 'pending', title: 'Hermes approval' }],
+        acc_orca: [{ id: 'ap_o', status: 'pending', title: 'Orca approval' }]
+      },
+      rooms: [{
+        id: 'room_1', title: 'Room', mode: 'auto', goal: '', isFinal: false, running: false,
+        turnLimit: 8, taskCounts: { open: 0, working: 0, done: 0, failed: 0, total: 0 },
+        members: [
+          { botId: 'bot_hermes', name: 'Hermes', platformId: 'hermes', role: 'coordinator', state: 'idle' },
+          { botId: 'bot_orca', name: 'Orcy', platformId: 'orca', role: 'member', state: 'idle' }
+        ],
+        tasks: [], messages: [], updatedAtMs: 1
+      }]
+    }, false)
+
+    const bundle = server.createOfflineEncryptedBundle()
+    const outer = JSON.parse(bundle.bundleJson) as { format: string; payload: string }
+    expect(outer.format).toBe('botark-sync-v1')
+    const inner = JSON.parse(decryptAesGcmCombined(outer.payload, bundle.transferKey)) as {
+      snapshot: MobileWorkspaceSnapshot
+    }
+    const snap = inner.snapshot
+    expect(snap.bots.map((b) => b.id)).toEqual(['bot_hermes'])
+    expect(snap.selectedBotId).toBeNull()
+    expect(Object.keys(snap.accounts)).toEqual(['acc_hermes'])
+    expect(Object.keys(snap.messages)).toEqual(['bot_hermes'])
+    expect(Object.keys(snap.approvals)).toEqual(['acc_hermes'])
+    expect(snap.rooms?.[0]?.members).toEqual([
+      { botId: 'bot_hermes', name: 'Hermes', platformId: 'hermes', role: 'coordinator', state: 'idle' },
+      { botId: 'bot_orca', name: 'Orcy', role: 'member', state: 'idle' }
+    ])
+    expect(JSON.stringify(snap)).not.toContain('"orca"')
+    expect(JSON.stringify(snap)).not.toContain('acc_orca')
   })
 })
 

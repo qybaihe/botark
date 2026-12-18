@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityAdapter } from '@adapters/antigravity/AntigravityAdapter'
 import { HermesAdapter } from '@adapters/hermes/HermesAdapter'
+import { OrcaAdapter } from '@adapters/orca/OrcaAdapter'
 import { adapterRegistry } from '@adapters/registry'
 import type { AdapterListener } from '@adapters/types'
+import type { OrcaRpcRequest, OrcaRpcResponse } from '@shared/ipc'
 import {
   applyMobileSnapshotPatch,
   type MobileRelayCommand,
@@ -266,6 +268,96 @@ describe('mobile snapshots', () => {
     onStateChanged({ ...connected, snapshotRequestId: 'join' })
     await vi.advanceTimersByTimeAsync(750)
     expect(previewWorkspaceFile).not.toHaveBeenCalled()
+  })
+})
+
+describe('Orca mobile delivery', () => {
+  it('routes mobile sends to OrcaAdapter and reflects async send failures as failed in the next snapshot', async () => {
+    const { mobileSync } = (window as unknown as { electron: { mobileSync: unknown } }).electron
+    const rpc = vi.fn(async (req: OrcaRpcRequest): Promise<OrcaRpcResponse> => {
+      if (req.op === 'sendMessage') {
+        return { ok: true, data: { messageId: 'orca-reply-1', sessionId: 'sess-1', replyText: 'pong', noReply: false } }
+      }
+      return { ok: true, data: [] }
+    })
+    vi.stubGlobal('window', {
+      electron: {
+        mobileSync,
+        orca: {
+          authStatus: vi.fn().mockResolvedValue({
+            accountId: 'acc_orca', signedIn: true, botName: 'scout', displayName: 'scout', handle: 'scout @ local'
+          }),
+          clearAuth: vi.fn(),
+          rpc,
+          onEvent: () => () => undefined
+        }
+      }
+    })
+    const orcaAdapter = new OrcaAdapter()
+    const sendMessage = vi.spyOn(orcaAdapter, 'sendMessage')
+    vi.spyOn(adapterRegistry, 'list').mockReturnValue([orcaAdapter])
+    vi.spyOn(adapterRegistry, 'has').mockImplementation((id) => id === 'orca')
+    vi.spyOn(adapterRegistry, 'get').mockImplementation((id) => (id === 'orca' ? orcaAdapter : undefined))
+    useBotStore.setState({
+      queueMobileMessage: useBotStore.getInitialState().queueMobileMessage,
+      accounts: {
+        acc_orca: { id: 'acc_orca', platformId: 'orca', status: 'online', handle: 'scout @ local', displayName: 'scout' }
+      },
+      bots: [
+        {
+          id: 'bot_orca', name: 'scout', emoji: '', description: '', platformId: 'orca', groupId: 'group',
+          accountIds: ['acc_orca'], activeAccountId: 'acc_orca', memory: [], notes: '', createdAt: 1, unread: 0
+        }
+      ],
+      messages: {},
+      replyingTo: {}
+    })
+
+    expect(onSendCommand({ botId: 'bot_orca', text: 'ping', clientMessageId: 'mobile-orca-1' }))
+      .toEqual({ ok: true, messageId: 'mobile-orca-1' })
+    expect(sendMessage).toHaveBeenCalledTimes(1)
+    expect(sendMessage.mock.calls[0]?.[0]).toMatchObject({
+      userMessageId: 'mobile-orca-1',
+      conversationId: 'bot_orca',
+      accountId: 'acc_orca',
+      text: 'ping'
+    })
+    await vi.advanceTimersByTimeAsync(750)
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ op: 'sendMessage', botId: 'bot_orca', text: 'ping' }))
+    expect(snapshots).toHaveBeenCalledOnce()
+    expect(snapshots.mock.lastCall?.[0].messages['bot_orca']).toMatchObject([
+      { id: 'mobile-orca-1', role: 'user', text: 'ping', delivery: 'sent' }
+    ])
+
+    expect(onSendCommand({
+      botId: 'bot_orca',
+      text: 'see attachment',
+      clientMessageId: 'mobile-orca-2',
+      attachments: [{ name: 'note.txt', mimeType: 'text/plain', dataUrl: 'data:text/plain;base64,aGk=', size: 2 }]
+    })).toEqual({ ok: true, messageId: 'mobile-orca-2' })
+    expect(sendMessage).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useBotStore.getState().messages['bot_orca']?.[1]).toMatchObject({
+      id: 'mobile-orca-2',
+      delivery: 'failed',
+      error: 'Orca CLI adapter does not support attachments yet'
+    })
+    expect(snapshots).toHaveBeenCalledOnce()
+
+    await vi.advanceTimersByTimeAsync(750)
+    expect(snapshots).toHaveBeenCalledTimes(2)
+    const next = snapshots.mock.lastCall?.[0]
+    expect(next?.bots.map((b) => b.id)).toEqual(['bot_orca'])
+    expect(next?.messages['bot_orca']).toMatchObject([
+      { id: 'mobile-orca-1', role: 'user', text: 'ping', delivery: 'sent' },
+      {
+        id: 'mobile-orca-2',
+        role: 'user',
+        text: 'see attachment',
+        delivery: 'failed',
+        error: 'Orca CLI adapter does not support attachments yet'
+      }
+    ])
   })
 })
 
