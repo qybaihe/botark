@@ -743,7 +743,7 @@ function readAssistantEventText(ev: Record<string, unknown>): string {
 }
 
 const CUE_JOIN_REPLAY_QUIET_MS = 30
-const CUE_JOIN_REPLAY_MAX_MS = 250
+const CUE_JOIN_REPLAY_MAX_MS = 500
 
 export interface CueNativeSendOptions {
   accountId: string
@@ -1190,7 +1190,8 @@ async function sendCueTurn(
       drainingJoinReplay = coldJoin
       joinSessionIfNeeded(managed, sessionId)
       if (coldJoin) {
-        armJoinQuietTimer()
+        // Only start the inter-frame quiet timer once the first replay frame arrives;
+        // before that, joinMaxTimer bounds the initial wait for high-RTT proxy paths.
         joinMaxTimer = setTimeout(finishJoinDrain, CUE_JOIN_REPLAY_MAX_MS)
       } else {
         sendUserMessage(wireAttachments)

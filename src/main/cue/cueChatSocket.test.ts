@@ -427,6 +427,74 @@ describe('Cue native Engine.IO / Socket.IO chat client', () => {
     expect(watchEvents.some((ev) => (ev as { requestId?: string }).requestId === 'req_warm_empty' && (ev as { type?: string }).type === 'accepted')).toBe(false)
   })
 
+  it.each([60, 300])('drains cold join_session replays delayed by %ims RTT before sending user_message, while warm sends do not wait', async (joinDelayMs) => {
+    const wss = new WebSocketServer({ port: 0 })
+    servers.push(wss)
+    const port = (wss.address() as AddressInfo).port
+    const timers = new Set<ReturnType<typeof setTimeout>>()
+    const later = (fn: () => void, ms: number) => {
+      const t = setTimeout(() => { timers.delete(t); fn() }, ms)
+      timers.add(t)
+    }
+    let userMessages = 0
+    let secondSendReceivedAt = 0
+    let secondSendInitiatedAt = 0
+
+    wss.on('connection', (ws) => {
+      ws.send('0{"sid":"eio_delayed_replay"}')
+      ws.on('message', (data) => {
+        const packet = parseSocketIoPacket(data.toString())
+        if (packet.kind === 'connect') {
+          ws.send('40{"sid":"sio_delayed_replay"}')
+          return
+        }
+        if (packet.kind !== 'event') return
+        const payload = packet.payload as { type: string; sessionId: string }
+        const emit = (event: object) =>
+          ws.send(encodeSocketIoEvent('message', { type: 'event', sessionId: payload.sessionId, event }))
+        if (payload.type === 'join_session') {
+          later(() => {
+            emit({ type: 'statusUpdate', agentStatus: 'running' })
+            emit({ type: 'toolUsed', id: 'late_tool', tool: 'browser', title: 'Old tool' })
+            emit({ type: 'liveStatus', title: 'Old live status' })
+            emit({ type: 'chatDelta', sender: 'assistant', targetEventId: 'late_msg', delta: { content: 'Old delta' } })
+            emit({ type: 'chat', sender: 'assistant', id: 'late_chat', content: 'Old reply' })
+          }, joinDelayMs)
+          return
+        }
+        if (payload.type === 'user_message') {
+          userMessages += 1
+          if (userMessages === 2) secondSendReceivedAt = Date.now()
+          later(() => {
+            ws.send(encodeSocketIoEvent('message', {
+              type: 'agent_error', sessionId: payload.sessionId, code: 4001, message: 'Insufficient Cue credits'
+            }))
+          }, joinDelayMs)
+        }
+      })
+    })
+
+    const opts = {
+      accountId: 'acc_delayed_replay', sessionId: 'sess_delayed_replay',
+      wsBaseUrl: `http://127.0.0.1:${port}`, timeoutMs: 3_000
+    }
+    try {
+      await expect(sendCueNativeMessage({ ...opts, requestId: 'req_delayed_1', text: 'first' }))
+        .rejects.toThrow('Insufficient Cue credits')
+      expect(watchEvents.some((ev) => (ev as { type?: string }).type === 'accepted')).toBe(false)
+      expect(watchEvents.some((ev) => (ev as { type?: string }).type === 'stream')).toBe(false)
+
+      // The session is now warm (already joined); sending must not wait on a cold-join drain.
+      secondSendInitiatedAt = Date.now()
+      await expect(sendCueNativeMessage({ ...opts, requestId: 'req_delayed_2', text: 'second' }))
+        .rejects.toThrow('Insufficient Cue credits')
+      expect(secondSendReceivedAt - secondSendInitiatedAt).toBeLessThan(100)
+    } finally {
+      for (const t of timers) clearTimeout(t)
+      timers.clear()
+    }
+  })
+
   it('marks a fresh-timestamped post-send running frame accepted even without a user echo', async () => {
     const wss = new WebSocketServer({ port: 0 })
     servers.push(wss)
