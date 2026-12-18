@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events'
 import type { ClientRequest, IncomingMessage } from 'node:http'
 import { TextDecoder } from 'node:util'
 import WebSocket from 'ws'
+import { buildChromeClientHints, cleanChromeUserAgentForGoogle, inferPlatformFromUa } from '../googleOAuthUaGuard'
 import { LineSplitter } from '../lineSplitter'
 import { MuseControlPlane, MuseControlPlaneError, type FetchFn, type GatewayCreds } from './controlPlane'
 import { abortable } from './lifecycle'
@@ -22,8 +23,6 @@ const APP_ID = 'hatch-web'
 const HANDSHAKE_TIMEOUT_MS = 10_000
 const HEARTBEAT_INTERVAL_MS = 30_000
 const HEARTBEAT_TIMEOUT_MS = 10_000
-const UA =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36'
 
 export type GatewayPhase = 'idle' | 'credentials' | 'connecting' | 'handshake' | 'ready' | 'reconnecting' | 'error'
 
@@ -202,6 +201,8 @@ export type MuseNoiseConnectionClass = 'hatch_vm' | 'shared_agent'
 
 export interface MuseNativeGatewayOptions {
   fetch: FetchFn
+  /** Partition's clean desktop Chrome User-Agent so WSS matches HTTPS control-plane and login views. */
+  userAgent?: string
   /** Keep the socket up (heartbeat + auto reconnect) even without in-flight calls. */
   keepAlive?: boolean
   /**
@@ -237,10 +238,12 @@ export class MuseNativeGateway extends EventEmitter {
   private closedByUser = false
   phase: GatewayPhase = 'idle'
   lastError: string | null = null
+  lastErrorCode: MuseGatewayError['code'] | null = null
+  lastErrorStatus: number | undefined
 
   constructor(private readonly opts: MuseNativeGatewayOptions) {
     super()
-    this.cp = new MuseControlPlane(opts.fetch)
+    this.cp = new MuseControlPlane(opts.fetch, { userAgent: opts.userAgent })
   }
 
   /** Hot-swap WSS proxy agent (session.setProxy is applied separately). */
@@ -261,9 +264,16 @@ export class MuseNativeGateway extends EventEmitter {
     this.opts.log?.(msg, extra)
   }
 
-  private setPhase(p: GatewayPhase, err?: string): void {
+  private setPhase(p: GatewayPhase, err?: string, code?: MuseGatewayError['code'], status?: number): void {
     this.phase = p
     if (err !== undefined) this.lastError = err
+    if (p === 'ready' || p === 'idle') {
+      this.lastErrorCode = null
+      this.lastErrorStatus = undefined
+    } else if (code !== undefined) {
+      this.lastErrorCode = code
+      this.lastErrorStatus = status
+    }
     this.emit('phase', p, this.lastError)
   }
 
@@ -300,9 +310,13 @@ export class MuseNativeGateway extends EventEmitter {
     } catch (e) {
       signal.throwIfAborted()
       const msg = e instanceof Error ? e.message : String(e)
-      this.setPhase('error', msg)
-      if (e instanceof MuseControlPlaneError && e.code === 'signed_out') throw new MuseGatewayError(msg, 'signed_out', e.status)
-      throw new MuseGatewayError(msg, 'http', e instanceof MuseControlPlaneError ? e.status : undefined)
+      const status = e instanceof MuseControlPlaneError ? e.status : undefined
+      if (e instanceof MuseControlPlaneError && e.code === 'signed_out') {
+        this.setPhase('error', msg, 'signed_out', status)
+        throw new MuseGatewayError(msg, 'signed_out', status)
+      }
+      this.setPhase('error', msg, 'http', status)
+      throw new MuseGatewayError(msg, 'http', status)
     }
 
     const parts = [
@@ -312,17 +326,25 @@ export class MuseNativeGateway extends EventEmitter {
     if (creds.notaryToken) parts.push(`notary_token=${encodeURIComponent(creds.notaryToken)}`)
     parts.push(`app_id=${APP_ID}`, `request_id=${randomUUID()}`)
     const url = `${NOISE_URL}?${parts.join('&')}`
+    const userAgent = this.opts.userAgent || cleanChromeUserAgentForGoogle('')
+    const clientHints = buildChromeClientHints(process.versions.chrome, inferPlatformFromUa(userAgent))
 
     let ws: WebSocket
     try {
       ws = new WebSocket(url, {
-        headers: { Origin: 'https://muse.ai', 'User-Agent': UA },
+        headers: {
+          Origin: 'https://muse.ai',
+          'User-Agent': userAgent,
+          'Sec-Ch-Ua': clientHints.secChUa,
+          'Sec-Ch-Ua-Mobile': '?0',
+          'Sec-Ch-Ua-Platform': clientHints.secChUaPlatform
+        },
         perMessageDeflate: false,
         ...(agent ? { agent } : {})
       })
     } catch {
       const error = new MuseGatewayError('could not open Muse websocket', 'handshake_failed')
-      this.setPhase('error', error.message)
+      this.setPhase('error', error.message, error.code)
       throw error
     }
     ws.binaryType = 'nodebuffer'
@@ -372,7 +394,7 @@ export class MuseNativeGateway extends EventEmitter {
       }
       this.ws = null
       const msg = e instanceof Error ? e.message : String(e)
-      this.setPhase('error', msg)
+      this.setPhase('error', msg, 'handshake_failed', e instanceof MuseGatewayError ? e.status : undefined)
       throw e instanceof MuseGatewayError ? e : new MuseGatewayError(msg, 'handshake_failed')
     }
 

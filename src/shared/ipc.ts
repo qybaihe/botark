@@ -134,6 +134,8 @@ export interface MuseSessionStatus {
   phase?: MuseConnectionPhase
   /** Human-readable detail for the current phase. */
   phaseDetail?: string
+  /** Another BotArk account id signed into the same Muse viewer (duplicate login). */
+  duplicateAccountId?: string
 }
 
 export type MuseConnectionPhase = 'signed-out' | 'connecting' | 'hydrating' | 'waking-vm' | 'reloading' | 'ready'

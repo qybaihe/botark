@@ -13,11 +13,26 @@ export const GOOGLE_OAUTH_URL_PATTERNS = [
   '*://*.googleusercontent.com/*'
 ] as const
 
+export const MUSE_CHROME_UA_URL_PATTERNS = [
+  '*://*.muse.ai/*',
+  '*://muse.ai/*',
+  '*://*.meta.com/*',
+  '*://meta.com/*',
+  '*://*.meta.ai/*',
+  '*://meta.ai/*',
+  '*://*.metaaivm.com/*',
+  '*://metaaivm.com/*',
+  '*://*.facebook.com/*',
+  '*://facebook.com/*',
+  '*://*.instagram.com/*',
+  '*://instagram.com/*'
+] as const
+
 export const GOOGLE_OAUTH_PRELOAD_ID = 'botark-google-oauth-ua-guard-v1'
 const PRELOAD_FILENAME = 'google-oauth-ua-preload-v1.cjs'
 const DEFAULT_CHROME_VERSION = '136.0.0.0'
 
-const guardedSessions = new WeakSet<object>()
+const guardedSessions = new WeakMap<object, { includeMuseOrigins: boolean }>()
 const firefoxCompatSessions = new WeakSet<object>()
 const guardedWebContents = new WeakSet<object>()
 
@@ -1069,17 +1084,21 @@ export function attachGoogleOAuthWebContentsGuard(
  */
 export function installGoogleOAuthHeaderGuard(
   ses: Session | undefined | null,
-  opts?: { preloadDir?: string; chromeVersion?: string; platform?: NodeJS.Platform }
+  opts?: { preloadDir?: string; chromeVersion?: string; platform?: NodeJS.Platform; includeMuseOrigins?: boolean }
 ): void {
   if (!ses || typeof ses !== 'object') return
 
-  if (!guardedSessions.has(ses)) {
+  const previous = guardedSessions.get(ses)
+  const includeMuseOrigins = Boolean(previous?.includeMuseOrigins || opts?.includeMuseOrigins)
+  if (!previous || previous.includeMuseOrigins !== includeMuseOrigins) {
     const webRequest = (ses as Session & { webRequest?: Session['webRequest'] }).webRequest
     if (webRequest && typeof webRequest.onBeforeSendHeaders === 'function') {
-      guardedSessions.add(ses)
+      guardedSessions.set(ses, { includeMuseOrigins })
       webRequest.onBeforeSendHeaders(
         {
-          urls: [...GOOGLE_OAUTH_URL_PATTERNS]
+          urls: includeMuseOrigins
+            ? [...GOOGLE_OAUTH_URL_PATTERNS, ...MUSE_CHROME_UA_URL_PATTERNS]
+            : [...GOOGLE_OAUTH_URL_PATTERNS]
         },
         (details, callback) => {
           callback({

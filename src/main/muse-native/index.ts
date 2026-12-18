@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { readJsonFile, writeJsonAtomic } from '../jsonFile'
 import { join } from 'node:path'
 import { app, session as electronSession } from 'electron'
+import { cleanChromeUserAgentForGoogle } from '../googleOAuthUaGuard'
 import { MuseChatChannel } from './chat'
 import { MuseNativeGateway } from './gateway'
 import { createProxyAgent } from '../muse/accountProxy'
@@ -63,25 +64,21 @@ const DEVICE_FILE = 'muse-native-devices.json'
 const sessionNodeIds = new Map<string, string>()
 
 /** Stable per-account device id (`node_id`), like the web client's deviceContext.local.deviceId. */
-function nodeIdFor(accountId: string): string {
+export function nodeIdFor(accountId: string): string {
   const file = join(app.getPath('userData'), DEVICE_FILE)
   let map: Record<string, string>
-  let readable = true
   try {
     map = readJsonFile<Record<string, string>>(file, {}, (r) => Boolean(r) && typeof r === 'object' && !Array.isArray(r))
   } catch {
     // Locked right now: use a session-only id rather than overwrite the file.
-    map = {}
-    readable = false
-  }
-  if (!readable) {
     const cached = sessionNodeIds.get(accountId) ?? randomUUID()
     sessionNodeIds.set(accountId, cached)
     return cached
   }
-  let id = map[accountId]
-  if (!id) {
-    id = randomUUID()
+  const stored = Object.hasOwn(map, accountId) && typeof map[accountId] === 'string' ? map[accountId] : ''
+  const id = stored || sessionNodeIds.get(accountId) || randomUUID()
+  sessionNodeIds.set(accountId, id)
+  if (stored !== id) {
     map[accountId] = id
     try {
       writeJsonAtomic(file, map)
@@ -104,8 +101,10 @@ export class MuseNativeRegistry {
     let c = this.clients.get(accountId)
     if (c) return c
     const ses = electronSession.fromPartition(this.partitionFor(accountId))
+    const userAgent = cleanChromeUserAgentForGoogle(typeof ses.getUserAgent === 'function' ? ses.getUserAgent() : '')
     const gateway = new MuseNativeGateway({
-      fetch: (url, init) => ses.fetch(url, init),
+      fetch: (url, init) => ses.fetch(url, { credentials: 'include', ...init }),
+      userAgent,
       keepAlive: true,
       resolveAgent: () => createProxyAgent(accountId),
       log: (msg, extra) => console.info(`[muse-native] ${accountId}`, msg, extra ?? '')

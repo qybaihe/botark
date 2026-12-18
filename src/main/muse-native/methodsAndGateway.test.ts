@@ -4,6 +4,7 @@ import { computeSessionPathFallback, extractRequiredMethodPath, MuseNativeGatewa
 import { MUSE_METHODS } from './methods'
 import { extractStartedSessionId } from './sessions'
 import { CipherState } from './noise'
+import { MuseControlPlane } from './controlPlane'
 import { NoiseTransport, type InboundFrame } from './transport'
 
 function makeGatewayWithResponder(
@@ -330,5 +331,27 @@ describe('Muse gateway lifecycle and response framing', () => {
     expect(ws.send).toHaveBeenCalledTimes(2)
     expect(gw.isReady()).toBe(true)
     gw.close()
+  })
+
+  it('sends the partition user agent and matching OS Client Hints on control-plane requests', async () => {
+    const winUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'
+    const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url.endsWith('/vm/wake')) return Response.json({ status: 'wake_requested' })
+      if (url.endsWith('/lease-vm')) {
+        return Response.json({ status: 'assigned', vmId: 'vm-win', vmName: 'vm-win', gatewayUrl: 'wss://vm-win.metaaivm.com/' })
+      }
+      return Response.json({ token: 's0:redacted', notary_token: 'endorsement.v1.redacted' })
+    })
+    const cp = new MuseControlPlane(fetch, { userAgent: winUa })
+    const creds = await cp.credentials()
+    expect(creds.vmId).toBe('vm-win')
+    for (const [, init] of fetch.mock.calls) {
+      const headers = (init as RequestInit).headers as Record<string, string>
+      expect(init?.credentials).toBe('include')
+      expect(headers['User-Agent']).toBe(winUa)
+      expect(headers['Sec-Ch-Ua-Platform']).toBe('"Windows"')
+      expect(headers['Sec-Ch-Ua']).not.toContain('Electron')
+    }
   })
 })

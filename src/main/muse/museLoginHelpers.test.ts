@@ -52,6 +52,13 @@ describe('cleanMuseChromeUserAgent', () => {
     const fallback = cleanMuseChromeUserAgent('CustomAgent/1.0')
     expect(fallback).toContain('Chrome/')
     expect(fallback).not.toContain('Electron/')
+    const expectedOs = process.platform === 'win32'
+      ? 'Windows NT 10.0; Win64; x64'
+      : process.platform === 'darwin'
+        ? 'Macintosh; Intel Mac OS X'
+        : 'X11; Linux x86_64'
+    expect(fallback).toContain(expectedOs)
+    expect(cleanMuseChromeUserAgent('CustomAgent/1.0 Chrome/142.0.0.0 Electron/45.4.1-beta.1')).not.toContain('Electron')
   })
 })
 

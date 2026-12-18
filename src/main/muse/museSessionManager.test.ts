@@ -30,7 +30,10 @@ vi.mock('../webContentsViewManager', () => ({
   webViewId: (botId: string, accountId: string) => `${botId}:${accountId}`,
   WebContentsViewManager: vi.fn()
 }))
-vi.mock('../googleOAuthUaGuard', () => ({ installGoogleOAuthHeaderGuard: vi.fn() }))
+vi.mock('../googleOAuthUaGuard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../googleOAuthUaGuard')>()),
+  installGoogleOAuthHeaderGuard: vi.fn()
+}))
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -209,5 +212,59 @@ describe('Muse session lifecycle', () => {
     await vi.waitFor(() => expect(execute.mock.calls.filter(([script]) =>
       String(script).includes('sendRequest("chat.cancel", {"session_id":"room-session"}')
     )).toHaveLength(1))
+  })
+
+  it.each([
+    ['HTML login page', () => new Response('<html>Log in or create</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })],
+    ['signed-out outcome', () => Response.json({ ok: true, outcome: 'signed_out' })],
+    ['redirect to /aymh', () => {
+      const res = new Response('{}', { status: 200 })
+      Object.defineProperty(res, 'redirected', { value: true })
+      Object.defineProperty(res, 'url', { value: 'https://muse.ai/aymh' })
+      return res
+    }]
+  ])('clears stale hatch_sess when /api/auth/check returns %s instead of treating it as signed in', async (_label, makeResponse) => {
+    const { BrowserWindow } = await import('electron')
+    const fakeWin = Object.assign(new EventEmitter(), {
+      webContents: Object.assign(new EventEmitter(), {
+        isDestroyed: () => false,
+        getURL: () => 'https://muse.ai/aymh',
+        setWindowOpenHandler: vi.fn(),
+        loadURL: vi.fn().mockResolvedValue(undefined)
+      }),
+      isDestroyed: () => false,
+      loadURL: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn(),
+      destroy: vi.fn()
+    })
+    vi.mocked(BrowserWindow).mockImplementation(function () { return fakeWin as never })
+    mocks.removeCookie.mockResolvedValue(undefined)
+    mocks.getCookies.mockImplementation(async () => [hatch('stale')])
+    mocks.fetch.mockImplementation(async () => makeResponse())
+
+    await expect(manager.openLogin('bot', 'account')).resolves.toMatchObject({ signedIn: false })
+    expect(mocks.removeCookie).toHaveBeenCalledWith('https://muse.ai/', 'hatch_sess')
+  })
+
+  it('never materializes a competing WebContentsView during an active login even when show=true', async () => {
+    const { BrowserWindow } = await import('electron')
+    const fakeWin = Object.assign(new EventEmitter(), {
+      webContents: Object.assign(new EventEmitter(), {
+        isDestroyed: () => false,
+        getURL: () => 'https://muse.ai/aymh',
+        setWindowOpenHandler: vi.fn(),
+        loadURL: vi.fn().mockResolvedValue(undefined)
+      }),
+      isDestroyed: () => false,
+      loadURL: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn(),
+      destroy: vi.fn()
+    })
+    vi.mocked(BrowserWindow).mockImplementation(function () { return fakeWin as never })
+    await manager.openLogin('bot', 'account')
+
+    const status = await manager.ensure('bot', 'account', { show: true })
+    expect(status.signedIn).toBe(false)
+    expect(manager.getStatus('account')).toBeUndefined()
   })
 })

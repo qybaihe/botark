@@ -278,6 +278,11 @@ function MuseAccountsSection({
                               <span className="rounded-md bg-sunken px-1.5 py-0.5 text-[11px] text-ink-muted">{desktopCopy("直连 (无代理)", "Direct connection (no proxy)")}</span>
                             )}
                           </div>
+                          {acc.statusDetail && (
+                            <p className="mt-1 truncate text-[11.5px] text-status-attention-ink">
+                              {desktopNotice(acc.statusDetail)}
+                            </p>
+                          )}
                         </div>
                       </div>
 

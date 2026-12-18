@@ -358,6 +358,7 @@ export const desktopNotices: Record<string, string> = {
   "记忆快照内容不能为空": "Memory snapshots cannot be empty.",
   "设置…": "Settings…",
   "该 API Key 属于其他 Manus 账号，请选择「新增 Cue 账号」": "The API Key belongs to another Manus account, choose \"New Cue Account\"",
+  "该登录与另一个 Muse Bot 指向同一个 Muse 账号，请改用不同的 Muse / Meta 账号登录": "This login resolved to the same Muse account as another Muse bot. Sign in with a different Muse / Meta account.",
   "该 Bot 已在群聊中": "The Bot is already in the group.",
   "该 DS Bot 实例下没有可用的 Bot 或群聊": "There is no available Bot or group chat in the DS Bot instance",
   "该 Hermes 服务需要 API_SERVER_KEY 鉴权": "The Hermes service requires API_SERVER_KEY",

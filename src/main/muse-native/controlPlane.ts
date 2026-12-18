@@ -4,10 +4,9 @@
  * never reads, stores or logs cookie or token values.
  */
 import { setTimeout as delay } from 'node:timers/promises'
+import { buildChromeClientHints, cleanChromeUserAgentForGoogle, inferPlatformFromUa } from '../googleOAuthUaGuard'
 
 const ORIGIN = 'https://muse.ai'
-const MUSE_UA =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -35,11 +34,20 @@ function vmIdFromGateway(url: string): string | null {
   return m ? m[1]!.toLowerCase() : null
 }
 
+export interface MuseControlPlaneOptions {
+  userAgent?: string
+}
+
 export class MuseControlPlane {
   private lease: { vmId: string; vmName: string; gatewayUrl: string } | null = null
   private wakeRetry = 0
+  private readonly userAgent: string
+  private readonly clientHints: ReturnType<typeof buildChromeClientHints>
 
-  constructor(private readonly fetchFn: FetchFn) {}
+  constructor(private readonly fetchFn: FetchFn, opts: MuseControlPlaneOptions = {}) {
+    this.userAgent = opts.userAgent || cleanChromeUserAgentForGoogle('')
+    this.clientHints = buildChromeClientHints(process.versions.chrome, inferPlatformFromUa(this.userAgent))
+  }
 
   private async post(path: string, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
     let lastErr: unknown
@@ -49,16 +57,17 @@ export class MuseControlPlane {
       try {
         const res = await this.fetchFn(ORIGIN + path, {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             Accept: 'application/json',
             'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8',
             Origin: ORIGIN,
             Referer: ORIGIN + '/',
-            'User-Agent': MUSE_UA,
-            'Sec-Ch-Ua': '"Chromium";v="136", "Google Chrome";v="136", "Not.A/Brand";v="99"',
+            'User-Agent': this.userAgent,
+            'Sec-Ch-Ua': this.clientHints.secChUa,
             'Sec-Ch-Ua-Mobile': '?0',
-            'Sec-Ch-Ua-Platform': '"macOS"',
+            'Sec-Ch-Ua-Platform': this.clientHints.secChUaPlatform,
             'Sec-Fetch-Site': 'same-origin',
             'Sec-Fetch-Mode': 'cors',
             'Sec-Fetch-Dest': 'empty'

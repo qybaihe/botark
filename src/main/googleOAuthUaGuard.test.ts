@@ -223,6 +223,47 @@ describe('googleOAuthUaGuard', () => {
     expect(sendTo(signInUrl)['User-Agent']).toBe('Chrome/147')
   })
 
+  it('upgrades an existing Google-only guard to sanitize Muse and Meta origins without touching other sites', () => {
+    const onBeforeSendHeaders = vi.fn()
+    const ses = {
+      webRequest: { onBeforeSendHeaders }
+    } as unknown as Parameters<typeof installGoogleOAuthHeaderGuard>[0]
+
+    installGoogleOAuthHeaderGuard(ses, { chromeVersion: '142.0.0.0', platform: 'win32' })
+    expect(onBeforeSendHeaders).toHaveBeenCalledTimes(1)
+    installGoogleOAuthHeaderGuard(ses, { chromeVersion: '142.0.0.0', platform: 'win32', includeMuseOrigins: true })
+    expect(onBeforeSendHeaders).toHaveBeenCalledTimes(2)
+    installGoogleOAuthHeaderGuard(ses, { chromeVersion: '142.0.0.0', platform: 'win32' })
+    expect(onBeforeSendHeaders).toHaveBeenCalledTimes(2)
+
+    const [filter, cb] = onBeforeSendHeaders.mock.calls[1]! as [
+      { urls: string[] },
+      (d: { url: string; requestHeaders: Record<string, string> }, done: (r: { requestHeaders: Record<string, string> }) => void) => void
+    ]
+    expect(filter.urls).toContain('*://*.muse.ai/*')
+    expect(filter.urls).toContain('*://*.meta.com/*')
+    expect(filter.urls).not.toContain('*://*.cloudflare.com/*')
+
+    const rewrite = (url: string) => {
+      let out: Record<string, string> = {}
+      cb({
+        url,
+        requestHeaders: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) BotArk/0.21.0 Chrome/142.0.0.0 Electron/45.4.1 Safari/537.36',
+          'sec-ch-ua': '"Electron";v="45"'
+        }
+      }, (r) => { out = r.requestHeaders })
+      return out
+    }
+
+    for (const url of ['https://muse.ai/', 'https://auth.meta.com/oidc', 'https://agent.meta.ai/oidc/start']) {
+      const headers = rewrite(url)
+      expect(headers['User-Agent']).not.toMatch(/Electron|BotArk/)
+      expect(headers['sec-ch-ua']).not.toContain('Electron')
+      expect(headers['Sec-CH-UA-Platform']).toBe('"Windows"')
+    }
+  })
+
   it('gracefully handles mock sessions without registerPreloadScript or nullish input', () => {
     expect(() => installGoogleOAuthHeaderGuard(null)).not.toThrow()
     expect(() => installGoogleOAuthHeaderGuard(undefined)).not.toThrow()

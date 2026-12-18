@@ -508,6 +508,11 @@ export class WebContentsViewManager {
     return undefined
   }
 
+  /** Close every view and popup on this account's partition without clearing cookies or storage. */
+  destroyAccountViews(accountId: string): void {
+    this.closePartitionViews(partitionForAccount(accountId))
+  }
+
   clearPartition(accountId: string): Promise<void> {
     const partition = partitionForAccount(accountId)
     const { clearingPartitions, pendingPopups, liveManagers } = WebContentsViewManager

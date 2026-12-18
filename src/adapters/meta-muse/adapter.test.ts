@@ -267,4 +267,37 @@ describe('MuseAdapter approvals', () => {
       vi.useRealTimers()
     }
   })
+
+  it('maps server-revoked sessions to offline and surfaces duplicate Muse viewer warnings per account', async () => {
+    const adapter = new MuseAdapter()
+    await adapter.ensureSession('acc_1')
+    await adapter.ensureSession('acc_2')
+    const events: unknown[] = []
+    adapter.subscribe((e) => events.push(e))
+
+    mainEventListener?.({
+      type: 'status',
+      status: {
+        accountId: 'acc_1', signedIn: false, ready: false, hook: 'none', url: 'https://muse.ai',
+        pendingApprovals: 0, phase: 'signed-out', phaseDetail: 'Muse session expired or was signed out — sign in again'
+      }
+    })
+    expect(adapter.getStatus('acc_1')).toBe('offline')
+    expect(adapter.getStatus('acc_2')).toBe('online')
+
+    mainEventListener?.({
+      type: 'status',
+      status: {
+        accountId: 'acc_2', signedIn: true, ready: true, hook: 'none', url: 'https://muse.ai',
+        pendingApprovals: 0, phase: 'ready', duplicateAccountId: 'acc_1'
+      }
+    })
+    const lastStatus = events.filter((e) => (e as { type: string }).type === 'status').at(-1) as {
+      accountId: string
+      status: string
+      detail?: string
+    }
+    expect(lastStatus.accountId).toBe('acc_2')
+    expect(lastStatus.detail).toContain('同一个 Muse 账号')
+  })
 })

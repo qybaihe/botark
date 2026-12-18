@@ -1,6 +1,7 @@
 /**
  * Pure helpers for Meta Muse login windows, OAuth/SSO popups, and session validation.
  */
+import { cleanChromeUserAgentForGoogle } from '../googleOAuthUaGuard'
 
 const EXACT_OR_SUBDOMAIN_HOSTS = [
   'muse.ai',
@@ -46,13 +47,7 @@ export function isAllowedMuseUrl(url: string): boolean {
  * login window as standard desktop Chrome.
  */
 export function cleanMuseChromeUserAgent(rawUa: string): string {
-  const cleaned = rawUa
-    .replace(/\s+Electron\/[\d.]+/gi, '')
-    .replace(/\s+(?:BotArk|BotHub)\/[\d.a-z-]+/gi, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
-  if (/Chrome\/[\d.]+/i.test(cleaned)) return cleaned
-  return 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
+  return cleanChromeUserAgentForGoogle(rawUa)
 }
 
 /** True when the login window is currently on a Meta/Muse human-check or CVM checkpoint URL. */
