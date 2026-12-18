@@ -155,24 +155,36 @@ function observeProject(event: IpcMainInvokeEvent, req: Extract<HarkRequest, { o
     }
     const sseManager = randomUUID()
     let dial = 'initial'
-    while (!signal.aborted) {
-      await readHarkStream(session, req.conversationId, sseManager, dial, signal, onFrame, undefined, true).catch(() => undefined)
+    let authExpired = false
+    while (!signal.aborted && !authExpired) {
+      await readHarkStream(session, req.conversationId, sseManager, dial, signal, onFrame, undefined, true)
+        .catch((error) => {
+          if (error instanceof HarkApiError && error.status === 401) authExpired = true
+        })
+      if (signal.aborted || authExpired) break
       dial = 'reconnect'
       const pollManager = randomUUID()
       let first = true
       let cursor: string | undefined
       let floor: string | undefined
-      for (let attempt = 0; attempt < 5 && !signal.aborted; attempt++) {
+      for (let attempt = 0; attempt < 5 && !signal.aborted && !authExpired; attempt++) {
         const page = await pollHarkConversation(session, req.conversationId, pollManager, { first, cursor, floor, signal })
-          .catch(() => null)
-        if (page && Array.isArray(page.frames)) {
+          .catch((error) => {
+            if (error instanceof HarkApiError && error.status === 401) authExpired = true
+            return null
+          })
+        if (signal.aborted || authExpired) break
+        if (page && typeof page === 'object') {
           first = false
-          cursor = page.cursor ?? cursor
-          floor = page.floor ?? floor
-          for (const frame of page.frames) onFrame(frame)
+          if (page.cursor) cursor = page.cursor
+          if (page.floor) floor = page.floor
+          for (const frame of Array.isArray(page.frames) ? page.frames : []) onFrame(frame)
         }
         await delay(3000, undefined, { signal })
       }
+    }
+    if (authExpired && !signal.aborted) {
+      broadcast({ type: 'login', accountId: req.accountId, signedIn: false })
     }
   })().catch(() => { if (!signal.aborted) stop() })
 }

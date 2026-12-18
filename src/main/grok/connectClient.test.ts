@@ -383,6 +383,34 @@ describe('GrokConnectClient (Sand 0.79.3 wire protocol)', () => {
     expect(streamErr).toBeInstanceOf(GrokConnectError)
     expect((streamErr as GrokConnectError).retryAfterMs).toBe(9000)
   })
+
+  it.each([
+    ['unauthenticated', 401],
+    ['permission_denied', 403],
+    ['resource_exhausted', 429]
+  ])('maps Connect stream trailer code %s to HTTP %s so auth retry and rate-limit checks apply', async (code, status) => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encodeConnectFrame(0x00, { ping: {} }))
+        controller.enqueue(encodeConnectFrame(0x02, { error: { code, message: `${code} from trailer` } }))
+        controller.close()
+      }
+    })
+    const client = new GrokConnectClient({
+      auth: { accessToken: 'fixture' },
+      fetchImpl: async () => new Response(stream)
+    })
+    const err = await (async () => {
+      try {
+        for await (const _frame of client.watchTranscripts({ cursors: [] })) { /* drain */ }
+        return undefined
+      } catch (error) {
+        return error
+      }
+    })()
+    expect(err).toBeInstanceOf(GrokConnectError)
+    expect(err).toMatchObject({ status, code })
+  })
 })
 
 describe('multipart attachment upload concurrency', () => {

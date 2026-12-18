@@ -238,6 +238,48 @@ describe('Cue native Engine.IO / Socket.IO chat client', () => {
     ).rejects.toThrow('Insufficient Cue credits')
   })
 
+  it('emits accepted when the agent starts or streams even if no user echo packet arrives', async () => {
+    const wss = new WebSocketServer({ port: 0 })
+    servers.push(wss)
+    const port = (wss.address() as AddressInfo).port
+
+    wss.on('connection', (ws) => {
+      ws.send('0{"sid":"eio_no_echo"}')
+      ws.on('message', (data) => {
+        const packet = parseSocketIoPacket(data.toString())
+        if (packet.kind === 'connect') {
+          ws.send('40{"sid":"sio_no_echo"}')
+          return
+        }
+        if (packet.kind !== 'event') return
+        const payload = packet.payload as { type: string; sessionId: string }
+        if (payload.type !== 'user_message') return
+        const emit = (event: object) =>
+          ws.send(encodeSocketIoEvent('message', { type: 'event', sessionId: payload.sessionId, event }))
+        // Server never echoes the user message back; it starts running, streams a partial delta, then errors.
+        emit({ type: 'statusUpdate', agentStatus: 'running' })
+        emit({ type: 'chatDelta', sender: 'assistant', targetEventId: 'partial_1', delta: { content: 'Working on it' } })
+        ws.send(encodeSocketIoEvent('message', {
+          type: 'agent_error', sessionId: payload.sessionId, message: 'Agent crashed mid-turn'
+        }))
+      })
+    })
+
+    await expect(
+      sendCueNativeMessage({
+        accountId: 'acc_no_echo',
+        sessionId: 'sess_no_echo',
+        requestId: 'req_no_echo',
+        text: 'run',
+        wsBaseUrl: `http://127.0.0.1:${port}`,
+        timeoutMs: 2_000
+      })
+    ).rejects.toThrow('Agent crashed mid-turn')
+    expect(watchEvents).toContainEqual(expect.objectContaining({
+      type: 'accepted', accountId: 'acc_no_echo', sessionId: 'sess_no_echo', requestId: 'req_no_echo'
+    }))
+  })
+
   it('registers one connection before proxy lookup and expires it when Engine.IO pings stop', async () => {
     let releaseProxy!: () => void
     createProxyAgent.mockImplementationOnce(() => new Promise((resolve) => { releaseProxy = () => resolve(undefined) }))

@@ -253,6 +253,13 @@ export function isGrokAuthError(error: unknown): boolean {
     (error.status === 401 || error.code === 'unauthenticated')
 }
 
+function connectTrailerHttpStatus(code: string | undefined): number {
+  if (code === 'unauthenticated') return 401
+  if (code === 'permission_denied') return 403
+  if (code === 'resource_exhausted') return 429
+  return 0
+}
+
 type ChecksumFn = (machineId: string) => string
 
 /** asar F9t — mutates the 6-byte timestamp buffer in place. */
@@ -1100,7 +1107,7 @@ export class GrokConnectClient {
                 }
                 if (trailer.error) {
                   throw new GrokConnectError(
-                    0,
+                    connectTrailerHttpStatus(trailer.error.code),
                     trailer.error.message ?? 'watch ended with error',
                     trailer.error.code,
                     parseRetryAfterMs(new Headers(), rawTrailer)

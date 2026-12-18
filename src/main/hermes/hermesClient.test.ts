@@ -171,6 +171,56 @@ describe('hermesClient protocol helpers', () => {
     expect(onDelta.mock.calls.map(([delta]) => delta.done)).toEqual([false])
   })
 
+  it('rejects an OpenAI-compatible SSE stream that closes before [DONE] or finish_reason', async () => {
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"id":"chatcmpl_cut","choices":[{"delta":{"content":"truncated"}}]}\n\n'))
+        controller.close()
+      }
+    }), { headers: { 'Content-Type': 'text/event-stream' } })
+    const onDelta = vi.fn()
+    await expect(streamOpenAICompatTurn({
+      accountId: 'fixture', baseUrl: 'http://127.0.0.1:8642',
+      sessionKey: 'fixture', userContent: 'Hello',
+      controller: new AbortController(), callbacks: { onDelta }, fetchImpl: async () => response
+    })).rejects.toMatchObject({ name: 'HermesApiError', code: 'stream_incomplete', status: 502 })
+    expect(onDelta).not.toHaveBeenCalledWith(expect.objectContaining({ done: true }))
+  })
+
+  it.each([streamNativeSessionTurn, streamOpenAICompatTurn])('bounds stalled response headers and silent SSE streams (%s)', async (stream) => {
+    vi.useFakeTimers()
+    try {
+      const stalledHeaders = stream({
+        accountId: 'fixture', baseUrl: 'http://127.0.0.1:8642',
+        sessionId: 'session', sessionKey: 'fixture', userContent: 'Hello',
+        controller: new AbortController(), callbacks: { onDelta: vi.fn() },
+        fetchImpl: (_input, init) => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+        })
+      })
+      const headersRejected = expect(stalledHeaders).rejects.toMatchObject({ name: 'HermesApiError', code: 'connect_timeout' })
+      await vi.advanceTimersByTimeAsync(46_000)
+      await headersRejected
+
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('event: run.started\ndata: {"run_id":"run_1"}\n\n'))
+        }
+      })
+      const silent = stream({
+        accountId: 'fixture', baseUrl: 'http://127.0.0.1:8642',
+        sessionId: 'session', sessionKey: 'fixture', userContent: 'Hello',
+        controller: new AbortController(), callbacks: { onDelta: vi.fn() },
+        fetchImpl: async () => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+      })
+      const idleRejected = expect(silent).rejects.toMatchObject({ name: 'HermesApiError', code: 'stream_idle_timeout' })
+      await vi.advanceTimersByTimeAsync(121_000)
+      await idleRejected
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('maps Hermes session transcript rows including tool calls', () => {
     const msgs = mapHermesTranscriptMessages([
       { id: 1, role: 'user', content: 'check disk', timestamp: 1700000000 },

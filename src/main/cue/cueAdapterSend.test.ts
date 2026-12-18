@@ -3,7 +3,10 @@ import { CueAdapter } from '../../adapters/cue/CueAdapter'
 import type { CueTurnEvent } from '../../adapters/cue/events'
 import type { CueRpcRequest, CueRpcResponse } from '@shared/ipc'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 it('correlates immediate Cue acceptance and emits authoritative final replies with tools and media', async () => {
   let emit!: (event: CueTurnEvent) => void
@@ -145,4 +148,117 @@ it('settles cleanly on 499 user cancel without setting account error', async () 
   })
   expect(receipt.sessionId).toBe('sess_stop')
   expect(adapter.getStatus('acc_stop')).toBe('online')
+})
+
+it('clears cached agents, conversation bindings, and approvals when Cue credentials change or sign out', async () => {
+  let emit!: (event: CueTurnEvent) => void
+  const rpc = vi.fn(async (req: CueRpcRequest): Promise<CueRpcResponse> => {
+    if (req.op === 'listAgents') {
+      return { ok: true, data: [{ id: 'agent_alice', name: 'Alice Agent', sessionId: 'sess_alice' }] }
+    }
+    return { ok: true, data: { sessionId: req.op === 'sendMessage' ? req.sessionId ?? 'resolved' : 'resolved' } }
+  })
+  vi.stubGlobal('window', {
+    electron: {
+      cue: {
+        onEvent: (listener: typeof emit) => { emit = listener; return () => undefined },
+        rpc
+      }
+    }
+  })
+  const adapter = new CueAdapter()
+  emit({ type: 'auth', accountId: 'acc_switch', signedIn: true, accountSlot: 'alice', handle: 'alice@example.com' })
+  await adapter.refreshAgents('acc_switch')
+  adapter.bindConversationAgent('bot_conv', 'agent_alice', 'acc_switch')
+  emit({
+    type: 'approvals',
+    accountId: 'acc_switch',
+    pending: [{ id: 'appr_alice', status: 'pending', title: 'Alice approval', approvalType: 'cue', raw: {} }]
+  } as CueTurnEvent)
+  expect(adapter.listCachedAgents('acc_switch')).toHaveLength(1)
+  await expect(adapter.listApprovals('acc_switch')).resolves.toHaveLength(1)
+
+  // Switching to a different Cue identity in the same slot must not reuse Alice's agent/session.
+  emit({ type: 'auth', accountId: 'acc_switch', signedIn: true, accountSlot: 'bob', handle: 'bob@example.com' })
+  expect(adapter.listCachedAgents('acc_switch')).toEqual([])
+  expect(adapter.getBoundAgentId('acc_switch', 'bot_conv')).toBeUndefined()
+  await expect(adapter.listApprovals('acc_switch')).resolves.toEqual([])
+
+  await adapter.sendMessage({ accountId: 'acc_switch', conversationId: 'bot_conv', text: 'Hello Bob' })
+  const sendReq = rpc.mock.calls.map(([req]) => req).find((req): req is Extract<CueRpcRequest, { op: 'sendMessage' }> => req.op === 'sendMessage')
+  expect(sendReq?.agentId).not.toBe('agent_alice')
+  expect(sendReq?.sessionId).not.toBe('sess_alice')
+
+  await adapter.refreshAgents('acc_switch')
+  emit({ type: 'auth', accountId: 'acc_switch', signedIn: false })
+  expect(adapter.listCachedAgents('acc_switch')).toEqual([])
+  expect(adapter.getBoundAgentId('acc_switch', 'bot_conv')).toBeUndefined()
+})
+
+it('classifies post-acceptance stream failure as no-reply and post-acceptance abort as AbortError no-reply', async () => {
+  let emit!: (event: CueTurnEvent) => void
+  let finish!: (response: CueRpcResponse) => void
+  const rpc = vi.fn((req: CueRpcRequest & { requestId?: string }) => {
+    if (req.op === 'stopRun') return Promise.resolve({ ok: true, data: { stopped: true } } as CueRpcResponse)
+    return new Promise<CueRpcResponse>((resolve) => { finish = resolve })
+  })
+  vi.stubGlobal('window', {
+    electron: {
+      cue: {
+        onEvent: (listener: typeof emit) => { emit = listener; return () => undefined },
+        rpc
+      }
+    }
+  })
+  const adapter = new CueAdapter()
+  const accepted = vi.fn()
+  const failing = adapter.sendMessage({ accountId: 'acc_pa', conversationId: 'bot', sessionId: 's1', text: 'Hi', onAccepted: accepted })
+  await vi.waitFor(() => expect(rpc).toHaveBeenCalledOnce())
+  const reqId = rpc.mock.calls[0]![0].requestId!
+  emit({ type: 'accepted', accountId: 'acc_pa', requestId: reqId, sessionId: 's1' })
+  expect(accepted).toHaveBeenCalledOnce()
+  finish({ ok: false, status: 502, message: 'Socket dropped mid-turn' })
+  await expect(failing).rejects.toMatchObject({ code: 'no-reply' })
+
+  const controller = new AbortController()
+  const aborting = adapter.sendMessage({
+    accountId: 'acc_pa', conversationId: 'bot', sessionId: 's1', text: 'Again', signal: controller.signal
+  })
+  await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(2))
+  emit({ type: 'accepted', accountId: 'acc_pa', requestId: rpc.mock.calls[1]![0].requestId!, sessionId: 's1' })
+  controller.abort()
+  await expect(aborting).rejects.toMatchObject({ code: 'no-reply', name: 'AbortError' })
+})
+
+it('retries transient OpenAPI watchUntilReply failures instead of abandoning an accepted turn', async () => {
+  const rpc = vi.fn(async (req: CueRpcRequest): Promise<CueRpcResponse> => {
+    if (req.op === 'sendMessage') {
+      return { ok: true, data: { sessionId: 'task_1', awaitReply: true, afterMessageId: 'before_1' } }
+    }
+    if (req.op === 'watchUntilReply') {
+      if (rpc.mock.calls.filter(([r]) => r.op === 'watchUntilReply').length === 1) {
+        return { ok: false, status: 500, message: 'fetch failed' }
+      }
+      return { ok: true, data: { done: true, reply: { id: 'ans_1', text: 'Recovered answer' } } }
+    }
+    return { ok: true, data: {} }
+  })
+  vi.stubGlobal('window', {
+    electron: {
+      cue: { onEvent: () => () => undefined, rpc }
+    }
+  })
+  vi.useFakeTimers()
+  try {
+    const adapter = new CueAdapter()
+    const messages: unknown[] = []
+    adapter.onMessage((msg) => messages.push(msg))
+    const send = adapter.sendMessage({ accountId: 'acc_oa', conversationId: 'bot', sessionId: 'task_1', text: 'Hi' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    const receipt = await send
+    expect(receipt.noReply).toBeUndefined()
+    expect(messages).toEqual([expect.objectContaining({ id: 'ans_1', text: 'Recovered answer' })])
+  } finally {
+    vi.useRealTimers()
+  }
 })

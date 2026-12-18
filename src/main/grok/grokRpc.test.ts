@@ -397,3 +397,22 @@ it('falls back to history polling only while the tapped account stream is discon
     vi.useRealTimers()
   }
 })
+
+it('rejects an unauthenticated Connect stream trailer as 401 without retrying the expired token in a loop', async () => {
+  const { GrokConnectClient: LiveClient } = await vi.importActual<typeof import('./connectClient')>('./connectClient')
+  const fetchImpl = vi.fn(async () => {
+    const payload = Buffer.from(JSON.stringify({ error: { code: 'unauthenticated', message: 'token expired' } }))
+    const header = Buffer.alloc(5)
+    header[0] = 0x02
+    header.writeUInt32BE(payload.length, 1)
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Buffer.concat([header, payload]))
+        controller.close()
+      }
+    }), { status: 200 })
+  })
+  const client = new LiveClient({ auth: { accessToken: 'expired' }, fetchImpl: fetchImpl as unknown as typeof fetch })
+  await expect(watchUntilReply(client, { ...scope, timeoutMs: 10_000 })).rejects.toMatchObject({ status: 401 })
+  expect(fetchImpl).toHaveBeenCalledTimes(1)
+})

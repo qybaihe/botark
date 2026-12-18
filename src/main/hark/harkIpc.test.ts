@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { HARK_CHANNELS } from '@shared/ipc'
 import type { HarkRequest } from '../../adapters/hark/harkRequests'
 
@@ -13,6 +13,21 @@ vi.mock('../webContentsViewManager', () => ({ partitionForAccount: (id: string) 
 vi.mock('../muse/accountProxy', () => ({ applyProxyToPartition: vi.fn(), loadAccountProxyUrl: vi.fn() }))
 vi.mock('../webViewIpc', () => ({ reloadAccountWebViews: vi.fn() }))
 vi.mock('./harkLogin', () => ({ onHarkLoginEvent: vi.fn() }))
+vi.mock('node:timers/promises', () => ({
+  setTimeout: (ms: number, value?: unknown, opts?: { signal?: AbortSignal }) =>
+    new Promise((resolve, reject) => {
+      if (opts?.signal?.aborted) return reject(opts.signal.reason)
+      const onAbort = () => {
+        clearTimeout(timer)
+        reject(opts?.signal?.reason)
+      }
+      const timer = setTimeout(() => {
+        opts?.signal?.removeEventListener('abort', onAbort)
+        resolve(value)
+      }, ms)
+      opts?.signal?.addEventListener('abort', onAbort, { once: true })
+    })
+}))
 
 import { registerHarkIpc } from './harkIpc'
 
@@ -22,6 +37,12 @@ const handler = handle.mock.calls.find(([channel]) => channel === HARK_CHANNELS.
   (event: { sender: ReturnType<typeof renderer> }, request: HarkRequest) => Promise<unknown>
 const accountId = 'account'
 const replyWatch = { accountId, op: 'pollReply', botId: 'bot', conversationId: 'project', responseMessageId: 'expected', requestId: 'watch' } as const
+
+afterEach(() => {
+  vi.useRealTimers()
+  fetch.mockReset()
+  send.mockClear()
+})
 
 it('keeps the reply watch active when stopping a tool and publishes exactly one terminal stream event', async () => {
   fetch.mockReset()
@@ -82,4 +103,35 @@ it('gives connect actions a hark:connect command so the click asks for the auth 
     ]
   })
   expect(widgets?.[0]?.kind === 'text_with_button' && widgets[0].buttons[1]).not.toHaveProperty('command')
+})
+
+it('advances observeProject fallback poll cursor on frameless responses and stops on 401', async () => {
+  vi.useFakeTimers()
+  fetch.mockReset()
+  send.mockClear()
+  // SSE ends immediately -> observeProject enters its 5-poll fallback.
+  fetch.mockResolvedValueOnce(new Response(new ReadableStream({ start(c) { c.close() } }), {
+    headers: { 'content-type': 'text/event-stream' }
+  }))
+  fetch.mockResolvedValueOnce(Response.json({ cursor: 'c1', floor: 'f1' }))
+  fetch.mockResolvedValueOnce(Response.json({ cursor: 'c2', floor: 'f1' }))
+  fetch.mockResolvedValue(new Response('unauthorized', { status: 401 }))
+
+  const sender = Object.assign(new EventEmitter(), { id: 99, isDestroyed: () => false })
+  await handler({ sender }, { accountId, op: 'observeProject', conversationId: 'project', subscription: 'sub-obs' })
+  await vi.advanceTimersByTimeAsync(50)
+  const pollCalls = () => fetch.mock.calls.filter(([url]) => String(url).includes('/api/sync/poll'))
+  expect(pollCalls()).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(3_100)
+  expect(pollCalls().length).toBeGreaterThanOrEqual(2)
+  const secondPoll = new URL(String(pollCalls()[1]![0]))
+  expect(secondPoll.searchParams.get('first')).toBeNull()
+  expect(secondPoll.searchParams.get('cursor')).toBe('c1')
+  expect(secondPoll.searchParams.get('floor')).toBe('f1')
+
+  // All subsequent SSE/poll attempts return 401; the observer must stop rather than loop forever.
+  await vi.advanceTimersByTimeAsync(60_000)
+  const callsAfter401 = fetch.mock.calls.length
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(fetch.mock.calls.length).toBe(callsAfter401)
 })

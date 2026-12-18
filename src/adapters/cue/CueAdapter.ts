@@ -109,9 +109,21 @@ export class CueAdapter implements PlatformAdapter {
         const generation = this.credentialGenerations.get(event.accountId) ?? 0
         this.credentialGenerations.set(event.accountId, generation + 1)
       }
+      const prev = this.accounts.get(event.accountId)
+      const nextHandle = event.handle ?? event.accountSlot
+      const secondaryWindowClosed = !event.signedIn && Boolean(event.windowClosed) && this.statuses.get(event.accountId) === 'online'
+      const identityChanged = !secondaryWindowClosed && (
+        !event.signedIn || Boolean(prev && nextHandle && prev.handle && nextHandle !== prev.handle)
+      )
+      if (identityChanged) {
+        this.agentsByAccount.delete(event.accountId)
+        this.convAgentByAccount.delete(event.accountId)
+        if (this.pendingApprovals.delete(event.accountId)) {
+          this.emit({ type: 'approvals', accountId: event.accountId, pending: [] })
+        }
+      }
       if (event.signedIn) {
-        const prev = this.accounts.get(event.accountId)
-        const handle = event.handle ?? event.accountSlot ?? prev?.handle ?? event.accountId
+        const handle = nextHandle ?? prev?.handle ?? event.accountId
         const displayName = event.displayName ?? prev?.displayName ?? (handle || 'Cue')
         this.accounts.set(event.accountId, {
           id: event.accountId,
@@ -276,11 +288,15 @@ export class CueAdapter implements PlatformAdapter {
   async refreshAgents(accountId: string): Promise<CueAgentItem[]> {
     const bridge = getBotHubBridge()?.cue
     if (!bridge?.rpc) return this.listCachedAgents(accountId)
+    const generation = this.credentialGenerations.get(accountId)
     const res = await bridge.rpc({ accountId, op: 'listAgents' })
     if (!res.ok) {
       throw new AdapterError(res.status === 401 || res.status === 403 ? 'not-connected' : 'network', res.message)
     }
     const agents = extractCueAgents(res.data)
+    if (this.credentialGenerations.get(accountId) !== generation) {
+      return this.listCachedAgents(accountId)
+    }
     this.agentsByAccount.set(accountId, agents)
     return agents
   }
@@ -442,6 +458,16 @@ export class CueAdapter implements PlatformAdapter {
     const raceWithAbort = <T>(promise: Promise<T>): Promise<T> =>
       abortRace ? Promise.race([promise, abortRace]) : promise
 
+    const waitBetweenPolls = (ms: number) =>
+      raceWithAbort(new Promise<void>((resolve) => {
+        const clear = () => clearTimeout(timer)
+        const timer = setTimeout(() => {
+          message.signal?.removeEventListener('abort', clear)
+          resolve()
+        }, ms)
+        message.signal?.addEventListener('abort', clear, { once: true })
+      }))
+
     try {
       const wireAttachments: CueAttachmentPayload[] = []
       if (message.attachments?.length) {
@@ -490,7 +516,8 @@ export class CueAdapter implements PlatformAdapter {
           return {
             messageId: createId('cue_msg'),
             acceptedAt: Date.now(),
-            sessionId: activeSessionId
+            sessionId: activeSessionId,
+            noReply: true
           }
         }
         throw new AdapterError(
@@ -517,6 +544,7 @@ export class CueAdapter implements PlatformAdapter {
         const startedAt = Date.now()
         const maxPollMs = 10 * 60_000
         const idlePollMs = 180_000
+        let pollFailures = 0
         while (Date.now() - startedAt < maxPollMs && Date.now() - lastProgressAt < idlePollMs) {
           message.signal?.throwIfAborted()
           assertCredentials()
@@ -552,20 +580,23 @@ export class CueAdapter implements PlatformAdapter {
               return {
                 messageId: createId('cue_msg'),
                 acceptedAt: Date.now(),
-                sessionId
+                sessionId,
+                noReply: true
               }
             }
-            throw new AdapterError(
-              polled.status === 401 || polled.status === 403 ? 'not-connected' : 'network',
-              polled.message
-            )
+            if (polled.status === 401 || polled.status === 403) {
+              throw new AdapterError('not-connected', polled.message)
+            }
+            await waitBetweenPolls(Math.min(15_000, 2_500 * 2 ** Math.min(pollFailures++, 3)))
+            continue
           }
+          pollFailures = 0
           const result = polled.data as { done?: boolean; reply?: Record<string, unknown> } | null
           if (result?.done) {
             replyObj = result.reply
             break
           }
-          await raceWithAbort(new Promise((resolve) => setTimeout(resolve, 2500)))
+          await waitBetweenPolls(2500)
         }
       }
       const replyText =
@@ -648,12 +679,17 @@ export class CueAdapter implements PlatformAdapter {
       if (!isCurrent()) throw error
       if (message.signal?.aborted) {
         if (this.sendingByAccount.get(message.accountId) === 1) this.setStatus(message.accountId, 'online')
-        throw error instanceof AdapterError ? error : new AdapterError('network', 'Aborted')
+        const cancelled = new AdapterError(accepted ? 'no-reply' : 'network', accepted ? 'Cue 回复已取消' : 'Aborted')
+        cancelled.name = 'AbortError'
+        throw cancelled
       }
       const next = statusAfterSendFailure(error)
       const detail = error instanceof Error ? error.message : String(error)
       if (next === 'error' || this.sendingByAccount.get(message.accountId) === 1) {
         this.setStatus(message.accountId, next, next === 'error' ? detail : undefined)
+      }
+      if (accepted) {
+        throw new AdapterError('no-reply', `Cue 已收到消息，但读取回复失败：${detail}`)
       }
       throw error instanceof AdapterError ? error : new AdapterError('network', detail)
     } finally {

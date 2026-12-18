@@ -815,6 +815,7 @@ async function sendCueTurn(
   const turnTools = new Map<string, CueToolCall>()
   let latestReplyId: string | undefined
   let seenUserEcho = false
+  let sentUserMessage = false
   let seenRunning = false
   let settled = false
   let inactivityTimer: ReturnType<typeof setTimeout> | undefined
@@ -916,6 +917,14 @@ async function sendCueTurn(
 
     const onSocketClosed = (error: Error) => settleErr(error)
 
+    const markAccepted = () => {
+      if (!sentUserMessage || seenUserEcho) return
+      seenUserEcho = true
+      if (requestId) {
+        emitCueWatchEvent({ type: 'accepted', accountId, sessionId, requestId })
+      }
+    }
+
     const progress = (id: string, nextText: string, final: boolean, incomingMedia: CueMediaPart[] = []) => {
       armInactivityTimeout()
       latestReplyId = id
@@ -950,10 +959,7 @@ async function sendCueTurn(
       )
       const matchingEcho = ev?.['type'] === 'chat' && ev['sender'] === 'user' && ev['id'] === msgId
       if (matchingEcho && (!payloadSessionId || payloadSessionId === sessionId)) {
-        if (!seenUserEcho && requestId) {
-          emitCueWatchEvent({ type: 'accepted', accountId, sessionId, requestId })
-        }
-        seenUserEcho = true
+        markAccepted()
         armInactivityTimeout()
         return
       }
@@ -982,6 +988,7 @@ async function sendCueTurn(
               ? ev['content']
               : ''
         if (!chunk) return
+        markAccepted()
         progress(targetId, (previous?.text ?? '') + chunk, false)
         return
       }
@@ -994,12 +1001,14 @@ async function sendCueTurn(
         const fullText = readAssistantEventText(ev)
         const media = extractCueEventMedia(ev)
         if (fullText || media.length > 0 || messages.has(id)) {
+          markAccepted()
           progress(id, fullText, true, media)
         }
         return
       }
 
       if (evType === 'liveStatus' || evType === 'toolUsed') {
+        markAccepted()
         clearIdle()
         armInactivityTimeout()
         if (evType === 'toolUsed') {
@@ -1037,6 +1046,7 @@ async function sendCueTurn(
       if (evType === 'statusUpdate') {
         const agentStatus = nonEmptyString(ev['agentStatus'] ?? ev['status'])?.toLowerCase()
         if (agentStatus === 'running') {
+          markAccepted()
           seenRunning = true
           clearIdle()
           armInactivityTimeout()
@@ -1095,6 +1105,7 @@ async function sendCueTurn(
         ...(typeof att.size === 'number' ? { size: att.size } : {}),
         ...(att.file_url ? { url: att.file_url, file_url: att.file_url } : {})
       }))
+      sentUserMessage = true
       managed.ws.send(
         encodeSocketIoEvent('message', {
           id: msgId,

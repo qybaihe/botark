@@ -955,26 +955,78 @@ export interface HermesSendResult {
   media?: MuseMediaPartView[]
 }
 
+const HERMES_CONNECT_TIMEOUT_MS = 45_000
+const HERMES_STREAM_IDLE_TIMEOUT_MS = 90_000
+const HERMES_STREAM_MAX_TURN_MS = 10 * 60_000
+
+async function openHermesStream(
+  accountId: string,
+  url: string,
+  init: RequestInit,
+  signal: AbortSignal,
+  explicitFetch?: typeof fetch
+): Promise<Response> {
+  const connectTimeout = new AbortController()
+  const timer = setTimeout(() => connectTimeout.abort(), HERMES_CONNECT_TIMEOUT_MS)
+  try {
+    return await fetchForAccount(accountId, url, {
+      ...init,
+      signal: AbortSignal.any([signal, connectTimeout.signal])
+    }, explicitFetch)
+  } catch (error) {
+    signal.throwIfAborted()
+    if (connectTimeout.signal.aborted) {
+      throw new HermesApiError('Hermes 连接超时（45 秒未响应），请检查网络或网关状态', 504, 'connect_timeout')
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function readHermesStream(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
-  handle: (frame: ParsedSseFrame) => boolean
+  handle: (frame: ParsedSseFrame) => boolean,
+  startedAtMs = Date.now()
 ): Promise<void> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   const parser = new SseParser()
+  const idle = new AbortController()
+  const total = new AbortController()
+  const streamSignal = AbortSignal.any([signal, idle.signal, total.signal])
+  const totalTimer = setTimeout(() => total.abort(), Math.max(1, HERMES_STREAM_MAX_TURN_MS - (Date.now() - startedAtMs)))
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
+  const resetIdle = () => {
+    clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => idle.abort(), HERMES_STREAM_IDLE_TIMEOUT_MS)
+  }
+  const throwIfTimedOut = () => {
+    if (signal.aborted || (!idle.signal.aborted && !total.signal.aborted)) return
+    throw new HermesApiError(
+      idle.signal.aborted
+        ? 'Hermes 流式响应超时（90 秒未收到数据），请重试'
+        : 'Hermes 运行超过 10 分钟上限，已停止等待',
+      504,
+      idle.signal.aborted ? 'stream_idle_timeout' : 'turn_timeout'
+    )
+  }
   let cancelled = false
   const cancel = () => {
     if (cancelled) return
     cancelled = true
     void reader.cancel().catch(() => undefined)
   }
-  signal.addEventListener('abort', cancel, { once: true })
+  streamSignal.addEventListener('abort', cancel, { once: true })
+  resetIdle()
   try {
     signal.throwIfAborted()
     while (true) {
       const { value, done } = await reader.read()
       signal.throwIfAborted()
+      throwIfTimedOut()
+      if (!done) resetIdle()
       const chunk = done ? decoder.decode() : decoder.decode(value, { stream: true })
       for (const frame of parser.frames(chunk)) {
         if (handle(frame)) return
@@ -984,8 +1036,13 @@ async function readHermesStream(
     for (const frame of parser.flush()) {
       if (handle(frame)) return
     }
+  } catch (error) {
+    throwIfTimedOut()
+    throw error
   } finally {
-    signal.removeEventListener('abort', cancel)
+    clearTimeout(idleTimer)
+    clearTimeout(totalTimer)
+    streamSignal.removeEventListener('abort', cancel)
     cancel()
     reader.releaseLock()
   }
@@ -1087,7 +1144,8 @@ export async function streamNativeSessionTurn(args: {
     state.sessionId = args.sessionId
   }
 
-  const res = await fetchForAccount(
+  const startedAtMs = Date.now()
+  const res = await openHermesStream(
     args.accountId,
     url,
     {
@@ -1097,9 +1155,9 @@ export async function streamNativeSessionTurn(args: {
         Accept: 'text/event-stream',
         'X-Hermes-Session-Key': args.sessionKey
       }),
-      body: JSON.stringify(body),
-      signal
+      body: JSON.stringify(body)
     },
+    signal,
     args.fetchImpl
   )
 
@@ -1261,7 +1319,7 @@ export async function streamNativeSessionTurn(args: {
         break
     }
     return false
-  })
+  }, startedAtMs)
 
   signal.throwIfAborted()
   if (!terminal && completedText === undefined) {
@@ -1296,7 +1354,8 @@ export async function streamOpenAICompatTurn(args: {
   signal.throwIfAborted()
   const state = streamRunState(args.accountId, args.controller)
   if (state) state.dispatched = true
-  const res = await fetchForAccount(
+  const startedAtMs = Date.now()
+  const res = await openHermesStream(
     args.accountId,
     url,
     {
@@ -1311,9 +1370,9 @@ export async function streamOpenAICompatTurn(args: {
         model: args.model?.trim() || 'hermes-agent',
         stream: true,
         messages: [{ role: 'user', content: args.userContent }]
-      }),
-      signal
+      })
     },
+    signal,
     args.fetchImpl
   )
 
@@ -1349,8 +1408,12 @@ export async function streamOpenAICompatTurn(args: {
   }
 
   const accumulated = new HermesStreamText()
+  let terminal = false
   await readHermesStream(res.body, signal, ({ event, data }) => {
-    if (data === '[DONE]') return true
+    if (data === '[DONE]') {
+      terminal = true
+      return true
+    }
     const parsed = parseStreamEvent(data)
     const type = event === 'message' ? parsed['type'] ?? parsed['event'] : event
     if (type === 'run.failed' || type === 'error' || parsed['error']) throw streamFailure(parsed)
@@ -1365,7 +1428,10 @@ export async function streamOpenAICompatTurn(args: {
       recordApproval(state, runId || '', parsed, args.callbacks)
       return false
     }
-    if (type === 'run.completed' || type === 'done') return true
+    if (type === 'run.completed' || type === 'done') {
+      terminal = true
+      return true
+    }
     if (typeof parsed['id'] === 'string' && parsed['id']) messageId = `hermes_${parsed['id']}`
     const choices = Array.isArray(parsed['choices']) ? (parsed['choices'] as Array<Record<string, unknown>>) : []
     const delta = choices[0]?.['delta'] as Record<string, unknown> | undefined
@@ -1373,10 +1439,15 @@ export async function streamOpenAICompatTurn(args: {
       accumulated.append(delta['content'])
       args.callbacks.onDelta({ messageId, sessionId: effectiveSessionId, text: accumulated.preview(), done: false })
     }
-    return typeof choices[0]?.['finish_reason'] === 'string' && Boolean(choices[0]['finish_reason'])
-  })
+    const finished = typeof choices[0]?.['finish_reason'] === 'string' && Boolean(choices[0]['finish_reason'])
+    if (finished) terminal = true
+    return finished
+  }, startedAtMs)
 
   signal.throwIfAborted()
+  if (!terminal) {
+    throw new HermesApiError('Hermes 流式连接在运行完成前关闭', 502, 'stream_incomplete')
+  }
   const { text, media } = extractInlineDataUrlImages(accumulated.raw)
   const result = { messageId, sessionId: effectiveSessionId, text, media: media.length ? media : undefined }
   args.callbacks.onDelta({ ...result, done: true })
