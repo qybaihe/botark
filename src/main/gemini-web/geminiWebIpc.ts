@@ -17,6 +17,7 @@ import {
   deleteGeminiWebConversation,
   fetchGeminiWebConversation,
   fetchGeminiWebConversations,
+  fetchGeminiWebMedia,
   fetchGeminiWebProfile,
   GeminiWebRpcError,
   getGeminiWebAccountPrefs,
@@ -238,6 +239,15 @@ export function registerGeminiWebIpc(): void {
           if (!req.conversationId) return { ok: false, status: 400, message: 'Missing conversationId' }
           await deleteGeminiWebConversation(req.accountId, req.conversationId)
           return { ok: true, status: 200, data: { ok: true } }
+        case 'fetchMedia':
+          if (typeof req.url !== 'string' || !req.url.trim()) {
+            return { ok: false, status: 400, message: 'Missing media url' }
+          }
+          return {
+            ok: true,
+            status: 200,
+            data: await fetchGeminiWebMedia(req.accountId, req.url, req.name)
+          }
         case 'setPrefs': {
           const next = setGeminiWebAccountPrefs(req.accountId, {
             ...(req.gemId !== undefined ? { gemId: req.gemId || undefined } : {}),

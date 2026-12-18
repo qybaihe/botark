@@ -124,9 +124,9 @@ export class GeminiWebAdapter implements PlatformAdapter {
       return
     }
 
-    this.acceptTurn(turn)
     if (event.error) {
-      const failure = this.sendError(event.error.status, event.error.message, turn.acceptedAt !== undefined)
+      const wasAccepted = turn.acceptedAt !== undefined
+      const failure = this.sendError(event.error.status, event.error.message, wasAccepted)
       this.clearTurn(event.accountId, turn)
       this.emit({ type: 'typing', conversationId: turn.conversationId, accountId: event.accountId, isTyping: false })
       this.emitIdle(event.accountId)
@@ -134,6 +134,7 @@ export class GeminiWebAdapter implements PlatformAdapter {
       this.setStatus(event.accountId, statusAfterSendFailure(failure), failure.message)
       return
     }
+    this.acceptTurn(turn)
 
     const replyId = event.replyId || `geminiweb_reply_${turn.id}`
     const tools = mergeThoughtTools(replyId, event.thought, event.tools, event.done)

@@ -264,7 +264,13 @@ export function parseJsLiteral(source: string, start = 0): { value: unknown; end
         skipWs()
         if (source[i] !== ':') throw new Error('Expected colon in Gemini Web bootstrap')
         i++
-        obj[key] = parseValue()
+        const fieldValue = parseValue()
+        Object.defineProperty(obj, key, {
+          value: fieldValue,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        })
         skipWs()
         if (source[i] === ',') { i++; continue }
         if (source[i] === '}') { i++; return obj }
@@ -322,7 +328,10 @@ function parseTimestampMs(raw: unknown): number {
   return 0
 }
 
-function extractEmbeddedObject(html: string, marker: RegExp): Record<string, unknown> | undefined {
+function extractEmbeddedObject(
+  html: string,
+  marker: RegExp
+): { value?: Record<string, unknown>; raw: string } | undefined {
   marker.lastIndex = 0
   const match = marker.exec(html)
   if (!match) return undefined
@@ -330,12 +339,19 @@ function extractEmbeddedObject(html: string, marker: RegExp): Record<string, unk
   if (openBrace < 0 || openBrace - match.index > 256) return undefined
   try {
     const parsed = parseJsLiteral(html, openBrace)
-    return parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value)
-      ? parsed.value as Record<string, unknown>
-      : undefined
+    return {
+      value: parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value)
+        ? parsed.value as Record<string, unknown>
+        : undefined,
+      raw: html.slice(openBrace, parsed.end)
+    }
   } catch {
-    return undefined
+    return { raw: html.slice(openBrace, openBrace + 65_536) }
   }
+}
+
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined
 }
 
 export function extractGeminiWebInitData(html: string, limit = 32): Array<{ key?: string; data: unknown }> {
@@ -348,9 +364,10 @@ export function extractGeminiWebInitData(html: string, limit = 32): Array<{ key?
     try {
       const { value, end } = parseJsLiteral(html, brace)
       marker.lastIndex = Math.max(marker.lastIndex, end)
-      if (value && typeof value === 'object' && !Array.isArray(value) && 'data' in value) {
-        const key = nonEmptyStr((value as Record<string, unknown>).key)
-        out.push({ key, data: (value as Record<string, unknown>).data })
+      if (value && typeof value === 'object' && !Array.isArray(value) && Object.hasOwn(value, 'data')) {
+        const record = value as Record<string, unknown>
+        const key = nonEmptyStr(ownField(record, 'key'))
+        out.push({ key, data: record.data })
       }
     } catch {
       marker.lastIndex = match.index + match[0].length
@@ -367,14 +384,19 @@ export function isGeminiWebSignInHtml(html: string, finalUrl?: string): boolean 
 }
 
 export function extractGeminiWebBootstrap(html: string, sourceUrl: string = GEMINI_WEB_APP_URL): GeminiWebBootstrap {
-  const wiz = extractEmbeddedObject(html, /(?:window\.)?WIZ_global_data\s*=\s*\{?/) ?? {}
+  const wizBlock = extractEmbeddedObject(html, /(?:window\.)?WIZ_global_data\s*=\s*\{?/)
+  const wiz = wizBlock?.value
+  const fallbackSource = !wiz && wizBlock && !wizBlock.raw.includes('__proto__') ? wizBlock.raw : ''
+  const fallbackField = (field: string) => fallbackSource ? matchJsonStringField(fallbackSource, field) : undefined
   const initData = extractGeminiWebInitData(html)
-  const atToken = nonEmptyStr(wiz['SNlM0e']) ?? matchJsonStringField(html, 'SNlM0e')
-  const buildLabel = nonEmptyStr(wiz['FdrFJe']) ?? matchJsonStringField(html, 'FdrFJe')
-  const sessionId = nonEmptyStr(wiz['qNYULb']) ?? nonEmptyStr(wiz['S06Grb']) ?? matchJsonStringField(html, 'qNYULb')
-  const serverRevision = nonEmptyStr(wiz['cfb2h'])
-  const outerPath = nonEmptyStr(wiz['eptZe'])
-  const rawProfile = [wiz['opf0pb'], wiz['oPEP7c'], wiz['SDkWtc']]
+  const atToken = (wiz ? nonEmptyStr(ownField(wiz, 'SNlM0e')) : undefined) ?? fallbackField('SNlM0e')
+  const buildLabel = (wiz ? nonEmptyStr(ownField(wiz, 'FdrFJe')) : undefined) ?? fallbackField('FdrFJe')
+  const sessionId = wiz
+    ? nonEmptyStr(ownField(wiz, 'qNYULb')) ?? nonEmptyStr(ownField(wiz, 'S06Grb'))
+    : fallbackField('qNYULb')
+  const serverRevision = wiz ? nonEmptyStr(ownField(wiz, 'cfb2h')) : undefined
+  const outerPath = wiz ? nonEmptyStr(ownField(wiz, 'eptZe')) : undefined
+  const rawProfile = wiz ? [ownField(wiz, 'opf0pb'), ownField(wiz, 'oPEP7c'), ownField(wiz, 'SDkWtc')] : []
   const email = rawProfile.map(nonEmptyStr).find((s): s is string => Boolean(s && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s))) ??
     extractEmailFromHtml(html)
   const displayName = email ? email.split('@')[0] : undefined
@@ -408,7 +430,7 @@ function matchJsonStringField(html: string, field: string): string | undefined {
 }
 
 function extractEmailFromHtml(html: string): string | undefined {
-  const direct = /(?:data-email|aria-label="[^"]*?)\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/.exec(html)
+  const direct = /(?:data-email\s*=\s*["']|aria-label\s*=\s*["'][^"']*?)\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/.exec(html)
   if (direct) return direct[1]
   return undefined
 }
@@ -496,6 +518,8 @@ export type BatchexecuteEvent =
 
 const XSSI_PREFIX = ")]}'"
 const LENGTH_LINE_RE = /^[ \t]*(\d{1,9})[ \t]*\r?\n/
+const PARTIAL_LENGTH_LINE_RE = /^[ \t]*\d{0,9}[ \t]*\r?$/
+const MAX_HEADER_BUFFER_CHARS = 64
 
 export class GeminiWebBatchexecuteParser {
   private buffer = ''
@@ -526,7 +550,7 @@ export class GeminiWebBatchexecuteParser {
       if (!this.buffer) break
       const m = LENGTH_LINE_RE.exec(this.buffer)
       if (!m) {
-        if (/^[ \t]*\d{0,9}[ \t]*$/.test(this.buffer)) break
+        if (this.buffer.length <= MAX_HEADER_BUFFER_CHARS && PARTIAL_LENGTH_LINE_RE.test(this.buffer)) break
         throw new Error('Invalid Gemini Web batchexecute frame header')
       }
       const len = Number(m[1])
@@ -576,7 +600,7 @@ export class GeminiWebBatchexecuteParser {
           }
         } else if (inner === null) {
           const code = typeof envelope[5] === 'number' ? envelope[5] : 500
-          events.push({ kind: 'error', code, rpcId, message: `Gemini Web RPC ${rpcId || 'unknown'} returned no payload` })
+          events.push({ kind: 'error', code, rpcId, message: `Gemini Web RPC ${rpcId || 'unknown'} returned no payload (HTTP ${code})` })
         }
       } else if (envelope[0] === 'e' && typeof envelope[1] === 'number') {
         events.push({ kind: 'error', code: envelope[1], message: `Gemini Web batchexecute error ${envelope[1]}` })
@@ -597,16 +621,27 @@ export class GeminiWebBatchexecuteParser {
 
 // --- Media, thought, and tool extraction ---
 
-const MEDIA_HOST_RE = /(?:^|\.)(?:googleusercontent\.com|ggpht\.com|gstatic\.com|storage\.googleapis\.com)$/i
+export const GEMINI_WEB_MEDIA_HOSTS = [
+  'googleusercontent.com',
+  'ggpht.com',
+  'gstatic.com',
+  'storage.googleapis.com'
+] as const
 
-function isHttpMediaUrl(value: unknown): value is string {
-  if (typeof value !== 'string' || !/^https:\/\//i.test(value)) return false
+export function isAllowedGeminiWebMediaUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false
   try {
-    const host = new URL(value).hostname
-    return MEDIA_HOST_RE.test(host)
+    const url = new URL(rawUrl.trim())
+    if (url.protocol !== 'https:' || url.username || url.password) return false
+    const host = url.hostname.toLowerCase()
+    return GEMINI_WEB_MEDIA_HOSTS.some((domain) => matchesHostSuffix(host, domain))
   } catch {
     return false
   }
+}
+
+function isHttpMediaUrl(value: unknown): value is string {
+  return typeof value === 'string' && isAllowedGeminiWebMediaUrl(value)
 }
 
 function inferMimeFromUrl(url: string, name?: string): string {

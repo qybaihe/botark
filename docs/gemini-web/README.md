@@ -68,11 +68,21 @@ Gemini Web's frontend (`BardChatUi`) uses Google's Wiz bootstrap + `batchexecute
 4. **Acceptance, cancellation & recovery**
    - The adapter fires `onAccepted` once `StreamGenerate` acknowledges the turn; any error or
      cancellation after acceptance is surfaced as `no-reply` (`AbortError` on cancel) so
-     collaboration rooms never blindly re-send.
+     collaboration rooms never blindly re-send. Pre-acceptance errors (401/403/502) and
+     Stop-before-acceptance (499) never fire `onAccepted` and leave the prompt retryable.
    - Stop aborts the in-flight `StreamGenerate` stream. (Gemini Web has no documented standalone
      cancel RPC; closing the stream stops waiting for further chunks locally.)
    - If the stream drops mid-turn after acceptance, the client falls back to reading
-     `/app/<c_id>` history to recover the assistant reply.
+     `/app/<c_id>` history to recover the assistant reply; if a stream yields no payload at all
+     (e.g. housekeeping-only frames), the turn fails fast with a terminal 502 error instead of hanging.
+
+5. **Media proxy (`fetchMedia`)**
+   - Renderer CSP (`img-src 'self' data: blob:`) blocks direct `https:` image loads, so
+     `MediaPreview` routes Google media URLs through `geminiWeb.rpc({ action: 'fetchMedia' })`.
+   - `fetchGeminiWebMedia` downloads through the account partition's `ses.fetch` strictly limited
+     to HTTPS on `googleusercontent.com`, `ggpht.com`, `gstatic.com`, and `storage.googleapis.com`
+     (exact host or subdomain, no URL credentials, redirects re-validated on every hop) with a
+     20 MiB byte cap, returning `{ dataBase64, mimeType, filename }` for `data:`/`blob:` preview.
 
 ## Verification status (honest matrix)
 

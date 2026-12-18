@@ -142,11 +142,13 @@ const oldCookie: Cookie = {
 
 describe('Gemini Web credential import IPC & login window', () => {
   let handler: (event: unknown, request: unknown) => Promise<GeminiWebAuthStatus>
+  let rpcHandler: (event: unknown, req: unknown) => Promise<{ ok: boolean; status: number; data?: unknown; message?: string }>
   const invoke = (rawInput: unknown, accountId = 'import') => handler({}, { accountId, rawInput })
 
   beforeAll(() => {
     registerGeminiWebIpc()
     handler = handle.mock.calls.find(([channel]) => channel === GEMINI_WEB_CHANNELS.importCredentials)?.[1]
+    rpcHandler = handle.mock.calls.find(([channel]) => channel === GEMINI_WEB_CHANNELS.rpc)?.[1]
   })
 
   beforeEach(() => {
@@ -210,5 +212,32 @@ describe('Gemini Web credential import IPC & login window', () => {
     } finally {
       closeGeminiWebLoginWindow('import')
     }
+  })
+
+  it('serves fetchMedia over IPC for allowlisted Google hosts and rejects missing or disallowed URLs', async () => {
+    const rpc = rpcHandler
+    const ses = makeSession([oldCookie])
+    fromPartition.mockReturnValue(ses)
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    ses.fetch.mockResolvedValueOnce(new Response(png, { status: 200, headers: { 'content-type': 'image/png' } }))
+
+    await expect(rpc({}, { accountId: 'import', action: 'fetchMedia', url: 'https://lh3.googleusercontent.com/pic.png' }))
+      .resolves.toMatchObject({
+        ok: true,
+        status: 200,
+        data: { dataBase64: Buffer.from(png).toString('base64'), mimeType: 'image/png', filename: 'pic.png' }
+      })
+    await expect(rpc({}, { accountId: 'import', action: 'fetchMedia' }))
+      .resolves.toMatchObject({ ok: false, status: 400 })
+    await expect(rpc({}, { accountId: 'import', action: 'fetchMedia', url: 'https://evil.com/pic.png' }))
+      .resolves.toMatchObject({ ok: false, status: 400 })
+    expect(ses.fetch).toHaveBeenCalledOnce()
+  })
+
+  it('exposes geminiWeb.importCredentials in the E2E electronMock bridge', async () => {
+    const { readFileSync } = await import('node:fs')
+    const source = readFileSync(new URL('../../../tests/e2e/harness/electronMock.ts', import.meta.url), 'utf8')
+    const geminiWebBlock = source.slice(source.indexOf('geminiWeb: {'))
+    expect(geminiWebBlock).toContain("importCredentials: (req: unknown) => this.invokeIpc('bothub:gemini-web:import-credentials', req)")
   })
 })

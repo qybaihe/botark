@@ -558,6 +558,7 @@ class ElectronHarness {
       geminiWeb: {
         openLogin: (req: unknown) => this.invokeIpc('bothub:gemini-web:open-login', req),
         cancelLogin: (accountId: string) => this.invokeIpc('bothub:gemini-web:cancel-login', accountId),
+        importCredentials: (req: unknown) => this.invokeIpc('bothub:gemini-web:import-credentials', req),
         clearAuth: (accountId: string) => this.invokeIpc('bothub:gemini-web:clear-auth', accountId),
         authStatus: (accountId: string) => this.invokeIpc('bothub:gemini-web:auth-status', accountId),
         listAccounts: () => this.invokeIpc('bothub:gemini-web:list-accounts'),

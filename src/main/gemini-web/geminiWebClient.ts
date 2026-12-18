@@ -19,6 +19,7 @@ import {
   parseGoogleAuthUser
 } from '../googleFirstPartyAuth'
 import { cleanChromeUserAgentForGoogle } from '../googleOAuthUaGuard'
+import { inferMediaMime } from '../mediaMime'
 import { applyProxyToPartition } from '../muse/accountProxy'
 import { partitionForAccount } from '../webContentsViewManager'
 import {
@@ -38,6 +39,7 @@ import {
   GeminiWebBatchexecuteParser,
   GeminiWebStreamAccumulator,
   geminiWebAppUrl,
+  isAllowedGeminiWebMediaUrl,
   mergeGeminiWebCookies,
   parseGeminiWebConversation,
   parseGeminiWebConversations,
@@ -466,11 +468,16 @@ function cursorKey(accountId: string, conversationId: string): string {
   return `${accountId}:${conversationId}`
 }
 
+export function normalizeGeminiWebConversationId(conversationId: string): string {
+  const trimmed = conversationId.trim()
+  return trimmed.startsWith('c_') ? trimmed : `c_${trimmed}`
+}
+
 export async function fetchGeminiWebConversation(
   accountId: string,
   conversationId: string
 ): Promise<GeminiWebConversationTranscript> {
-  const normalizedId = conversationId.startsWith('c_') ? conversationId : `c_${conversationId}`
+  const normalizedId = normalizeGeminiWebConversationId(conversationId)
   const { bootstrap } = await fetchGeminiWebBootstrap(accountId, { conversationId: normalizedId, forceRefresh: true })
   let transcript = parseGeminiWebConversation(bootstrap.initData, normalizedId)
   if (transcript.messages.length === 0) {
@@ -497,9 +504,10 @@ export async function renameGeminiWebConversation(
   conversationId: string,
   title: string
 ): Promise<void> {
+  const normalizedId = normalizeGeminiWebConversationId(conversationId)
   await callGeminiWebRpc(accountId, {
     rpcId: GEMINI_WEB_RPC_IDS.RENAME_CONVERSATION,
-    payload: buildRenameConversationPayload(conversationId, title)
+    payload: buildRenameConversationPayload(normalizedId, title)
   })
 }
 
@@ -507,11 +515,128 @@ export async function deleteGeminiWebConversation(
   accountId: string,
   conversationId: string
 ): Promise<void> {
+  const normalizedId = normalizeGeminiWebConversationId(conversationId)
   await callGeminiWebRpc(accountId, {
     rpcId: GEMINI_WEB_RPC_IDS.DELETE_CONVERSATION,
-    payload: buildDeleteConversationPayload(conversationId)
+    payload: buildDeleteConversationPayload(normalizedId)
   })
-  sessionCursors.delete(cursorKey(accountId, conversationId))
+  sessionCursors.delete(cursorKey(accountId, normalizedId))
+}
+
+export const GEMINI_WEB_MAX_MEDIA_BYTES = 20 * 1024 * 1024
+const MAX_MEDIA_REDIRECTS = 3
+
+/**
+ * Downloads an image/file from Google's media hosts through the account's
+ * isolated partition so renderer CSP (`img-src 'self' data: blob:`) can render
+ * it from a data/blob URL without exposing cookies.
+ */
+export async function fetchGeminiWebMedia(
+  accountId: string,
+  rawUrl: string,
+  name?: string,
+  maxBytes = GEMINI_WEB_MAX_MEDIA_BYTES
+): Promise<{ dataBase64: string; mimeType: string; filename: string }> {
+  if (!isAllowedGeminiWebMediaUrl(rawUrl)) {
+    throw new GeminiWebRpcError(400, 'Unsupported Gemini Web media URL')
+  }
+  await applyProxyToPartition(accountId)
+  const ses = electronSession.fromPartition(partitionForAccount(accountId))
+  const headers = {
+    Accept: 'image/*, application/pdf, */*;q=0.8',
+    Referer: `${GEMINI_WEB_ORIGIN}/`,
+    'User-Agent': cleanChromeUserAgentForGoogle(ses.getUserAgent())
+  }
+
+  let currentUrl = rawUrl.trim()
+  let res: Response | undefined
+  const deadline = AbortSignal.timeout(RPC_TIMEOUT_MS)
+  try {
+    for (let hop = 0; hop <= MAX_MEDIA_REDIRECTS; hop++) {
+      res = await ses.fetch(currentUrl, {
+        method: 'GET',
+        credentials: 'include',
+        redirect: 'manual',
+        headers,
+        signal: deadline
+      })
+      observeServerClock(res.headers)
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location')
+        void res.body?.cancel().catch(() => undefined)
+        if (!location || hop === MAX_MEDIA_REDIRECTS) {
+          throw new GeminiWebRpcError(502, 'Too many Gemini Web media redirects')
+        }
+        let nextUrl: string
+        try {
+          nextUrl = new URL(location, currentUrl).href
+        } catch {
+          throw new GeminiWebRpcError(400, 'Invalid Gemini Web media redirect')
+        }
+        if (!isAllowedGeminiWebMediaUrl(nextUrl)) {
+          throw new GeminiWebRpcError(400, 'Gemini Web media redirected to a disallowed host')
+        }
+        currentUrl = nextUrl
+        continue
+      }
+      break
+    }
+  } catch (error) {
+    if (error instanceof GeminiWebRpcError) throw error
+    const msg = error instanceof Error && error.name === 'TimeoutError'
+      ? 'Gemini Web media download timed out'
+      : error instanceof Error ? error.message : String(error)
+    throw new GeminiWebRpcError(504, msg, 'NETWORK')
+  }
+
+  if (!res) throw new GeminiWebRpcError(502, 'Gemini Web media download failed')
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => undefined)
+    throw new GeminiWebRpcError(res.status, `Gemini Web media HTTP ${res.status}`)
+  }
+  const declaredLength = Number(res.headers.get('content-length') || 0)
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    void res.body?.cancel().catch(() => undefined)
+    throw new GeminiWebRpcError(413, 'Gemini Web media exceeds size limit')
+  }
+  if (!res.body) throw new GeminiWebRpcError(502, 'Gemini Web media returned an empty body')
+
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { value, done } = await withDeadline(reader.read(), deadline)
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        throw new GeminiWebRpcError(413, 'Gemini Web media exceeds size limit')
+      }
+      chunks.push(value)
+    }
+  } finally {
+    try {
+      void reader.cancel().catch(() => undefined)
+    } finally {
+      reader.releaseLock()
+    }
+  }
+
+  const bytes = Buffer.concat(chunks, total)
+  const lastSegment = new URL(currentUrl).pathname.split('/').pop() || ''
+  let decodedSegment = lastSegment
+  try {
+    decodedSegment = decodeURIComponent(lastSegment)
+  } catch {
+    /* keep raw segment when percent-encoding is malformed */
+  }
+  const rawSegment = decodedSegment.replace(/[\\/]/g, '').slice(0, 120)
+  const filename = (name?.trim().replace(/[\\/]/g, '').slice(0, 120)) || rawSegment || 'gemini-media'
+  const headerMime = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
+  const safeHeaderMime = headerMime && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(headerMime) ? headerMime : undefined
+  const mimeType = inferMediaMime({ headerMime: safeHeaderMime, nameOrPath: filename, bytes })
+  return { dataBase64: bytes.toString('base64'), mimeType, filename }
 }
 
 export interface SendGeminiWebMessageParams {
@@ -538,8 +663,7 @@ export async function sendAndStreamGeminiWebMessage(
   cancelGeminiWebRun(accountId)
 
   const controller = new AbortController()
-  let sessionId = params.sessionId?.trim() || ''
-  if (sessionId && !sessionId.startsWith('c_')) sessionId = `c_${sessionId}`
+  const sessionId = params.sessionId?.trim() ? normalizeGeminiWebConversationId(params.sessionId) : ''
 
   const run: ActiveRun = {
     controller,
@@ -595,7 +719,7 @@ export async function sendAndStreamGeminiWebMessage(
       accountId,
       messageId,
       activityCode: 'thinking',
-      activityText: 'Sending to Gemini Web…',
+      activityText: null,
       busy: true
     })
 
@@ -739,15 +863,21 @@ async function consumeGeminiWebStream(opts: {
     })
   }
 
+  let recoveryAttempted = false
+
+  const toStreamRpcError = (event: Extract<import('./geminiWebProtocol').BatchexecuteEvent, { kind: 'error' }>): GeminiWebRpcError => {
+    const status = event.code === 16 || event.code === 401 ? 401
+      : event.code === 7 || event.code === 403 ? 403
+        : event.code === 8 || event.code === 429 ? 429 : 502
+    if (status === 401 || status === 403) invalidateGeminiWebBootstrap(accountId)
+    return new GeminiWebRpcError(status, event.message)
+  }
+
   const handleChunk = (chunk: string) => {
     for (const event of parser.push(chunk)) {
       overallSignal.throwIfAborted()
       if (event.kind === 'error') {
-        const status = event.code === 16 || event.code === 401 ? 401
-          : event.code === 7 || event.code === 403 ? 403
-            : event.code === 8 || event.code === 429 ? 429 : 502
-        if (status === 401 || status === 403) invalidateGeminiWebBootstrap(accountId)
-        throw new GeminiWebRpcError(status, event.message)
+        throw toStreamRpcError(event)
       }
       accumulator.push(event.payload)
       markAccepted(run.sessionId || accumulator.snapshot(false)?.conversationId || '')
@@ -765,29 +895,41 @@ async function consumeGeminiWebStream(opts: {
         const tail = decoder.decode()
         if (tail) handleChunk(tail)
         for (const event of parser.finish()) {
-          if (event.kind === 'error') throw new GeminiWebRpcError(502, event.message)
+          if (event.kind === 'error') throw toStreamRpcError(event)
           accumulator.push(event.payload)
         }
         break
       }
       if (value) handleChunk(decoder.decode(value, { stream: true }))
     }
-    markAccepted(run.sessionId || '')
     const finalSnap = accumulator.snapshot(true)
-    if (!finalSnap || (!finalSnap.text && !finalSnap.media.length && !finalSnap.tools.length)) {
+    const hasFinalContent = Boolean(finalSnap && (finalSnap.text || finalSnap.media.length > 0 || finalSnap.tools.length > 0))
+    if (!hasFinalContent) {
+      recoveryAttempted = true
       const recovered = await recoverGeminiWebReplyFromHistory(accountId, conversationId, messageId, run.sessionId, opts.promptText, overallSignal)
       if (recovered) {
+        markAccepted(run.sessionId || '')
         onEvent(recovered)
         return
       }
+      if (!finalSnap || (!finalSnap.conversationId && !finalSnap.text && !finalSnap.media.length && !finalSnap.tools.length)) {
+        const emptyError = new GeminiWebRpcError(502, 'Gemini Web returned no StreamGenerate payload')
+        if (!accepted) throw emptyError
+        onEvent({
+          type: 'stream', accountId, conversationId, sessionId: run.sessionId, messageId,
+          text: '', done: true, error: { status: emptyError.status, message: emptyError.message }
+        })
+        return
+      }
     }
+    markAccepted(run.sessionId || '')
     publish(true)
   } catch (error) {
     if (signal.aborted) throw error
     if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403 || error.status === 429)) {
       throw error
     }
-    if (accepted && run.sessionId) {
+    if (accepted && run.sessionId && !recoveryAttempted) {
       const recovered = await recoverGeminiWebReplyFromHistory(accountId, conversationId, messageId, run.sessionId, opts.promptText, signal)
         .catch(() => null)
       if (recovered) {

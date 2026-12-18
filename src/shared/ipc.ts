@@ -2181,10 +2181,13 @@ export interface GeminiWebRpcRequest {
     | 'getConversation'
     | 'renameConversation'
     | 'deleteConversation'
+    | 'fetchMedia'
     | 'setPrefs'
   pageSize?: number
   conversationId?: string
   title?: string
+  url?: string
+  name?: string
   gemId?: string
   gemName?: string
 }

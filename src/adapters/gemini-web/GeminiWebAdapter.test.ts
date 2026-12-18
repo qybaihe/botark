@@ -199,4 +199,58 @@ describe('GeminiWebAdapter', () => {
     expect(received).toEqual(expect.arrayContaining(['a:reply-for-a', 'b:reply-for-b']))
     expect(received).toHaveLength(2)
   })
+
+  it.each([401, 403])('does not fire onAccepted on pre-acceptance stream HTTP %i and flips account to error', async (status) => {
+    const adapter = new GeminiWebAdapter()
+    bridge.sendMessage.mockImplementationOnce(async (req: GeminiWebSendRequest) => {
+      queueMicrotask(() => {
+        emitMain({
+          type: 'stream', accountId: req.accountId, messageId: req.clientMessageId!,
+          text: '', done: true,
+          error: { status, message: `Gemini Web RPC hNvQHb returned no payload (HTTP ${status})` }
+        } as GeminiWebMainEvent)
+      })
+      return { ok: true as const, sessionId: '', messageId: req.clientMessageId! }
+    })
+    const onAccepted = vi.fn()
+    await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Hi', onAccepted }))
+      .rejects.toMatchObject({ code: 'not-connected' })
+    expect(onAccepted).not.toHaveBeenCalled()
+    expect(adapter.getStatus('a')).toBe('error')
+  })
+
+  it('treats Stop-before-acceptance (499) as pre-acceptance AbortError without firing onAccepted or no-reply', async () => {
+    const adapter = new GeminiWebAdapter()
+    bridge.sendMessage.mockImplementationOnce(async (req: GeminiWebSendRequest) => {
+      queueMicrotask(() => {
+        emitMain({
+          type: 'stream', accountId: req.accountId, messageId: req.clientMessageId!,
+          text: '', done: true, error: { status: 499, message: 'Gemini Web turn cancelled' }
+        } as GeminiWebMainEvent)
+      })
+      return { ok: true as const, sessionId: '', messageId: req.clientMessageId! }
+    })
+    const onAccepted = vi.fn()
+    await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Hi', onAccepted }))
+      .rejects.toMatchObject({ name: 'AbortError', code: 'network' })
+    expect(onAccepted).not.toHaveBeenCalled()
+  })
+
+  it('still classifies 499 after acceptance as no-reply with a single onAccepted', async () => {
+    const adapter = new GeminiWebAdapter()
+    bridge.sendMessage.mockImplementationOnce(async (req: GeminiWebSendRequest) => {
+      queueMicrotask(() => {
+        emitMain({ type: 'accepted', accountId: req.accountId, sessionId: 'c_1', messageId: req.clientMessageId! })
+        emitMain({
+          type: 'stream', accountId: req.accountId, sessionId: 'c_1', messageId: req.clientMessageId!,
+          text: '', done: true, error: { status: 499, message: 'Gemini Web turn cancelled' }
+        } as GeminiWebMainEvent)
+      })
+      return { ok: true as const, sessionId: 'c_1', messageId: req.clientMessageId! }
+    })
+    const onAccepted = vi.fn()
+    await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Hi', onAccepted }))
+      .rejects.toMatchObject({ name: 'AbortError', code: 'no-reply' })
+    expect(onAccepted).toHaveBeenCalledOnce()
+  })
 })

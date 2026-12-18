@@ -16,6 +16,7 @@ import {
   GeminiWebStreamAccumulator,
   geminiWebAppUrl,
   geminiWebAuthUserFromUrl,
+  isAllowedGeminiWebMediaUrl,
   isAllowedGeminiWebUrl,
   isGeminiWebAppUrl,
   parseGeminiWebConversation,
@@ -353,5 +354,88 @@ describe('Gemini Web conversation list & history normalization', () => {
     expect(transcript.messages).toHaveLength(1)
     expect(transcript.messages[0]).toMatchObject({ id: 'r_pending', role: 'user', text: 'Unanswered prompt' })
     expect(transcript.lastTurn).toEqual({ conversationId: 'c_pending', responseId: 'r_pending', candidateId: '' })
+  })
+})
+
+describe('PR #146 review regressions (protocol)', () => {
+  it('does not mutate prototypes or read inherited __proto__ fields from WIZ_global_data or AF_initDataCallback', () => {
+    const { value } = parseJsLiteral('{"__proto__": {"SNlM0e": "injected-token", "polluted": true}, "safe": 1}')
+    expect(Object.getPrototypeOf(value)).toBe(Object.prototype)
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+    expect(Object.hasOwn(value as object, '__proto__')).toBe(true)
+
+    const injected = extractGeminiWebBootstrap(
+      '<script>WIZ_global_data = {"__proto__": {"SNlM0e": "injected-token", "opf0pb": "evil@example.com"}};</script>'
+    )
+    expect(injected.signedIn).toBe(false)
+    expect(injected.atToken).toBeUndefined()
+    expect(injected.profile.email).toBeUndefined()
+
+    const initData = extractGeminiWebInitData(
+      "<script>AF_initDataCallback({key: 'ds:1', __proto__: {data: [['injected']]}, safe: 1});</script>"
+    )
+    expect(initData).toEqual([])
+  })
+
+  it('extracts account email from data-email and single/double-quoted aria-label attributes', () => {
+    const wiz = '<script>WIZ_global_data = {"SNlM0e":"tok"};</script>'
+    expect(extractGeminiWebBootstrap(`${wiz}<div data-email="alice@example.com"></div>`).profile).toMatchObject({
+      email: 'alice@example.com', displayName: 'alice'
+    })
+    expect(extractGeminiWebBootstrap(`${wiz}<div data-email='bob@example.com'></div>`).profile).toMatchObject({
+      email: 'bob@example.com', displayName: 'bob'
+    })
+    expect(extractGeminiWebBootstrap(`${wiz}<div aria-label="Google Account: carol@example.com"></div>`).profile).toMatchObject({
+      email: 'carol@example.com', displayName: 'carol'
+    })
+  })
+
+  it('accepts CRLF batchexecute frames split between \\r and \\n and caps incomplete header buffering', () => {
+    const payload = [[[['c_crlf', 'r_1', 'rc_1']], ['ok']]]
+    const rows = [['wrb.fr', 'hNvQHb', JSON.stringify(payload), null]]
+    const json = JSON.stringify(rows)
+    const wire = `)]}'\r\n${json.length}\r\n${json}\r\n`
+    const expected = [{ kind: 'rpc', rpcId: 'hNvQHb', payload }]
+    for (let split = 0; split <= wire.length; split++) {
+      const parser = new GeminiWebBatchexecuteParser()
+      const events = [...parser.push(wire.slice(0, split)), ...parser.push(wire.slice(split)), ...parser.finish()]
+      expect(events).toEqual(expected)
+    }
+
+    const unbounded = new GeminiWebBatchexecuteParser()
+    expect(() => unbounded.push(")]}'\n12" + ' '.repeat(80))).toThrow('Invalid Gemini Web batchexecute frame header')
+  })
+
+  it('includes the HTTP status code in null-payload wrb.fr errors', () => {
+    const parser = new GeminiWebBatchexecuteParser()
+    const events = parser.push(`)]}'\n${encodeBatchexecuteChunk([['wrb.fr', 'hNvQHb', null, null, null, 401]])}`)
+    expect(events).toEqual([
+      { kind: 'error', code: 401, rpcId: 'hNvQHb', message: 'Gemini Web RPC hNvQHb returned no payload (HTTP 401)' }
+    ])
+  })
+
+  it('restricts Gemini Web media URLs to https on exact or subdomain Google media hosts without credentials', () => {
+    for (const url of [
+      'https://lh3.googleusercontent.com/abc=png',
+      'https://googleusercontent.com/abc',
+      'https://lh3.ggpht.com/abc',
+      'https://www.gstatic.com/gemini/a.png',
+      'https://storage.googleapis.com/bucket/generated.png'
+    ]) {
+      expect(isAllowedGeminiWebMediaUrl(url)).toBe(true)
+    }
+    for (const url of [
+      'http://lh3.googleusercontent.com/abc',
+      'https://googleusercontent.com.evil.com/abc',
+      'https://evilgoogleusercontent.com/abc',
+      'https://storage.googleapis.com.evil.org/a.png',
+      'https://user:pass@lh3.googleusercontent.com/abc',
+      'https://gemini.google.com/app',
+      'https://example.com/image.png',
+      'javascript:alert(1)',
+      ''
+    ]) {
+      expect(isAllowedGeminiWebMediaUrl(url)).toBe(false)
+    }
   })
 })

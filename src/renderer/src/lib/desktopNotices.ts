@@ -83,6 +83,7 @@ export const desktopNotices: Record<string, string> = {
   "Google Gemini API Key · 多模态流式对话、搜索引用与本地会话历史": "Google Gemini API Key · Multimodal streaming chat, search citations, and local chat history",
   "Gemini 网页版 · Google 账号登录、Gems 自定义应用、关联服务与云端会话": "Gemini Web · Google sign-in, Gems (custom apps), linked services, and cloud conversations",
   "Gemini 网页版拒绝验证 Google 会话（HTTP {0}）。": "Gemini Web refused to verify the Google session (HTTP {0}).",
+  "Gemini 网页版拒绝验证 Google 会话（HTTP {0}）。 当前缺少 SID / __Secure-1PSID 会话 Cookie：如果使用粘贴导入，请在浏览器开发者工具 Network 面板复制请求的 Cookie 标头或「Copy as cURL」（不要只复制 document.cookie）。": "Gemini Web refused to verify the Google session (HTTP {0}). Session cookies (SID / __Secure-1PSID) are missing: if you pasted credentials, copy the request's Cookie header or Copy as cURL from your browser's Network panel (copying document.cookie alone is not enough).",
   "未找到 Google 登录 Cookie（SAPISID）。": "No Google sign-in cookie (SAPISID) was found.",
   "无法读取 Gemini 网页版的 Google 会话。请重试。": "Could not read the Gemini Web Google session. Please try again.",
   "无法保存 Gemini 网页版的 Google 账号索引。请重试。": "Could not save the Gemini Web Google account index. Please try again.",

@@ -267,7 +267,7 @@ export interface AntigravityBridge {
 export interface GeminiWebBridge {
   openLogin(request: GeminiWebOpenLoginRequest): Promise<GeminiWebAuthStatus>
   cancelLogin(accountId: string): Promise<void>
-  importCredentials?(request: GeminiWebImportCredentialsRequest): Promise<GeminiWebAuthStatus>
+  importCredentials(request: GeminiWebImportCredentialsRequest): Promise<GeminiWebAuthStatus>
   clearAuth(accountId: string): Promise<{ signedIn: false }>
   authStatus(accountId: string): Promise<GeminiWebAuthStatus>
   listAccounts(): Promise<string[]>
