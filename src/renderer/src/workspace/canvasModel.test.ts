@@ -705,6 +705,78 @@ describe('memoizeWorkspaceSelector', () => {
     const renamedBot = selector({ bots: [{ ...bots[0]!, name: 'Renamed Muse' }, bots[1]!], messages: { muse: [msg] }, rooms: [] })
     expect(renamedBot.find((i) => i.id === 'doc:m1')?.authorName).toBe('Renamed Muse')
   })
+
+  it('tracks nearest headings across multiple fences, empty fences, and CRLF and preserves equal-timestamp order', () => {
+    const doc = [
+      '# Alpha',
+      '',
+      '```ts',
+      'const a = 1',
+      '```',
+      '',
+      '## ![]()',
+      '',
+      '```py',
+      '# comment title',
+      'print(1)',
+      '```',
+      '',
+      '```',
+      '```',
+      '',
+      '### Beta',
+      '',
+      '~~~js',
+      'const b = 2',
+      '~~~'
+    ].join('\r\n')
+    const items = collectArtifacts({
+      bots: [bot('muse')],
+      messages: { muse: [chatMessage('m1', 'muse', 'bot', doc, 100)] },
+      rooms: []
+    })
+    expect(items.filter((i) => i.kind === 'code').map((i) => [i.id, i.title])).toEqual([
+      ['code:m1:0', 'Alpha'],
+      ['code:m1:1', 'comment title'],
+      ['code:m1:3', 'Beta']
+    ])
+
+    const tieMessages = {
+      a: [chatMessage('a1', 'a', 'bot', '# Doc A\n\n- item', 500), chatMessage('a2', 'a', 'bot', '# Doc A2\n\n- item', 500)],
+      b: [chatMessage('b1', 'b', 'bot', '# Doc B\n\n- item', 500)]
+    }
+    const bots = [bot('a'), bot('b')]
+    const first = collectArtifacts({ bots, messages: tieMessages, rooms: [] })
+    const afterStream = collectArtifacts({
+      bots,
+      messages: { ...tieMessages, c: [chatMessage('c1', 'c', 'bot', 'partial', 100)] },
+      rooms: []
+    })
+    expect(afterStream.map((i) => i.id)).toEqual(first.map((i) => i.id))
+  })
+
+  it('invalidates per-bot and per-room NeedsYou caches when metadata or errors change', () => {
+    const bots = [bot('muse', { unread: 1 }), bot('dot')]
+    const rooms = [room({ id: 'r1', messages: [{ id: 'f1', author: 'Dot', authorBotId: 'dot', text: '[FINAL]\n# Done', createdAt: 200 }] })]
+    const messages = {
+      muse: [chatMessage('m1', 'muse', 'bot', '## Summary\n\n- **ok**', 100)],
+      dot: [chatMessage('d1', 'dot', 'bot', 'streaming', 300)]
+    }
+    const input = { bots, accounts: {}, messages, rooms, roomErrors: {} }
+    expect(collectNeedsYou(input).map((i) => i.id)).toEqual(['unread:muse', 'final:r1:f1'])
+
+    const renamed = collectNeedsYou({ ...input, bots: [{ ...bots[0]!, name: 'Renamed', unread: 0 }, bots[1]!] })
+    expect(renamed.map((i) => i.id)).toEqual(['final:r1:f1'])
+
+    const roomResolved = collectNeedsYou({
+      ...input,
+      rooms: [{ ...rooms[0]!, messages: [...rooms[0]!.messages, { id: 'h2', author: 'User', text: 'next round', createdAt: 400 }] }]
+    })
+    expect(roomResolved.map((i) => i.id)).toEqual(['unread:muse'])
+
+    const roomFailed = collectNeedsYou({ ...input, roomErrors: { r1: '  disconnected  ' } })
+    expect(roomFailed.find((i) => i.id === 'room-error:r1')?.detail).toBe('disconnected')
+  })
 })
 
 describe('canvas graft edge cases', () => {

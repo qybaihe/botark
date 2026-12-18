@@ -182,6 +182,30 @@ describe('history normalizers', () => {
     vi.restoreAllMocks()
   })
 
+  it('synthesizes Orca timestamps across long mixed dated and undated histories in one pass', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(500_000)
+    const rows = [
+      { id: 'pre_0', role: 'user', text: 'before anchor 0' },
+      { id: 'pre_1', role: 'assistant', text: 'before anchor 1' },
+      { id: 'anchor', role: 'assistant', text: 'anchor', createdAt: 100_000 },
+      ...Array.from({ length: 2_000 }, (_, i) => ({ id: `u_${i}`, role: 'user' as const, text: `undated ${i}` })),
+      { id: 'dated_later', role: 'assistant', text: 'real later', createdAt: 900_000 },
+      { id: 'after_later', role: 'user', text: 'after real' }
+    ]
+    const messages = orcaHistory(rows, botId, accountId)!
+    expect(messages).toHaveLength(rows.length)
+    expect(messages[0]!.createdAt).toBe(98_000)
+    expect(messages[1]!.createdAt).toBe(99_000)
+    expect(messages[2]!.createdAt).toBe(100_000)
+    expect(messages[3]!.createdAt).toBe(101_000)
+    for (let i = 402; i <= 2_002; i++) {
+      expect(messages[i]!.createdAt).toBe(500_000)
+    }
+    expect(messages[2_003]!.createdAt).toBe(900_000)
+    expect(messages[2_004]!.createdAt).toBe(500_000)
+    vi.restoreAllMocks()
+  })
+
   it('reconciles Orca sliding-window history so repeated "ok" messages never collide or duplicate', () => {
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(10_000)
     const sessionId = 'chat-home'

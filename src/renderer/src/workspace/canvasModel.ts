@@ -189,8 +189,21 @@ function compareStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
+const PREVIEW_CACHE_LIMIT = 512
+let previewCacheCurrent = new Map<string, string>()
+let previewCachePrevious = new Map<string, string>()
+
 export function stripMarkdownForPreview(markdown: string): string {
-  return markdown
+  const hit = previewCacheCurrent.get(markdown) ?? previewCachePrevious.get(markdown)
+  if (hit !== undefined) {
+    if (!previewCacheCurrent.has(markdown)) previewCacheCurrent.set(markdown, hit)
+    return hit
+  }
+  if (previewCacheCurrent.size >= PREVIEW_CACHE_LIMIT) {
+    previewCachePrevious = previewCacheCurrent
+    previewCacheCurrent = new Map()
+  }
+  const stripped = markdown
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/~~~[\s\S]*?~~~/g, ' ')
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
@@ -208,6 +221,8 @@ export function stripMarkdownForPreview(markdown: string): string {
     .replace(/\|/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+  previewCacheCurrent.set(markdown, stripped)
+  return stripped
 }
 
 function snippet(text: string, maxLength = SNIPPET_LENGTH): string | undefined {
@@ -240,6 +255,7 @@ function cleanInlineMarkdown(text: string): string {
 }
 
 function scanFences(text: string): ScannedFence[] {
+  if (!text.includes('```') && !text.includes('~~~')) return []
   const parts = text.split(/(\r?\n)/)
   const fences: ScannedFence[] = []
   let offset = 0
@@ -291,8 +307,7 @@ function scanFences(text: string): ScannedFence[] {
   return fences
 }
 
-function stripFencedCodeBlocks(text: string): string {
-  const fences = scanFences(text)
+function stripFencedCodeBlocks(text: string, fences: ScannedFence[] = scanFences(text)): string {
   if (!fences.length) return text
   let result = ''
   let cursor = 0
@@ -303,20 +318,24 @@ function stripFencedCodeBlocks(text: string): string {
   return result + text.slice(cursor)
 }
 
-export function extractFirstHeading(text: string): string | undefined {
+function extractHtmlHeading(text: string): string | undefined {
   const htmlTitle = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(text) ?? /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(text)
-  if (htmlTitle) {
-    const cleaned = cleanInlineMarkdown(stripHtml(htmlTitle[1]!))
-    if (cleaned) return cleaned
-  }
-  const prose = stripFencedCodeBlocks(text)
+  if (!htmlTitle) return undefined
+  return cleanInlineMarkdown(stripHtml(htmlTitle[1]!)) || undefined
+}
+
+function extractProseHeading(prose: string): string | undefined {
   const match = /^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/m.exec(prose)
   if (!match) return undefined
   return cleanInlineMarkdown(match[1]!) || undefined
 }
 
-function firstMeaningfulLine(text: string): string | undefined {
-  for (const rawLine of stripFencedCodeBlocks(text).split(/\r?\n/)) {
+export function extractFirstHeading(text: string): string | undefined {
+  return extractHtmlHeading(text) ?? extractProseHeading(stripFencedCodeBlocks(text))
+}
+
+function firstMeaningfulLine(text: string, fences?: ScannedFence[]): string | undefined {
+  for (const rawLine of stripFencedCodeBlocks(text, fences).split(/\r?\n/)) {
     const trimmed = rawLine.trim()
     if (!trimmed || /^(-{3,}|\*{3,}|_{3,})$/.test(trimmed) || /^[|\s:-]+$/.test(trimmed)) continue
     const stripped = trimmed
@@ -330,13 +349,14 @@ function firstMeaningfulLine(text: string): string | undefined {
   return undefined
 }
 
-function deriveTitle(text: string, fallback: string): string {
-  const heading = extractFirstHeading(text) ?? firstMeaningfulLine(text) ?? fallback
+function deriveTitle(text: string, fallback: string, fences?: ScannedFence[]): string {
+  const prose = stripFencedCodeBlocks(text, fences)
+  const heading = extractHtmlHeading(text) ?? extractProseHeading(prose) ?? firstMeaningfulLine(prose, []) ?? fallback
   return heading.length > 80 ? `${heading.slice(0, 79).trimEnd()}…` : heading
 }
 
-function isSubstantialMarkdown(text: string): boolean {
-  const prose = stripFencedCodeBlocks(text).trim()
+function isSubstantialMarkdown(text: string, fences?: ScannedFence[]): boolean {
+  const prose = stripFencedCodeBlocks(text, fences).trim()
   if (prose.length < 200) return false
   return (
     /^#{1,6}[ \t]+\S/m.test(prose) ||
@@ -376,9 +396,183 @@ function isSupersededDirectTurn(recent: readonly ChatMessage[], failedIndex: num
   return false
 }
 
+const NO_CHAT_MESSAGES: ChatMessage[] = []
+
+interface CachedBotNeedsYou {
+  botId: string
+  name: string
+  unread: number
+  activeAccountId: string
+  platformId: PlatformId
+  items: NeedsYouItem[]
+}
+
+const botNeedsYouCache = new WeakMap<ChatMessage[], CachedBotNeedsYou>()
+
+function collectBotNeedsYou(bot: Bot, chatMessages: ChatMessage[]): NeedsYouItem[] {
+  const cached = botNeedsYouCache.get(chatMessages)
+  if (
+    cached &&
+    cached.botId === bot.id &&
+    cached.name === bot.name &&
+    cached.unread === bot.unread &&
+    cached.activeAccountId === bot.activeAccountId &&
+    cached.platformId === bot.platformId
+  ) {
+    return cached.items
+  }
+  const items: NeedsYouItem[] = []
+  const recent = chatMessages.slice(-DIRECT_SCAN_LIMIT)
+  let latestActiveFailure: ChatMessage | undefined
+  for (let i = 0; i < recent.length; i++) {
+    const message = recent[i]!
+    if (message.role !== 'user' || (message.delivery !== 'failed' && message.delivery !== 'no-reply')) continue
+    if (isSupersededDirectTurn(recent, i)) continue
+    latestActiveFailure = message
+  }
+  if (latestActiveFailure && (latestActiveFailure.delivery === 'failed' || latestActiveFailure.delivery === 'no-reply')) {
+    const kind = latestActiveFailure.delivery
+    const preview = snippet(latestActiveFailure.text)
+    const detail = [latestActiveFailure.error, preview].filter(Boolean).join(' · ')
+    items.push({
+      id: `${kind}:${latestActiveFailure.id}`,
+      kind,
+      priority: kind === 'failed' ? 1 : 2,
+      title: kind === 'failed' ? 'Message not sent' : 'Delivered, but no reply',
+      ...(detail ? { detail } : {}),
+      at: latestActiveFailure.createdAt,
+      botId: bot.id,
+      messageId: latestActiveFailure.id,
+      accountId: latestActiveFailure.accountId,
+      platformId: bot.platformId
+    })
+  } else if (bot.unread > 0) {
+    const latestBotMessage = chatMessages.findLast((message) => message.role === 'bot')
+    const detail = latestBotMessage
+      ? messagePreview(latestBotMessage.text, latestBotMessage.media)
+      : `${bot.unread} unread`
+    items.push({
+      id: `unread:${bot.id}`,
+      kind: 'unread',
+      priority: 3,
+      title: bot.name,
+      ...(detail ? { detail } : {}),
+      at: latestBotMessage?.createdAt ?? 0,
+      botId: bot.id,
+      ...(latestBotMessage ? { messageId: latestBotMessage.id } : {}),
+      accountId: bot.activeAccountId,
+      platformId: bot.platformId
+    })
+  }
+  botNeedsYouCache.set(chatMessages, {
+    botId: bot.id,
+    name: bot.name,
+    unread: bot.unread,
+    activeAccountId: bot.activeAccountId,
+    platformId: bot.platformId,
+    items
+  })
+  return items
+}
+
+interface CachedRoomNeedsYou {
+  messages: CollabRoom['messages']
+  members: CollabRoom['members']
+  coordinatorId: string | undefined
+  finalId: string | undefined
+  title: string
+  createdAt: number | undefined
+  error: string | undefined
+  items: NeedsYouItem[]
+}
+
+const roomNeedsYouCache = new WeakMap<CollabRoom, CachedRoomNeedsYou>()
+
+function collectRoomNeedsYou(room: CollabRoom, roomError: string | undefined): NeedsYouItem[] {
+  const cached = roomNeedsYouCache.get(room)
+  if (
+    cached &&
+    cached.messages === room.messages &&
+    cached.members === room.members &&
+    cached.coordinatorId === room.coordinatorId &&
+    cached.finalId === room.finalId &&
+    cached.title === room.title &&
+    cached.createdAt === room.createdAt &&
+    cached.error === roomError
+  ) {
+    return cached.items
+  }
+  const items: NeedsYouItem[] = []
+  const noticeIndex = room.messages.findLastIndex((message) => message.notice === true)
+  const latestNotice = noticeIndex >= 0 ? room.messages[noticeIndex] : undefined
+  if (roomError) {
+    const at = latestNotice?.createdAt ?? room.messages.at(-1)?.createdAt ?? room.createdAt ?? 0
+    items.push({
+      id: `room-error:${room.id}`,
+      kind: 'room-error',
+      priority: 2,
+      title: room.title,
+      detail: roomError,
+      at,
+      roomId: room.id,
+      ...(latestNotice ? { messageId: latestNotice.id } : {})
+    })
+  } else if (latestNotice && noticeIndex >= 0) {
+    const resolvedLater = room.messages
+      .slice(noticeIndex + 1)
+      .some((message) => isHumanRoomMessage(message) || isRoomFinalDeliverable(room, message))
+    if (!resolvedLater) {
+      items.push({
+        id: `room-error:${room.id}`,
+        kind: 'room-error',
+        priority: 2,
+        title: room.title,
+        detail: latestNotice.text,
+        at: latestNotice.createdAt ?? 0,
+        roomId: room.id,
+        messageId: latestNotice.id
+      })
+    }
+  }
+
+  const lastHumanIndex = room.messages.findLastIndex(isHumanRoomMessage)
+  const finalIndex = room.messages.findLastIndex((message) => isRoomFinalDeliverable(room, message))
+  if (finalIndex >= 0) {
+    const finalMessage = room.messages[finalIndex]!
+    const belongsToCurrentRound = room.finalId === finalMessage.id || finalIndex > lastHumanIndex
+    if (belongsToCurrentRound) {
+      const body = stripFinalPrefix(finalMessage.text).trim()
+      const author = room.members.find((member) => member.botId === finalMessage.authorBotId)
+      const detail = messagePreview(body, finalMessage.media)
+      items.push({
+        id: `final:${room.id}:${finalMessage.id}`,
+        kind: 'final',
+        priority: 4,
+        title: deriveTitle(body, room.title),
+        ...(detail ? { detail } : {}),
+        at: finalMessage.createdAt ?? 0,
+        roomId: room.id,
+        messageId: finalMessage.id,
+        ...(finalMessage.authorBotId ? { botId: finalMessage.authorBotId } : {}),
+        ...(author ? { platformId: author.platform } : {})
+      })
+    }
+  }
+  roomNeedsYouCache.set(room, {
+    messages: room.messages,
+    members: room.members,
+    coordinatorId: room.coordinatorId,
+    finalId: room.finalId,
+    title: room.title,
+    createdAt: room.createdAt,
+    error: roomError,
+    items
+  })
+  return items
+}
+
 export function collectNeedsYou(input: CollectNeedsYouInput): NeedsYouItem[] {
   const items: NeedsYouItem[] = []
-  const botsWithActiveFailure = new Set<string>()
   const seenApprovals = new Set<string>()
 
   for (const entry of input.approvals ?? []) {
@@ -404,111 +598,11 @@ export function collectNeedsYou(input: CollectNeedsYouInput): NeedsYouItem[] {
   }
 
   for (const bot of input.bots) {
-    const chatMessages = input.messages[bot.id] ?? []
-    const recent = chatMessages.slice(-DIRECT_SCAN_LIMIT)
-    let latestActiveFailure: ChatMessage | undefined
-    for (let i = 0; i < recent.length; i++) {
-      const message = recent[i]!
-      if (message.role !== 'user' || (message.delivery !== 'failed' && message.delivery !== 'no-reply')) continue
-      if (isSupersededDirectTurn(recent, i)) continue
-      latestActiveFailure = message
-    }
-    if (latestActiveFailure && (latestActiveFailure.delivery === 'failed' || latestActiveFailure.delivery === 'no-reply')) {
-      const kind = latestActiveFailure.delivery
-      const preview = snippet(latestActiveFailure.text)
-      const detail = [latestActiveFailure.error, preview].filter(Boolean).join(' · ')
-      items.push({
-        id: `${kind}:${latestActiveFailure.id}`,
-        kind,
-        priority: kind === 'failed' ? 1 : 2,
-        title: kind === 'failed' ? 'Message not sent' : 'Delivered, but no reply',
-        ...(detail ? { detail } : {}),
-        at: latestActiveFailure.createdAt,
-        botId: bot.id,
-        messageId: latestActiveFailure.id,
-        accountId: latestActiveFailure.accountId,
-        platformId: bot.platformId
-      })
-      botsWithActiveFailure.add(bot.id)
-    }
-
-    if (bot.unread > 0 && !botsWithActiveFailure.has(bot.id)) {
-      const latestBotMessage = chatMessages.findLast((message) => message.role === 'bot')
-      const detail = latestBotMessage
-        ? messagePreview(latestBotMessage.text, latestBotMessage.media)
-        : `${bot.unread} unread`
-      items.push({
-        id: `unread:${bot.id}`,
-        kind: 'unread',
-        priority: 3,
-        title: bot.name,
-        ...(detail ? { detail } : {}),
-        at: latestBotMessage?.createdAt ?? 0,
-        botId: bot.id,
-        ...(latestBotMessage ? { messageId: latestBotMessage.id } : {}),
-        accountId: bot.activeAccountId,
-        platformId: bot.platformId
-      })
-    }
+    for (const item of collectBotNeedsYou(bot, input.messages[bot.id] ?? NO_CHAT_MESSAGES)) items.push(item)
   }
 
   for (const room of input.rooms) {
-    const noticeIndex = room.messages.findLastIndex((message) => message.notice === true)
-    const latestNotice = noticeIndex >= 0 ? room.messages[noticeIndex] : undefined
-    const roomError = input.roomErrors[room.id]?.trim()
-    if (roomError) {
-      const at = latestNotice?.createdAt ?? room.messages.at(-1)?.createdAt ?? room.createdAt ?? 0
-      items.push({
-        id: `room-error:${room.id}`,
-        kind: 'room-error',
-        priority: 2,
-        title: room.title,
-        detail: roomError,
-        at,
-        roomId: room.id,
-        ...(latestNotice ? { messageId: latestNotice.id } : {})
-      })
-    } else if (latestNotice && noticeIndex >= 0) {
-      const resolvedLater = room.messages
-        .slice(noticeIndex + 1)
-        .some((message) => isHumanRoomMessage(message) || isRoomFinalDeliverable(room, message))
-      if (!resolvedLater) {
-        items.push({
-          id: `room-error:${room.id}`,
-          kind: 'room-error',
-          priority: 2,
-          title: room.title,
-          detail: latestNotice.text,
-          at: latestNotice.createdAt ?? 0,
-          roomId: room.id,
-          messageId: latestNotice.id
-        })
-      }
-    }
-
-    const lastHumanIndex = room.messages.findLastIndex(isHumanRoomMessage)
-    const finalIndex = room.messages.findLastIndex((message) => isRoomFinalDeliverable(room, message))
-    if (finalIndex >= 0) {
-      const finalMessage = room.messages[finalIndex]!
-      const belongsToCurrentRound = room.finalId === finalMessage.id || finalIndex > lastHumanIndex
-      if (belongsToCurrentRound) {
-        const body = stripFinalPrefix(finalMessage.text).trim()
-        const author = room.members.find((member) => member.botId === finalMessage.authorBotId)
-        const detail = messagePreview(body, finalMessage.media)
-        items.push({
-          id: `final:${room.id}:${finalMessage.id}`,
-          kind: 'final',
-          priority: 4,
-          title: deriveTitle(body, room.title),
-          ...(detail ? { detail } : {}),
-          at: finalMessage.createdAt ?? 0,
-          roomId: room.id,
-          messageId: finalMessage.id,
-          ...(finalMessage.authorBotId ? { botId: finalMessage.authorBotId } : {}),
-          ...(author ? { platformId: author.platform } : {})
-        })
-      }
-    }
+    for (const item of collectRoomNeedsYou(room, input.roomErrors[room.id]?.trim())) items.push(item)
   }
 
   items.sort((a, b) => a.priority - b.priority || b.at - a.at || compareStrings(a.id, b.id))
@@ -591,10 +685,7 @@ export function collectWorkingNow(input: CollectWorkingNowInput): WorkingItem[] 
   return items
 }
 
-function codeBlockTitle(messageText: string, fence: ScannedFence): string {
-  const before = stripFencedCodeBlocks(messageText.slice(0, fence.start))
-  const headings = [...before.matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm)]
-  const nearestHeading = headings.at(-1)?.[1]
+function codeBlockTitle(nearestHeading: string | undefined, fence: ScannedFence): string {
   if (nearestHeading) {
     const cleaned = cleanInlineMarkdown(nearestHeading)
     if (cleaned) return cleaned
@@ -603,6 +694,12 @@ function codeBlockTitle(messageText: string, fence: ScannedFence): string {
   const comment = /^(?:\/\/|#|\/\*+|<!--)\s*(.+?)\s*(?:\*\/|-->)?$/.exec(firstCodeLine)
   if (comment?.[1]) return comment[1]
   return fence.language ? `${fence.language} code` : firstMeaningfulLine(fence.code) ?? 'Code block'
+}
+
+function nearestHeadingIn(chunk: string, previous: string | undefined): string | undefined {
+  let last: string | undefined
+  for (const match of chunk.matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm)) last = match[1]
+  return last ?? previous
 }
 
 type MediaArtifactContext = Omit<ArtifactBase, 'id' | 'title' | 'previewText'> & ArtifactSource
@@ -673,32 +770,39 @@ function extractDirectArtifacts(message: ChatMessage, bot: Bot | undefined): Art
     }
   }
 
-  if (isSubstantialMarkdown(message.text)) {
+  const fences = scanFences(message.text)
+  if (isSubstantialMarkdown(message.text, fences)) {
     items.push({
       ...context,
       id: `doc:${message.id}`,
       kind: 'document',
-      title: deriveTitle(message.text, 'Report'),
+      title: deriveTitle(message.text, 'Report', fences),
       previewText: message.text
     })
   }
 
-  for (const [index, fence] of scanFences(message.text).entries()) {
+  let proseCursor = 0
+  let nearestHeading: string | undefined
+  for (const [index, fence] of fences.entries()) {
+    nearestHeading = nearestHeadingIn(`${message.text.slice(proseCursor, fence.start)}\n`, nearestHeading)
+    proseCursor = fence.end
     if (!fence.code.trim()) continue
     items.push({
       ...context,
       id: `code:${message.id}:${index}`,
       kind: 'code',
-      title: codeBlockTitle(message.text, fence),
+      title: codeBlockTitle(nearestHeading, fence),
       ...(fence.language ? { language: fence.language } : {}),
       code: fence.code,
       previewText: snippet(fence.code)
     })
   }
 
-  items.push(
-    ...pushMediaArtifacts(message.media, context, `dm:${message.id}`, snippet(stripFinalPrefix(message.text)))
-  )
+  if (message.media?.length) {
+    items.push(
+      ...pushMediaArtifacts(message.media, context, `dm:${message.id}`, snippet(stripFinalPrefix(message.text)))
+    )
+  }
   return items
 }
 
@@ -715,9 +819,11 @@ function extractRoomArtifacts(room: CollabRoom, message: RoomMessage): ArtifactI
   } satisfies MediaArtifactContext
   const items: ArtifactItem[] = []
   const body = stripFinalPrefix(message.text).trim()
-  const preview = snippet(body)
+  const fences = scanFences(message.text)
+  const finalDeliverable = isRoomFinalDeliverable(room, message)
+  const preview = finalDeliverable || message.media?.length ? snippet(body) : undefined
 
-  if (isRoomFinalDeliverable(room, message)) {
+  if (finalDeliverable) {
     items.push({
       ...context,
       id: `final:${room.id}:${message.id}`,
@@ -725,23 +831,30 @@ function extractRoomArtifacts(room: CollabRoom, message: RoomMessage): ArtifactI
       title: deriveTitle(body, room.title),
       ...(preview ? { previewText: preview } : {})
     })
-  } else if (isSubstantialMarkdown(body)) {
-    items.push({
-      ...context,
-      id: `doc:${room.id}:${message.id}`,
-      kind: 'document',
-      title: deriveTitle(body, room.title),
-      previewText: body
-    })
+  } else {
+    const bodyFences = body === message.text ? fences : scanFences(body)
+    if (isSubstantialMarkdown(body, bodyFences)) {
+      items.push({
+        ...context,
+        id: `doc:${room.id}:${message.id}`,
+        kind: 'document',
+        title: deriveTitle(body, room.title, bodyFences),
+        previewText: body
+      })
+    }
   }
 
-  for (const [index, fence] of scanFences(message.text).entries()) {
+  let proseCursor = 0
+  let nearestHeading: string | undefined
+  for (const [index, fence] of fences.entries()) {
+    nearestHeading = nearestHeadingIn(`${message.text.slice(proseCursor, fence.start)}\n`, nearestHeading)
+    proseCursor = fence.end
     if (!fence.code.trim()) continue
     items.push({
       ...context,
       id: `code:${room.id}:${message.id}:${index}`,
       kind: 'code',
-      title: codeBlockTitle(message.text, fence),
+      title: codeBlockTitle(nearestHeading, fence),
       ...(fence.language ? { language: fence.language } : {}),
       code: fence.code,
       previewText: snippet(fence.code)
@@ -803,28 +916,88 @@ function getRoomArtifacts(room: CollabRoom, message: RoomMessage): ArtifactItem[
   return items
 }
 
+const compareArtifacts = (a: ArtifactItem, b: ArtifactItem) => b.createdAt - a.createdAt
+
+interface CachedBotArtifacts {
+  hasBot: boolean
+  botName: string | undefined
+  botPlatformId: PlatformId | undefined
+  items: ArtifactItem[]
+}
+
+const botArtifactsCache = new WeakMap<ChatMessage[], CachedBotArtifacts>()
+
+function getBotArtifacts(chatMessages: ChatMessage[], bot: Bot | undefined): ArtifactItem[] {
+  const hasBot = bot !== undefined
+  const cached = botArtifactsCache.get(chatMessages)
+  if (cached && cached.hasBot === hasBot && cached.botName === bot?.name && cached.botPlatformId === bot?.platformId) {
+    return cached.items
+  }
+  const items: ArtifactItem[] = []
+  for (let i = chatMessages.length - 1; i >= 0; i--) {
+    const message = chatMessages[i]!
+    if (message.role !== 'bot') continue
+    for (const item of getDirectArtifacts(message, bot)) items.push(item)
+  }
+  items.sort(compareArtifacts)
+  botArtifactsCache.set(chatMessages, { hasBot, botName: bot?.name, botPlatformId: bot?.platformId, items })
+  return items
+}
+
+interface CachedRoomArtifactList {
+  roomId: string
+  members: CollabRoom['members']
+  coordinatorId: string | undefined
+  finalId: string | undefined
+  title: string
+  items: ArtifactItem[]
+}
+
+const roomArtifactListCache = new WeakMap<RoomMessage[], CachedRoomArtifactList>()
+
+function getRoomMessageArtifacts(room: CollabRoom): ArtifactItem[] {
+  const cached = roomArtifactListCache.get(room.messages)
+  if (
+    cached &&
+    cached.roomId === room.id &&
+    cached.members === room.members &&
+    cached.coordinatorId === room.coordinatorId &&
+    cached.finalId === room.finalId &&
+    cached.title === room.title
+  ) {
+    return cached.items
+  }
+  const items: ArtifactItem[] = []
+  for (let i = room.messages.length - 1; i >= 0; i--) {
+    const message = room.messages[i]!
+    if (!message.authorBotId || message.notice || isToolRequest(message.text)) continue
+    for (const item of getRoomArtifacts(room, message)) items.push(item)
+  }
+  items.sort(compareArtifacts)
+  roomArtifactListCache.set(room.messages, {
+    roomId: room.id,
+    members: room.members,
+    coordinatorId: room.coordinatorId,
+    finalId: room.finalId,
+    title: room.title,
+    items
+  })
+  return items
+}
+
 export function collectArtifacts(input: CollectArtifactsInput): ArtifactItem[] {
   const botsById = new Map(input.bots.map((bot) => [bot.id, bot]))
   const items: ArtifactItem[] = []
 
   for (const [botId, chatMessages] of Object.entries(input.messages)) {
-    const bot = botsById.get(botId)
-    for (let i = chatMessages.length - 1; i >= 0; i--) {
-      const message = chatMessages[i]!
-      if (message.role !== 'bot') continue
-      for (const item of getDirectArtifacts(message, bot)) items.push(item)
-    }
+    for (const item of getBotArtifacts(chatMessages, botsById.get(botId))) items.push(item)
   }
 
   for (const room of input.rooms) {
-    for (let i = room.messages.length - 1; i >= 0; i--) {
-      const message = room.messages[i]!
-      if (!message.authorBotId || message.notice || isToolRequest(message.text)) continue
-      for (const item of getRoomArtifacts(room, message)) items.push(item)
-    }
+    for (const item of getRoomMessageArtifacts(room)) items.push(item)
   }
 
-  items.sort((a, b) => b.createdAt - a.createdAt)
+  items.sort(compareArtifacts)
   return items.slice(0, ARTIFACT_LIMIT)
 }
 

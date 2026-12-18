@@ -200,12 +200,17 @@ export function createInlineLinkScanner(text: string) {
   }
 }
 
+interface HandlerUsage {
+  used: boolean
+}
+
 function renderInline(
   text: string,
   keyPrefix: string,
   onFileLinkClick?: (path: string, label: string) => void,
   suppressWorkspaceImages?: boolean,
-  onLinkClick?: (href: string, label: string) => boolean
+  onLinkClick?: (href: string, label: string) => boolean,
+  handlers?: HandlerUsage
 ): ReactNode[] {
   const nodes: ReactNode[] = []
   const scanLink = createInlineLinkScanner(text)
@@ -308,6 +313,7 @@ function renderInline(
           const cleanPath = url.replace(/^\/?fs\/raw\//i, '').replace(/^\/+/, '')
           const label = alt || cleanPath.split('/').pop() || cleanPath
           if (onFileLinkClick) {
+            if (handlers) handlers.used = true
             nodes.push(
               <button
                 key={`${keyPrefix}-wimg-${i}`}
@@ -327,6 +333,7 @@ function renderInline(
       }
     } else if (link) {
       if (/^https?:\/\//i.test(href)) {
+        if (onLinkClick && handlers) handlers.used = true
         nodes.push(
           <a
             key={`${keyPrefix}-a-${i}`}
@@ -349,6 +356,7 @@ function renderInline(
           /^(sediment|dotfile|dotatt|harkatt|harkfile|grokatt|grokstore|grokdoc):\/\//i.test(href) ||
           /\.(md|markdown|txt|json|csv|html|htm|pdf|png|jpe?g|gif|webp|svg|py|ts|tsx|js|sh|sql|yaml|yml)$/i.test(href))
       ) {
+        if (handlers) handlers.used = true
         nodes.push(
           <button
             key={`${keyPrefix}-f-${i}`}
@@ -369,6 +377,7 @@ function renderInline(
           </span>
         )
       } else if (onLinkClick && href) {
+        if (handlers) handlers.used = true
         nodes.push(
           <button
             key={`${keyPrefix}-act-${i}`}
@@ -385,7 +394,7 @@ function renderInline(
     } else if (token.startsWith('**')) {
       nodes.push(
         <strong key={`${keyPrefix}-b-${i}`} className="font-semibold text-ink">
-          {renderInline(token.slice(2, -2), `${keyPrefix}-b-${i}`, onFileLinkClick, suppressWorkspaceImages, onLinkClick)}
+          {renderInline(token.slice(2, -2), `${keyPrefix}-b-${i}`, onFileLinkClick, suppressWorkspaceImages, onLinkClick, handlers)}
         </strong>
       )
     } else if (token.startsWith('~~')) {
@@ -400,6 +409,7 @@ function renderInline(
         onFileLinkClick &&
         (inner.startsWith('workspace/') || /^[\w./-]+\.(md|markdown|html|json|csv|txt|py|ts|tsx|js)$/i.test(inner))
       ) {
+        if (handlers) handlers.used = true
         nodes.push(
           <button
             key={`${keyPrefix}-fc-${i}`}
@@ -425,6 +435,7 @@ function renderInline(
         </em>
       )
     } else if (/^https?:\/\//i.test(token)) {
+      if (onLinkClick && handlers) handlers.used = true
       nodes.push(
         <a
           key={`${keyPrefix}-u-${i}`}
@@ -475,10 +486,11 @@ function renderBlocks(
   text: string,
   onFileLinkClick?: (path: string, label: string) => void,
   suppressWorkspaceImages?: boolean,
-  onLinkClick?: (href: string, label: string) => boolean
+  onLinkClick?: (href: string, label: string) => boolean,
+  handlers?: HandlerUsage
 ): ReactNode[] {
   const inline = (s: string, key: string) =>
-    renderInline(s, key, onFileLinkClick, suppressWorkspaceImages, onLinkClick)
+    renderInline(s, key, onFileLinkClick, suppressWorkspaceImages, onLinkClick, handlers)
   const cleaned = removeHatchWidgets(text).replace(/\r\n/g, '\n')
   const lines = cleaned.split('\n')
   const blocks: ReactNode[] = []
@@ -727,7 +739,22 @@ function handlerId(fn?: Function): number {
   return id
 }
 
-function cachedBlock(flags: string, slice: string, parse: () => ReactNode[]): ReactNode[] {
+function touchBlockBucket(flags: string, bucket: BlockCacheBucket): void {
+  blockCacheByFlags.delete(flags)
+  blockCacheByFlags.set(flags, bucket)
+}
+
+function lookupBlock(flags: string, slice: string): ReactNode[] | undefined {
+  const bucket = blockCacheByFlags.get(flags)
+  if (!bucket) return undefined
+  const hit = bucket.current.get(slice) ?? bucket.previous.get(slice)
+  if (!hit) return undefined
+  touchBlockBucket(flags, bucket)
+  if (!bucket.current.has(slice)) bucket.current.set(slice, hit)
+  return hit
+}
+
+function storeBlock(flags: string, slice: string, nodes: ReactNode[]): void {
   let bucket = blockCacheByFlags.get(flags)
   if (!bucket) {
     bucket = { current: new Map(), previous: new Map() }
@@ -735,19 +762,14 @@ function cachedBlock(flags: string, slice: string, parse: () => ReactNode[]): Re
     if (blockCacheByFlags.size > BLOCK_CACHE_FLAG_BUCKETS) {
       blockCacheByFlags.delete(blockCacheByFlags.keys().next().value!)
     }
-  }
-  const hit = bucket.current.get(slice) ?? bucket.previous.get(slice)
-  if (hit) {
-    if (!bucket.current.has(slice)) bucket.current.set(slice, hit)
-    return hit
+  } else {
+    touchBlockBucket(flags, bucket)
   }
   if (bucket.current.size >= BLOCK_CACHE_GENERATION_LIMIT) {
     bucket.previous = bucket.current
     bucket.current = new Map()
   }
-  const nodes = parse()
   bucket.current.set(slice, nodes)
-  return nodes
 }
 
 const CompletedMarkdownBlocks = memo(function CompletedMarkdownBlocks({ children }: { children?: ReactNode }) {
@@ -791,7 +813,9 @@ function saveStreamCursor(cursor: MarkdownStreamCursor): void {
  * completed block boundary instead of re-splitting the whole transcript.
  */
 export function renderMarkdownBlocks(text: string, options: MarkdownBlockOptions): ReactNode[] {
-  const flags = `${options.locale}|${handlerId(options.onFileLinkClick)}|${options.suppressWorkspaceImages ? 1 : 0}|${handlerId(options.onLinkClick)}`
+  const suppress = options.suppressWorkspaceImages ? 1 : 0
+  const neutralFlags = `${options.locale}|0|${suppress}|0`
+  const flags = `${options.locale}|${handlerId(options.onFileLinkClick)}|${suppress}|${handlerId(options.onLinkClick)}`
   const hasCr = text.includes('\r')
   const hasHatch = text.includes('[[hatch_widget:')
   const raw = hasHatch ? removeHatchWidgets(text) : text
@@ -808,7 +832,18 @@ export function renderMarkdownBlocks(text: string, options: MarkdownBlockOptions
   let inFence = false
   let elements = prevElements
 
-  const parse = (slice: string) => renderBlocks(slice, options.onFileLinkClick, options.suppressWorkspaceImages, options.onLinkClick)
+  const parse = (slice: string, handlers?: HandlerUsage) =>
+    renderBlocks(slice, options.onFileLinkClick, options.suppressWorkspaceImages, options.onLinkClick, handlers)
+
+  const blockNodes = (slice: string): ReactNode[] => {
+    let nodes = lookupBlock(flags, slice)
+    if (!nodes && flags !== neutralFlags) nodes = lookupBlock(neutralFlags, slice)
+    if (nodes) return nodes
+    const handlers: HandlerUsage = { used: false }
+    nodes = parse(slice, handlers)
+    storeBlock(handlers.used ? flags : neutralFlags, slice, nodes)
+    return nodes
+  }
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
@@ -817,7 +852,7 @@ export function renderMarkdownBlocks(text: string, options: MarkdownBlockOptions
     if (!inFence && !line.trim()) {
       if (hasContent) {
         const slice = tail.slice(blockStart, lineOffset)
-        const nodes = cachedBlock(flags, slice, () => parse(slice))
+        const nodes = blockNodes(slice)
         if (elements === prevElements) elements = prevElements.slice()
         elements.push(createElement(CompletedMarkdownBlocks, { key: elements.length, children: nodes }))
         blockStart = nextOffset

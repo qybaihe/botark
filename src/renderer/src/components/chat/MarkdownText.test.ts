@@ -101,6 +101,66 @@ it('calls the latest file-link handler even when identical block text was render
   expect(calls).toEqual(['workspace/a.md:workspace/a.md'])
 })
 
+function findLinks(node: ReactNode): Array<{ props: { onClick?: (e: { preventDefault: () => void }) => void } }> {
+  if (Array.isArray(node)) return node.flatMap(findLinks)
+  if (!isValidElement(node)) return []
+  const el = node as { type?: unknown; props: { onClick?: (e: { preventDefault: () => void }) => void; children?: ReactNode } }
+  const here = el.type === 'a' ? [el] : []
+  return [...here, ...findLinks(el.props.children)]
+}
+
+it('isolates link handlers across instances and keeps handler-free blocks cached across many handler buckets', () => {
+  const cases = [
+    'See [docs](https://example.com/docs)\n\nTail',
+    'Visit https://example.com/plain now\n\nTail',
+    '**Bold [nested](https://example.com/nested)**\n\nTail',
+    '[Open action](custom:run)\n\nTail'
+  ]
+  for (const text of cases) {
+    const calls: string[] = []
+    renderMarkdownBlocks(text, { locale: 'en', onLinkClick: () => { calls.push('stale'); return false } })
+    const nodes = renderMarkdownBlocks(text, {
+      locale: 'en',
+      onLinkClick: (href) => { calls.push(href); return true }
+    })
+    const links = findLinks(nodes)
+    const buttons = findButtons(nodes)
+    expect(links.length + buttons.length).toBeGreaterThan(0)
+    for (const link of links) {
+      let prevented = false
+      link.props.onClick?.({ preventDefault: () => { prevented = true } })
+      expect(prevented).toBe(true)
+    }
+    buttons[0]?.props.onClick?.()
+    expect(calls).not.toContain('stale')
+    expect(calls).toHaveLength(1)
+  }
+
+  const sharedDoc = [
+    '# Shared Heading',
+    '',
+    '| A | B |',
+    '| --- | --- |',
+    '| 1 | 2 |',
+    '',
+    '- [x] task',
+    '',
+    '```ts',
+    'const x = 1',
+    '```',
+    ''
+  ].join('\n')
+  const baseline = renderToStaticMarkup(createElement('div', null, renderMarkdownBlocks(sharedDoc, { locale: 'en' })))
+  for (let i = 0; i < 48; i++) {
+    const html = renderToStaticMarkup(createElement('div', null, renderMarkdownBlocks(sharedDoc, {
+      locale: 'en',
+      onFileLinkClick: () => {},
+      onLinkClick: () => false
+    })))
+    expect(html).toBe(baseline)
+  }
+})
+
 it('does not reuse blocks across different file-link or workspace-image flags', () => {
   const text = '![uniquealt](workspace/pic.png)'
   const plain = renderToStaticMarkup(createElement('div', null, renderMarkdownBlocks(text, { locale: 'en' })))

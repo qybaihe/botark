@@ -172,22 +172,22 @@ export function orcaHistory(
   }
   const now = Date.now()
   const firstKnown = parsed.findIndex((m) => m.createdAt !== undefined)
+  let prev = firstKnown >= 0 ? parsed[firstKnown]!.createdAt! : 0
   return parsed.map((m, idx) => {
     let createdAt = m.createdAt
     if (createdAt === undefined) {
       if (firstKnown === -1) {
         createdAt = now - (parsed.length - 1 - idx) * 1000
       } else if (idx < firstKnown) {
-        createdAt = parsed[firstKnown]!.createdAt! - (firstKnown - idx) * 1000
+        createdAt = prev - (firstKnown - idx) * 1000
       } else {
         // After the first known timestamp: step forward from the previous
         // row (real or synthesized), never past now for the trailing edge.
-        let prev = parsed[firstKnown]!.createdAt!
-        for (let i = firstKnown + 1; i <= idx; i++) {
-          prev = parsed[i]!.createdAt ?? Math.min(prev + 1000, now)
-        }
+        prev = Math.min(prev + 1000, now)
         createdAt = prev
       }
+    } else if (idx >= firstKnown) {
+      prev = createdAt
     }
     return {
       id: m.id,
