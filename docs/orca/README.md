@@ -100,7 +100,8 @@ entries) in favor of full filtered snapshots, and skips Orca live events.
 The offline `.botark-sync` bundle likewise omits Orca, since bundle import
 has no capability handshake; live sync adds Orca back for updated apps.
 When creating collaboration rooms from the phone (`room-create-v1`), Orca bots
-remain excluded because collaboration rooms are 1-1-incompatible on desktop.
+remain excluded because they are 1-1 only on desktop, keeping room transcripts
+and `[TOOL]` prompts out of their personal Home chat.
 
 ## Schema verification
 

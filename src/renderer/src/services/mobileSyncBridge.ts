@@ -92,7 +92,10 @@ function createCompanionRoom(
     clientRequestId
   } = validated.command
   const fingerprint = JSON.stringify([title, goal, memberIds, mode, turnLimit])
-  const previous = clientRequestId ? recentRoomCreates.get(clientRequestId) : undefined
+  const requestKey = clientRequestId
+    ? JSON.stringify([command.deviceId ?? '', clientRequestId])
+    : undefined
+  const previous = requestKey ? recentRoomCreates.get(requestKey) : undefined
   if (previous) {
     if (previous.fingerprint !== fingerprint) {
       return { ok: false, status: 409, code: 'duplicate_request', message: 'Request ID is already in use' }
@@ -100,7 +103,7 @@ function createCompanionRoom(
     if (useRooms.getState().rooms.some((r) => r.id === previous.roomId)) {
       return { ok: true, roomId: previous.roomId }
     }
-    recentRoomCreates.delete(clientRequestId!)
+    recentRoomCreates.delete(requestKey!)
   }
 
   const store = useBotStore.getState()
@@ -132,12 +135,12 @@ function createCompanionRoom(
   }
   try {
     const room = addRoom(title, memberIds, mode, turnLimit)
-    if (clientRequestId) {
+    if (requestKey) {
       if (recentRoomCreates.size >= MAX_RECENT_ROOM_CREATES) {
         const oldest = recentRoomCreates.keys().next().value
         if (oldest !== undefined) recentRoomCreates.delete(oldest)
       }
-      recentRoomCreates.set(clientRequestId, { fingerprint, roomId: room.id })
+      recentRoomCreates.set(requestKey, { fingerprint, roomId: room.id })
     }
     if (goal) {
       const messageId = clientRequestId ? `${clientRequestId.slice(0, 120)}_brief` : createId('mobile_room')

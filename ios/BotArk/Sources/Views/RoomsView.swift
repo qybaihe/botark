@@ -30,11 +30,15 @@ enum RoomMentionAutocomplete {
     }
 }
 
+private struct CreateRoomSession: Identifiable {
+    let id = UUID()
+}
+
 struct RoomsView: View {
     @Bindable var store: BotArkStore
     let onOpenScanner: () -> Void
     let onSelectRoom: (String) -> Void
-    @State private var showCreateRoom = false
+    @State private var createRoomSession: CreateRoomSession?
 
     private var rooms: [SyncedRoom] {
         store.snapshot.collaborationRooms.sorted { lhs, rhs in
@@ -74,7 +78,7 @@ struct RoomsView: View {
                     if store.canCreateRooms {
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            showCreateRoom = true
+                            createRoomSession = CreateRoomSession()
                         } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 14, weight: .semibold))
@@ -125,10 +129,11 @@ struct RoomsView: View {
                 }
             }
         }
-        .sheet(isPresented: $showCreateRoom) {
+        .sheet(item: $createRoomSession) { session in
             CreateRoomSheet(store: store) { roomId in
                 onSelectRoom(roomId)
             }
+            .id(session.id)
         }
     }
 
@@ -156,7 +161,7 @@ struct RoomsView: View {
             if store.canCreateRooms {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    showCreateRoom = true
+                    createRoomSession = CreateRoomSession()
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "plus")
@@ -1040,6 +1045,7 @@ struct CreateRoomSheet: View {
     @State private var turnLimit = CreateRoomRequest.defaultTurnLimit
     @State private var creating = false
     @State private var errorMessage: String?
+    @State private var requestTracker = RoomCreateRequestTracker()
 
     private var eligibleBots: [SyncedBot] { store.eligibleRoomBots }
 
@@ -1068,6 +1074,13 @@ struct CreateRoomSheet: View {
         guard !creating else { return }
         creating = true
         errorMessage = nil
+        let requestId = requestTracker.clientRequestId(
+            title: title,
+            goal: goal,
+            memberIds: selectedIds,
+            mode: mode,
+            turnLimit: turnLimit
+        )
         Task {
             do {
                 let roomId = try await store.createRoom(
@@ -1075,7 +1088,8 @@ struct CreateRoomSheet: View {
                     goal: goal,
                     memberIds: selectedIds,
                     mode: mode,
-                    turnLimit: turnLimit
+                    turnLimit: turnLimit,
+                    clientRequestId: requestId
                 )
                 creating = false
                 dismiss()

@@ -799,7 +799,7 @@ describe('MobileSyncServer zero-server LAN bridge', () => {
     })
     const server = new MobileSyncServer({ defaultPort: 0, onCreateRoom })
     try {
-      const { base, deviceToken } = await pairTestDevice(server)
+      const { base, deviceToken, deviceId } = await pairTestDevice(server)
       const post = (body: unknown, token = deviceToken) =>
         fetch(`${base}/api/mobile/v1/rooms`, {
           method: 'POST',
@@ -849,6 +849,7 @@ describe('MobileSyncServer zero-server LAN bridge', () => {
       expect(created.status).toBe(201)
       expect(await created.json()).toEqual({ ok: true, roomId: 'room_created_1', room: createdRoom })
       expect(calls.at(-1)).toEqual({
+        deviceId,
         title: '发布互审',
         goal: '请审阅方案',
         memberIds: ['bot_grok', 'bot_muse'],
@@ -950,15 +951,69 @@ describe('MobileSyncServer zero-server LAN bridge', () => {
       await server.stop()
     }
   })
+
+  it('scopes room-create idempotency by authenticated device ID and ignores spoofed device IDs', async () => {
+    const calls: MobileRoomCreateCommand[] = []
+    const server = new MobileSyncServer({
+      defaultPort: 0,
+      onCreateRoom: async (cmd) => {
+        calls.push(cmd)
+        return { ok: true, roomId: `room_${calls.length}` }
+      }
+    })
+    try {
+      const first = await pairTestDevice(server)
+      const second = await pairTestDevice(server, { deviceName: 'Pixel', deviceModel: 'Android' })
+      expect(first.deviceId).not.toBe(second.deviceId)
+
+      const post = (device: { base: string; deviceToken: string }, body: unknown) =>
+        fetch(`${device.base}/api/mobile/v1/rooms`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${device.deviceToken}` },
+          body: JSON.stringify(body)
+        })
+
+      const shared = { title: 'Shared ID', memberIds: ['bot_1', 'bot_2'], clientRequestId: 'shared_req_1' }
+      const createdFirst = await post(first, { ...shared, deviceId: second.deviceId })
+      expect(createdFirst.status).toBe(201)
+      expect(await createdFirst.json()).toEqual({ ok: true, roomId: 'room_1' })
+      expect(calls[0]).toEqual({ ...shared, deviceId: first.deviceId })
+
+      const createdSecond = await post(second, shared)
+      expect(createdSecond.status).toBe(201)
+      expect(await createdSecond.json()).toEqual({ ok: true, roomId: 'room_2' })
+      expect(calls[1]).toEqual({ ...shared, deviceId: second.deviceId })
+      expect(calls).toHaveLength(2)
+
+      const retryFirst = await post(first, shared)
+      expect(retryFirst.status).toBe(201)
+      expect(await retryFirst.json()).toEqual({ ok: true, roomId: 'room_1' })
+
+      const conflictSecond = await post(second, { ...shared, title: 'Changed' })
+      expect(conflictSecond.status).toBe(409)
+      expect(await conflictSecond.json()).toMatchObject({ ok: false, code: 'duplicate_request' })
+      expect(calls).toHaveLength(2)
+
+      const withoutRequestId = await post(second, { memberIds: ['bot_1', 'bot_2'] })
+      expect(withoutRequestId.status).toBe(201)
+      expect(calls[2]).toEqual({ memberIds: ['bot_1', 'bot_2'], deviceId: second.deviceId })
+    } finally {
+      await server.stop()
+    }
+  })
 })
 
-async function pairTestDevice(server: MobileSyncServer): Promise<{ base: string; deviceToken: string }> {
-  const { port, pairUri } = await server.start()
+async function pairTestDevice(
+  server: MobileSyncServer,
+  device: { deviceName?: string; deviceModel?: string } = {}
+): Promise<{ base: string; deviceToken: string; deviceId: string }> {
+  if (!server.getState().running) await server.start()
+  const { port, pairUri } = server.getState()
   const base = `http://127.0.0.1:${port}`
   const response = await fetch(`${base}/api/mobile/v1/pair`, {
-    method: 'POST', body: JSON.stringify({ pairToken: parsePairingUri(pairUri!)?.token })
+    method: 'POST', body: JSON.stringify({ pairToken: parsePairingUri(pairUri!)?.token, ...device })
   })
   expect(response.status).toBe(200)
-  const { deviceToken } = await response.json() as { deviceToken: string }
-  return { base, deviceToken }
+  const { deviceToken, deviceId } = await response.json() as { deviceToken: string; deviceId: string }
+  return { base, deviceToken, deviceId }
 }

@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import java.net.URI
 import java.net.URLDecoder
+import java.util.UUID
 
 @Serializable
 enum class PlatformId(
@@ -340,6 +341,40 @@ data class CreateRoomRequest(
         const val DEFAULT_TURN_LIMIT = 8
         const val TITLE_MAX_CHARS = 120
         const val GOAL_MAX_CHARS = 8000
+    }
+}
+
+class RoomCreateRequestTracker {
+    private data class FormSignature(
+        val title: String,
+        val goal: String,
+        val memberIds: List<String>,
+        val mode: String,
+        val turnLimit: Int
+    )
+
+    private val idsBySignature = mutableMapOf<FormSignature, String>()
+
+    fun clientRequestId(
+        title: String,
+        goal: String,
+        memberIds: List<String>,
+        mode: String,
+        turnLimit: Int
+    ): String {
+        val signature = FormSignature(
+            title = title.trim(),
+            goal = goal.trim(),
+            memberIds = memberIds.toList(),
+            mode = mode,
+            turnLimit = turnLimit
+        )
+        return idsBySignature.getOrPut(signature) { newClientRequestId() }
+    }
+
+    companion object {
+        fun newClientRequestId(): String =
+            "and_roomcreate_${UUID.randomUUID().toString().replace("-", "")}"
     }
 }
 

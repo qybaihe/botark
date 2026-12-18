@@ -1158,9 +1158,10 @@ export class MobileSyncServer {
     if (!dispatch) {
       return { ok: false, status: 503, code: 'unavailable', message: 'Desktop is unavailable' }
     }
+    const dispatched: MobileRoomCreateCommand = { ...command, deviceId }
     if (!command.clientRequestId) {
       try {
-        return await dispatch(command)
+        return await dispatch(dispatched)
       } catch {
         return MOBILE_ROOM_CREATE_UNCONFIRMED
       }
@@ -1192,7 +1193,7 @@ export class MobileSyncServer {
     const entry: PendingRoomCreate = { fingerprint, waiters: new Set(), expiresAt: Infinity }
     this.roomCreates.set(key, entry)
     void Promise.resolve()
-      .then(() => dispatch(command))
+      .then(() => dispatch(dispatched))
       .catch(() => MOBILE_ROOM_CREATE_UNCONFIRMED as MobileRoomCreateResult)
       .then((result) => {
         if (result.ok) {

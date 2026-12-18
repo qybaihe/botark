@@ -547,7 +547,8 @@ public final class BotArkStore {
         goal: String,
         memberIds: [String],
         mode: RoomReplyMode,
-        turnLimit: Int
+        turnLimit: Int,
+        clientRequestId: String = RoomCreateRequestTracker.makeClientRequestId()
     ) async throws -> String {
         if let validationError = Self.validateRoomCreation(
             title: title,
@@ -562,7 +563,6 @@ public final class BotArkStore {
                 String(localized: "This desktop does not support creating rooms yet. Update BotArk Desktop and reconnect.")
             )
         }
-        let clientRequestId = "ios_roomcreate_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())"
         let request = CreateRoomRequest(
             title: title,
             goal: goal,

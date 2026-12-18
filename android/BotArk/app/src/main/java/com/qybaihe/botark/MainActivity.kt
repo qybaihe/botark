@@ -284,13 +284,14 @@ private fun BotArkRoot(
     if (showCreateRoom) {
         CreateRoomSheet(
             state = state,
-            onCreate = { title, goal, memberIds, mode, turnLimit, _, onError ->
+            onCreate = { title, goal, memberIds, mode, turnLimit, clientRequestId, _, onError ->
                 viewModel.createRoom(
                     title = title,
                     goal = goal,
                     memberIds = memberIds,
                     mode = mode,
                     turnLimit = turnLimit,
+                    clientRequestId = clientRequestId,
                     onSuccess = { roomId ->
                         showCreateRoom = false
                         currentTab = MainTab.ROOMS

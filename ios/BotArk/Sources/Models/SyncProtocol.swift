@@ -663,6 +663,46 @@ public struct CreateRoomRequest: Encodable, Equatable, Sendable {
     }
 }
 
+public struct RoomCreateRequestTracker: Sendable {
+    private struct FormSignature: Hashable, Sendable {
+        let title: String
+        let goal: String
+        let memberIds: [String]
+        let mode: RoomReplyMode
+        let turnLimit: Int
+    }
+
+    private var idsBySignature: [FormSignature: String] = [:]
+
+    public init() {}
+
+    public static func makeClientRequestId() -> String {
+        "ios_roomcreate_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())"
+    }
+
+    public mutating func clientRequestId(
+        title: String,
+        goal: String,
+        memberIds: [String],
+        mode: RoomReplyMode,
+        turnLimit: Int
+    ) -> String {
+        let signature = FormSignature(
+            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+            goal: goal.trimmingCharacters(in: .whitespacesAndNewlines),
+            memberIds: memberIds,
+            mode: mode,
+            turnLimit: turnLimit
+        )
+        if let existing = idsBySignature[signature] {
+            return existing
+        }
+        let nextId = Self.makeClientRequestId()
+        idsBySignature[signature] = nextId
+        return nextId
+    }
+}
+
 public struct CreateRoomApiResponse: Decodable, Sendable {
     public let ok: Bool
     public let roomId: String?

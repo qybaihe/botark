@@ -425,4 +425,50 @@ final class SyncProtocolTests: XCTestCase {
         XCTAssertNotNil(BotArkStore.validateRoomCreation(title: "", goal: "", memberIds: ["b1", "b2"], turnLimit: 25))
         XCTAssertNil(BotArkStore.validateRoomCreation(title: "评审", goal: "开始", memberIds: ["b1", "b2"], turnLimit: 8))
     }
+
+    func testRoomCreateRequestTrackerReusesIdAcrossRetriesAndRotatesOnFormChange() {
+        var tracker = RoomCreateRequestTracker()
+        let first = tracker.clientRequestId(
+            title: "  评审  ",
+            goal: "  开始  ",
+            memberIds: ["b1", "b2"],
+            mode: .auto,
+            turnLimit: 8
+        )
+        XCTAssertTrue(first.hasPrefix("ios_roomcreate_"))
+        XCTAssertEqual(
+            tracker.clientRequestId(title: "评审", goal: "开始", memberIds: ["b1", "b2"], mode: .auto, turnLimit: 8),
+            first
+        )
+        XCTAssertNotEqual(
+            tracker.clientRequestId(title: "新标题", goal: "开始", memberIds: ["b1", "b2"], mode: .auto, turnLimit: 8),
+            first
+        )
+        XCTAssertNotEqual(
+            tracker.clientRequestId(title: "评审", goal: "新目标", memberIds: ["b1", "b2"], mode: .auto, turnLimit: 8),
+            first
+        )
+        XCTAssertNotEqual(
+            tracker.clientRequestId(title: "评审", goal: "开始", memberIds: ["b2", "b1"], mode: .auto, turnLimit: 8),
+            first
+        )
+        XCTAssertNotEqual(
+            tracker.clientRequestId(title: "评审", goal: "开始", memberIds: ["b1", "b2"], mode: .manual, turnLimit: 8),
+            first
+        )
+        XCTAssertNotEqual(
+            tracker.clientRequestId(title: "评审", goal: "开始", memberIds: ["b1", "b2"], mode: .auto, turnLimit: 6),
+            first
+        )
+        XCTAssertEqual(
+            tracker.clientRequestId(title: "评审", goal: "开始", memberIds: ["b1", "b2"], mode: .auto, turnLimit: 8),
+            first
+        )
+
+        var reopenedSheet = RoomCreateRequestTracker()
+        XCTAssertNotEqual(
+            reopenedSheet.clientRequestId(title: "评审", goal: "开始", memberIds: ["b1", "b2"], mode: .auto, turnLimit: 8),
+            first
+        )
+    }
 }

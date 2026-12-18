@@ -333,4 +333,91 @@ describe('Mobile collaboration rooms continuation (Issue #110)', () => {
       ws.terminate()
     }
   })
+
+  it('creates separate rooms when two paired devices reuse the same clientRequestId', async () => {
+    const grok = createMockAgent('grok', 'Grok', () => '[FINAL]\nOK', 10)
+    const muse = createMockAgent('meta-muse', 'Muse', () => '[FINAL]\nOK', 10)
+    vi.spyOn(adapterRegistry, 'list').mockReturnValue([grok, muse])
+    vi.spyOn(adapterRegistry, 'get').mockImplementation((id) => (id === 'grok' ? grok : id === 'meta-muse' ? muse : undefined))
+
+    useBotStore.setState({
+      bots: [makeBot('bot_grok', 'grok', 'Grok'), makeBot('bot_muse', 'meta-muse', 'Muse')],
+      accounts: {
+        acc_bot_grok: { id: 'acc_bot_grok', platformId: 'grok', status: 'online', handle: '@grok', displayName: 'Grok' },
+        acc_bot_muse: { id: 'acc_bot_muse', platformId: 'meta-muse', status: 'online', handle: '@muse', displayName: 'Muse' }
+      }
+    })
+
+    let stateListener: ((state: import('@shared/mobileSync').MobileSyncStateView) => void) | undefined
+    let createRoomListener: ((cmd: MobileRoomCreateCommand) => MobileRoomCreateResult) | undefined
+
+    server = new MobileSyncServer({
+      defaultPort: 0,
+      onCreateRoom: async (cmd) => createRoomListener?.(cmd) ?? { ok: false, status: 503, code: 'unavailable', message: 'no renderer' },
+      refreshSnapshot: async () => {
+        stateListener?.({ ...server!.getState(), snapshotRequestId: 'refresh' })
+      },
+      onStateChange: (st) => stateListener?.(st)
+    })
+
+    vi.stubGlobal('window', {
+      electron: {
+        mobileSync: {
+          getState: async () => server!.getState(),
+          pushSnapshot: (snap: MobileWorkspaceSnapshot) => server!.updateSnapshot(snap),
+          pushEvent: (ev: import('@shared/mobileSync').MobileBridgeLiveEvent) => server!.broadcastLiveEvent(ev),
+          onStateChanged: (cb: typeof stateListener) => { stateListener = cb; return () => { stateListener = undefined } },
+          onCommand: () => () => undefined,
+          onSendCommand: () => () => undefined,
+          onSendRoomCommand: () => () => undefined,
+          onCreateRoomCommand: (cb: typeof createRoomListener) => { createRoomListener = cb; return () => { createRoomListener = undefined } }
+        }
+      }
+    })
+
+    stopBridge = startMobileSyncBridge()
+    const started = await server.start()
+    stateListener?.(server.getState())
+    const base = `http://127.0.0.1:${started.port}`
+
+    const pairDevice = async (deviceName: string, deviceModel: string) => {
+      const pairUri = server!.getState().pairUri!
+      const res = await fetch(`${base}/api/mobile/v1/pair?caps=room-create-v1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pairToken: parsePairingUri(pairUri)?.token, deviceName, deviceModel })
+      })
+      expect(res.status).toBe(200)
+      return await res.json() as { deviceId: string; deviceToken: string }
+    }
+    const ios = await pairDevice('iPhone', 'iOS')
+    const android = await pairDevice('Pixel', 'Android')
+
+    const payload = {
+      title: '同 ID 房间',
+      memberIds: ['bot_grok', 'bot_muse'],
+      mode: 'manual',
+      clientRequestId: 'same_request_id'
+    }
+    const create = (deviceToken: string, body: unknown = payload) =>
+      fetch(`${base}/api/mobile/v1/rooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${deviceToken}` },
+        body: JSON.stringify(body)
+      })
+
+    const iosRes = await create(ios.deviceToken)
+    const androidRes = await create(android.deviceToken)
+    expect(iosRes.status).toBe(201)
+    expect(androidRes.status).toBe(201)
+    const iosRoom = await iosRes.json() as { roomId: string }
+    const androidRoom = await androidRes.json() as { roomId: string }
+    expect(iosRoom.roomId).not.toBe(androidRoom.roomId)
+
+    const iosRetry = await create(ios.deviceToken)
+    const androidConflict = await create(android.deviceToken, { ...payload, title: '改标题' })
+    expect(await iosRetry.json()).toEqual({ ok: true, roomId: iosRoom.roomId })
+    expect(androidConflict.status).toBe(409)
+    expect(useRooms.getState().rooms.map((r) => r.id).sort()).toEqual([iosRoom.roomId, androidRoom.roomId].sort())
+  })
 })

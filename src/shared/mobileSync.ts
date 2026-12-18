@@ -580,6 +580,7 @@ export interface MobileRoomSendCommand {
 export type MobileRoomMode = 'auto' | 'manual'
 
 export interface MobileRoomCreateCommand {
+  deviceId?: string
   title?: string
   goal?: string
   memberIds: string[]

@@ -130,7 +130,7 @@ it('relays mobile room creation to the renderer window and returns structured re
   const base = `http://127.0.0.1:${state.port}/api/mobile/v1`
   const paired = await fetch(`${base}/pair`, {
     method: 'POST', body: JSON.stringify({ pairToken: parsePairingUri(state.pairUri!)?.token })
-  }).then((res) => res.json() as Promise<{ deviceToken: string }>)
+  }).then((res) => res.json() as Promise<{ deviceId: string; deviceToken: string }>)
   const create = () => fetch(`${base}/rooms`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${paired.deviceToken}` },
@@ -142,7 +142,12 @@ it('relays mobile room creation to the renderer window and returns structured re
   const renderer = new Renderer()
   fixture.windows = [{ isDestroyed: () => false, webContents: renderer }]
   renderer.on(MOBILE_SYNC_CHANNELS.createRoomCommand, (requestId: string, command: unknown) => {
-    expect(command).toEqual({ title: 'From phone', memberIds: ['bot_1', 'bot_2'], clientRequestId: 'req_ipc_1' })
+    expect(command).toEqual({
+      deviceId: paired.deviceId,
+      title: 'From phone',
+      memberIds: ['bot_1', 'bot_2'],
+      clientRequestId: 'req_ipc_1'
+    })
     fixture.on.get(MOBILE_SYNC_CHANNELS.createRoomCommandResult)!({ sender: new Renderer() }, requestId, {
       ok: false, status: 400, code: 'invalid_request', message: 'wrong renderer'
     })

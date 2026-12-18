@@ -567,6 +567,45 @@ describe('mobile collaboration rooms sync', () => {
     expect(useRooms.getState().rooms).toHaveLength(2)
   })
 
+  it('scopes room-create idempotency by device ID so two paired devices can reuse a clientRequestId', () => {
+    useBotStore.setState({
+      accounts: {
+        acc_grok: { id: 'acc_grok', platformId: 'grok', status: 'online', handle: '@grok', displayName: 'Grok' },
+        acc_muse: { id: 'acc_muse', platformId: 'meta-muse', status: 'online', handle: '@muse', displayName: 'Muse' }
+      },
+      bots: [
+        { id: 'bot_grok', name: 'Grok', emoji: '', description: '', platformId: 'grok', groupId: 'group', accountIds: ['acc_grok'], activeAccountId: 'acc_grok', memory: [], notes: '', createdAt: 1, unread: 0 },
+        { id: 'bot_muse', name: 'Muse', emoji: '', description: '', platformId: 'meta-muse', groupId: 'group', accountIds: ['acc_muse'], activeAccountId: 'acc_muse', memory: [], notes: '', createdAt: 1, unread: 0 }
+      ]
+    })
+    onStateChanged({ ...connected, snapshotRequestId: 'base-devices' })
+
+    const baseCommand = {
+      title: '跨设备同 ID',
+      goal: '请审阅',
+      memberIds: ['bot_grok', 'bot_muse'],
+      clientRequestId: 'shared_mobile_req_1'
+    }
+    const first = onCreateRoomCommand({ ...baseCommand, deviceId: 'ios_dev_1' })
+    const second = onCreateRoomCommand({ ...baseCommand, deviceId: 'and_dev_2' })
+    expect(first.ok && second.ok).toBe(true)
+    if (!first.ok || !second.ok) return
+    expect(first.roomId).not.toBe(second.roomId)
+    expect(useRooms.getState().rooms).toHaveLength(2)
+
+    expect(onCreateRoomCommand({ ...baseCommand, deviceId: 'ios_dev_1' })).toEqual({ ok: true, roomId: first.roomId })
+    expect(onCreateRoomCommand({ ...baseCommand, deviceId: 'and_dev_2' })).toEqual({ ok: true, roomId: second.roomId })
+    expect(onCreateRoomCommand({
+      ...baseCommand,
+      deviceId: 'and_dev_2',
+      title: '修改后的标题'
+    })).toMatchObject({ ok: false, status: 409, code: 'duplicate_request' })
+
+    const unscoped = onCreateRoomCommand(baseCommand)
+    expect(unscoped.ok && unscoped.roomId !== first.roomId && unscoped.roomId !== second.roomId).toBe(true)
+    expect(useRooms.getState().rooms).toHaveLength(3)
+  })
+
   it('sends dirty-section IPC patches after the base snapshot and skips no-op updates', async () => {
     stop?.()
     seedRoom()

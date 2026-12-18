@@ -610,6 +610,7 @@ class BotArkViewModel(application: Application) : AndroidViewModel(application) 
         memberIds: List<String>,
         mode: String,
         turnLimit: Int,
+        clientRequestId: String,
         onSuccess: (String) -> Unit,
         onError: (String) -> Unit
     ) {
@@ -627,7 +628,7 @@ class BotArkViewModel(application: Application) : AndroidViewModel(application) 
         if (state.creatingRoom) return
         val request = CreateRoomRequest(
             memberIds = memberIds,
-            clientRequestId = "and_roomcreate_${UUID.randomUUID().toString().replace("-", "")}",
+            clientRequestId = clientRequestId,
             mode = mode,
             turnLimit = turnLimit,
             title = title.trim().takeIf { it.isNotEmpty() },

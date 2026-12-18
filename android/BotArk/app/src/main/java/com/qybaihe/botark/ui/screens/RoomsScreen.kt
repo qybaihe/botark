@@ -75,6 +75,7 @@ import androidx.compose.ui.window.Dialog
 import com.qybaihe.botark.model.BridgeConnectionState
 import com.qybaihe.botark.model.ConnectionStatus
 import com.qybaihe.botark.model.CreateRoomRequest
+import com.qybaihe.botark.model.RoomCreateRequestTracker
 import com.qybaihe.botark.model.SyncedRoom
 import com.qybaihe.botark.model.SyncedRoomMember
 import com.qybaihe.botark.model.SyncedRoomMessage
@@ -1113,6 +1114,7 @@ fun CreateRoomSheet(
         memberIds: List<String>,
         mode: String,
         turnLimit: Int,
+        clientRequestId: String,
         onSuccess: (String) -> Unit,
         onError: (String) -> Unit
     ) -> Unit,
@@ -1129,6 +1131,7 @@ fun CreateRoomSheet(
     var mode by remember { mutableStateOf(CreateRoomRequest.MODE_AUTO) }
     var turnLimit by remember { mutableStateOf(CreateRoomRequest.DEFAULT_TURN_LIMIT) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val requestTracker = remember { RoomCreateRequestTracker() }
 
     LaunchedEffect(eligibleBots.map { it.id }) {
         val available = eligibleBots.mapTo(hashSetOf()) { it.id }
@@ -1416,12 +1419,20 @@ fun CreateRoomSheet(
                     .background(if (canSubmit) palette.ink else palette.subtleFill)
                     .clickable(enabled = canSubmit) {
                         errorMessage = null
+                        val clientRequestId = requestTracker.clientRequestId(
+                            title = title,
+                            goal = goal,
+                            memberIds = selectedIds,
+                            mode = mode,
+                            turnLimit = turnLimit
+                        )
                         onCreate(
                             title,
                             goal,
                             selectedIds,
                             mode,
                             turnLimit,
+                            clientRequestId,
                             { _ -> },
                             { message -> errorMessage = message }
                         )

@@ -3,6 +3,7 @@ package com.qybaihe.botark
 import com.qybaihe.botark.model.BridgeConnectionState
 import com.qybaihe.botark.model.ConnectionStatus
 import com.qybaihe.botark.model.CreateRoomApiResponse
+import com.qybaihe.botark.model.CreateRoomRequest
 import com.qybaihe.botark.model.DirectHermesCredential
 import com.qybaihe.botark.model.MOBILE_CAP_ROOM_CREATE
 import com.qybaihe.botark.model.MobileWsEnvelope
@@ -10,6 +11,7 @@ import com.qybaihe.botark.model.PairApiResponse
 import com.qybaihe.botark.model.PairedDesktopInfo
 import com.qybaihe.botark.model.PairingPayload
 import com.qybaihe.botark.model.PlatformId
+import com.qybaihe.botark.model.RoomCreateRequestTracker
 import com.qybaihe.botark.model.SyncedAccount
 import com.qybaihe.botark.model.SyncedBot
 import com.qybaihe.botark.model.SyncedMessage
@@ -25,6 +27,7 @@ import com.qybaihe.botark.viewmodel.BotArkUiState
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -309,5 +312,49 @@ class SyncProtocolTest {
         assertNotNull(BotArkUiState.validateRoomCreation("", "", listOf("b1", "b2"), 0))
         assertNotNull(BotArkUiState.validateRoomCreation("", "", listOf("b1", "b2"), 25))
         assertNull(BotArkUiState.validateRoomCreation("评审", "开始", listOf("b1", "b2"), 8))
+    }
+
+    @Test
+    fun roomCreateRequestTrackerReusesIdAcrossRetriesAndRotatesOnFormChange() {
+        val tracker = RoomCreateRequestTracker()
+        val members = mutableListOf("b1", "b2")
+        val first = tracker.clientRequestId("  评审  ", "  开始  ", members, CreateRoomRequest.MODE_AUTO, 8)
+        assertTrue(first.startsWith("and_roomcreate_"))
+
+        members[0] = "mutated"
+        assertEquals(
+            first,
+            tracker.clientRequestId("评审", "开始", listOf("b1", "b2"), CreateRoomRequest.MODE_AUTO, 8)
+        )
+        assertNotEquals(
+            first,
+            tracker.clientRequestId("新标题", "开始", listOf("b1", "b2"), CreateRoomRequest.MODE_AUTO, 8)
+        )
+        assertNotEquals(
+            first,
+            tracker.clientRequestId("评审", "新目标", listOf("b1", "b2"), CreateRoomRequest.MODE_AUTO, 8)
+        )
+        assertNotEquals(
+            first,
+            tracker.clientRequestId("评审", "开始", listOf("b2", "b1"), CreateRoomRequest.MODE_AUTO, 8)
+        )
+        assertNotEquals(
+            first,
+            tracker.clientRequestId("评审", "开始", listOf("b1", "b2"), CreateRoomRequest.MODE_MANUAL, 8)
+        )
+        assertNotEquals(
+            first,
+            tracker.clientRequestId("评审", "开始", listOf("b1", "b2"), CreateRoomRequest.MODE_AUTO, 6)
+        )
+        assertEquals(
+            first,
+            tracker.clientRequestId("评审", "开始", listOf("b1", "b2"), CreateRoomRequest.MODE_AUTO, 8)
+        )
+
+        val reopenedSheet = RoomCreateRequestTracker()
+        assertNotEquals(
+            first,
+            reopenedSheet.clientRequestId("评审", "开始", listOf("b1", "b2"), CreateRoomRequest.MODE_AUTO, 8)
+        )
     }
 }
