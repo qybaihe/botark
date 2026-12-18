@@ -300,8 +300,8 @@ function recordCompletedMessage(managed: ConnectedCueSocket, id: string): void {
   }
 }
 
-function joinSessionIfNeeded(managed: ConnectedCueSocket, sessionId: string): void {
-  if (managed.joinedSessions.has(sessionId) || managed.ws.readyState !== WebSocket.OPEN) return
+function joinSessionIfNeeded(managed: ConnectedCueSocket, sessionId: string): boolean {
+  if (managed.joinedSessions.has(sessionId) || managed.ws.readyState !== WebSocket.OPEN) return false
   managed.ws.send(
     encodeSocketIoEvent('message', {
       id: createCueEventId(),
@@ -313,6 +313,7 @@ function joinSessionIfNeeded(managed: ConnectedCueSocket, sessionId: string): vo
     })
   )
   managed.joinedSessions.add(sessionId)
+  return true
 }
 
 function attachUnsolicitedWatchToSocket(accountId: string, managed: ConnectedCueSocket): void {
@@ -741,6 +742,9 @@ function readAssistantEventText(ev: Record<string, unknown>): string {
   return ''
 }
 
+const CUE_JOIN_REPLAY_QUIET_MS = 30
+const CUE_JOIN_REPLAY_MAX_MS = 250
+
 export interface CueNativeSendOptions {
   accountId: string
   sessionId: string
@@ -807,7 +811,7 @@ async function sendCueTurn(
   }
 
   const msgId = createCueEventId()
-  const sentAtMs = Date.now()
+  let sentAtMs = Date.now()
   const messages = new Map<
     string,
     { text: string; final: boolean; tools: Map<string, CueToolCall>; media: CueMediaPart[] }
@@ -817,9 +821,12 @@ async function sendCueTurn(
   let confirmedLive = false
   let seenRunning = false
   let settled = false
+  let drainingJoinReplay = false
   let inactivityTimer: ReturnType<typeof setTimeout> | undefined
   let hardCapTimer: ReturnType<typeof setTimeout> | undefined
   let idleTimer: ReturnType<typeof setTimeout> | undefined
+  let joinQuietTimer: ReturnType<typeof setTimeout> | undefined
+  let joinMaxTimer: ReturnType<typeof setTimeout> | undefined
 
   return await new Promise<CueNativeReplyResult>((resolve, reject) => {
     const clearIdle = () => {
@@ -829,12 +836,20 @@ async function sendCueTurn(
       }
     }
 
+    const clearJoinTimers = () => {
+      if (joinQuietTimer) clearTimeout(joinQuietTimer)
+      if (joinMaxTimer) clearTimeout(joinMaxTimer)
+      joinQuietTimer = undefined
+      joinMaxTimer = undefined
+    }
+
     let unregisterTurn: (() => void) | undefined
 
     const cleanup = () => {
       if (inactivityTimer) clearTimeout(inactivityTimer)
       if (hardCapTimer) clearTimeout(hardCapTimer)
       clearIdle()
+      clearJoinTimers()
       unregisterTurn?.()
       managed.listeners.delete(onPacket)
       managed.closeListeners.delete(onSocketClosed)
@@ -984,6 +999,20 @@ async function sendCueTurn(
         return
       }
       if (payloadType !== 'event') return
+      if (drainingJoinReplay) {
+        // Frames arriving before a cold join's replay has drained belong to session history
+        // or another device's in-progress run, never to the `user_message` we are about to send.
+        const replayStatus = nonEmptyString(ev?.['agentStatus'] ?? ev?.['status'])?.toLowerCase()
+        if (
+          ev?.['type'] === 'statusUpdate' &&
+          (replayStatus === 'stopped' || replayStatus === 'waiting' || replayStatus === 'idle' || replayStatus === 'completed')
+        ) {
+          finishJoinDrain()
+        } else {
+          armJoinQuietTimer()
+        }
+        return
+      }
 
       if (!ev) return
       const evType = nonEmptyString(ev['type'])
@@ -1012,7 +1041,7 @@ async function sendCueTurn(
       if (evType === 'chat' && nonEmptyString(ev['sender']) === 'assistant') {
         const id = nonEmptyString(ev['id']) || latestReplyId || createCueEventId()
         if (managed.completedMessages.has(id)) return
-        if (!freshSignal && !confirmedLive && !seenRunning && !messages.has(id)) return
+        if (!freshSignal && !confirmedLive && !messages.has(id)) return
         const fullText = readAssistantEventText(ev)
         const media = extractCueEventMedia(ev)
         if (fullText || media.length > 0 || messages.has(id)) {
@@ -1077,7 +1106,7 @@ async function sendCueTurn(
           agentStatus === 'idle' ||
           agentStatus === 'completed'
         ) {
-          if (!seenRunning && messages.size === 0) {
+          if (messages.size === 0 && (!seenRunning || (!confirmedLive && !freshSignal))) {
             return
           }
           seenRunning = false
@@ -1103,39 +1132,69 @@ async function sendCueTurn(
       }
     })
 
+    function sendUserMessage(wireAttachments: Array<Record<string, unknown>>): void {
+      if (settled) return
+      drainingJoinReplay = false
+      clearJoinTimers()
+      try {
+        sentAtMs = Date.now()
+        managed.ws.send(
+          encodeSocketIoEvent('message', {
+            id: msgId,
+            timestamp: sentAtMs,
+            type: 'user_message',
+            sessionId,
+            messageType: wireAttachments.length > 0 && !text.trim() ? 'file' : 'text',
+            taskMode: 'standard',
+            content: text,
+            attachments: wireAttachments,
+            deliveryMode: 'interrupt'
+          })
+        )
+        armInactivityTimeout()
+      } catch (err) {
+        settleErr(err instanceof Error ? err : new Error(String(err)))
+      }
+    }
+
+    function finishJoinDrain(): void {
+      if (!drainingJoinReplay) return
+      sendUserMessage(wireAttachments)
+    }
+
+    function armJoinQuietTimer(): void {
+      if (joinQuietTimer) clearTimeout(joinQuietTimer)
+      joinQuietTimer = setTimeout(finishJoinDrain, CUE_JOIN_REPLAY_QUIET_MS)
+    }
+
+    const wireAttachments = uploadedAttachments.map((att) => ({
+      id: att.file_id,
+      fileId: att.file_id,
+      file_id: att.file_id,
+      filename: att.filename,
+      name: att.filename,
+      ...(att.mime_type ? { mimeType: att.mime_type, mime_type: att.mime_type } : {}),
+      ...(typeof att.size === 'number' ? { size: att.size } : {}),
+      ...(att.file_url ? { url: att.file_url, file_url: att.file_url } : {})
+    }))
+
     managed.listeners.add(onPacket)
     managed.closeListeners.add(onSocketClosed)
-    armInactivityTimeout()
     hardCapTimer = setTimeout(() => {
       if (messages.size) settleOk()
       else settleErr(new Error('等待 Cue 回复超时'))
     }, maxTurnMs)
 
     try {
+      const coldJoin = !managed.joinedSessions.has(sessionId) && managed.ws.readyState === WebSocket.OPEN
+      drainingJoinReplay = coldJoin
       joinSessionIfNeeded(managed, sessionId)
-      const wireAttachments = uploadedAttachments.map((att) => ({
-        id: att.file_id,
-        fileId: att.file_id,
-        file_id: att.file_id,
-        filename: att.filename,
-        name: att.filename,
-        ...(att.mime_type ? { mimeType: att.mime_type, mime_type: att.mime_type } : {}),
-        ...(typeof att.size === 'number' ? { size: att.size } : {}),
-        ...(att.file_url ? { url: att.file_url, file_url: att.file_url } : {})
-      }))
-      managed.ws.send(
-        encodeSocketIoEvent('message', {
-          id: msgId,
-          timestamp: Date.now(),
-          type: 'user_message',
-          sessionId,
-          messageType: wireAttachments.length > 0 && !text.trim() ? 'file' : 'text',
-          taskMode: 'standard',
-          content: text,
-          attachments: wireAttachments,
-          deliveryMode: 'interrupt'
-        })
-      )
+      if (coldJoin) {
+        armJoinQuietTimer()
+        joinMaxTimer = setTimeout(finishJoinDrain, CUE_JOIN_REPLAY_MAX_MS)
+      } else {
+        sendUserMessage(wireAttachments)
+      }
     } catch (err) {
       settleErr(err instanceof Error ? err : new Error(String(err)))
     }
