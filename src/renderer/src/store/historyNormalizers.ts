@@ -1,6 +1,7 @@
 import { shallow } from 'zustand/shallow'
 import type { IncomingMessage } from '@adapters/types'
 import type { MuseHistoryMessageView } from '@shared/ipc'
+import { stripUrlSignatureParams } from '@shared/mediaIdentity'
 import { orcaHistoryHash } from '@shared/orcaHistory'
 import { asArray, asObj, str, trimStr } from '@shared/parse'
 import type { Bot, ChatMediaPart, ChatMessage } from '@/types'
@@ -321,7 +322,7 @@ export function dotHistory(data: unknown, botId: string, accountId: string): Cha
       text: (row.text || '').trim(),
       createdAt: row.createdAtMs || Date.now(),
       delivery: row.role === 'user' ? 'sent' : undefined,
-      ...(row.media && row.media.length > 0 ? { media: row.media } : {})
+      ...(row.media && row.media.length > 0 ? { media: dedupeMediaParts(row.media) } : {})
     }))
 }
 
@@ -355,44 +356,84 @@ export function cueHistory(data: unknown, botId: string, accountId: string, agen
   return messages
 }
 
-/** Merge by path, keeping the previous array when incoming media adds no information. */
+function mergeMediaPart(cur: ChatMediaPart, part: ChatMediaPart): ChatMediaPart {
+  const kind = cur.kind === 'image' || part.kind === 'image' ? 'image' : cur.kind
+  const path = part.path || cur.path
+  const name = cur.name || part.name
+  const mimeType = cur.mimeType || part.mimeType
+  const imageId = cur.imageId || part.imageId
+  if (
+    kind === cur.kind &&
+    path === cur.path &&
+    name === cur.name &&
+    mimeType === cur.mimeType &&
+    imageId === cur.imageId
+  ) {
+    return cur
+  }
+  return { ...cur, kind, path, name, mimeType, imageId }
+}
+
+function mediaIndexLookup(byId: Map<string, number>, byPath: Map<string, number>, part: ChatMediaPart) {
+  const pathKey = part.path ? stripUrlSignatureParams(part.path) : ''
+  const idx = (part.imageId ? byId.get(part.imageId) : undefined) ?? (pathKey ? byPath.get(pathKey) : undefined)
+  return { pathKey, idx }
+}
+
+function dedupeMediaParts(parts: ChatMediaPart[]): ChatMediaPart[] {
+  const byId = new Map<string, number>()
+  const byPath = new Map<string, number>()
+  let out: ChatMediaPart[] | undefined
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!
+    const { pathKey, idx } = mediaIndexLookup(byId, byPath, part)
+    if (idx === undefined) {
+      const nextIdx = out ? out.length : i
+      if (part.imageId) byId.set(part.imageId, nextIdx)
+      if (pathKey) byPath.set(pathKey, nextIdx)
+      out?.push(part)
+      continue
+    }
+    if (!out) out = parts.slice(0, i)
+    const merged = mergeMediaPart(out[idx]!, part)
+    out[idx] = merged
+    if (merged.imageId) byId.set(merged.imageId, idx)
+    if (pathKey) byPath.set(pathKey, idx)
+  }
+  return out ?? parts
+}
+
+/** Merge by stable media identity, refreshing rotated signed URLs in place while keeping card order. */
 function prevMediaMerge(
   prev: ChatMediaPart[] | undefined,
   incoming: ChatMediaPart[] | undefined
 ): ChatMediaPart[] | undefined {
   if (!incoming?.length) return prev
-  if (!prev?.length) return incoming
-  const out = [...prev]
+  if (!prev?.length) return dedupeMediaParts(incoming)
+  const base = dedupeMediaParts(prev)
+  const out = [...base]
+  const byId = new Map<string, number>()
   const byPath = new Map<string, number>()
   for (let i = 0; i < out.length; i += 1) {
-    byPath.set(out[i]!.path, i)
+    const part = out[i]!
+    if (part.imageId) byId.set(part.imageId, i)
+    if (part.path) byPath.set(stripUrlSignatureParams(part.path), i)
   }
-  let changed = false
+  let changed = base !== prev
   for (const part of incoming) {
-    const idx = byPath.get(part.path)
+    const { pathKey, idx } = mediaIndexLookup(byId, byPath, part)
     if (idx === undefined) {
-      byPath.set(part.path, out.length)
+      if (part.imageId) byId.set(part.imageId, out.length)
+      if (pathKey) byPath.set(pathKey, out.length)
       out.push(part)
       changed = true
     } else {
       const cur = out[idx]!
-      const nextKind = cur.kind === 'image' || part.kind === 'image' ? 'image' : cur.kind
-      const nextName = cur.name || part.name
-      const nextMime = cur.mimeType || part.mimeType
-      const nextImgId = cur.imageId || part.imageId
-      if (
-        nextKind !== cur.kind ||
-        nextName !== cur.name ||
-        nextMime !== cur.mimeType ||
-        nextImgId !== cur.imageId
-      ) {
-        out[idx] = {
-          ...cur,
-          kind: nextKind,
-          name: nextName,
-          mimeType: nextMime,
-          imageId: nextImgId
-        }
+      const merged = mergeMediaPart(cur, part)
+      if (merged.imageId) byId.set(merged.imageId, idx)
+      if (pathKey) byPath.set(pathKey, idx)
+      if (merged !== cur) {
+        out[idx] = merged
         changed = true
       }
     }

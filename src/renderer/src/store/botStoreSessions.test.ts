@@ -297,6 +297,110 @@ describe('history normalizers', () => {
     expect(final.text).toBe('')
     expect(mergeReplyDelta(final, { text: 'late snapshot', media: incoming.media }, true)).toBe(final)
   })
+
+  it('dedupes Dot signed attachment URLs across syncs and refreshes the card URL in place', () => {
+    const signedUrl = (sig: string, exp: string, file = 'file-pelican/pelican-ride.html') =>
+      `https://files.oaiusercontent.com/${file}?st=2026-12-16T08%3A00%3A00Z&se=${exp}&sp=r&sv=2024-08-04&sr=b&sig=${sig}`
+    const syncRows = (sig: string, exp: string) => dotHistory([
+      {
+        id: 'reply', role: 'bot', text: 'Done', createdAtMs: 10,
+        media: [
+          { kind: 'file', path: signedUrl(sig, exp), name: 'pelican-ride.html', imageId: 'file-pelican', mimeType: 'text/html' },
+          { kind: 'file', path: signedUrl(`chart-${sig}`, exp, 'file-chart/chart.png'), name: 'chart.png', imageId: 'file-chart', mimeType: 'image/png' }
+        ]
+      }
+    ], botId, accountId)
+
+    let messages = mergeHydratedMessages([], syncRows('sig-1', '2026-12-16T09%3A00%3A00Z'))
+    expect(messages[0]?.media?.map((m) => m.name)).toEqual(['pelican-ride.html', 'chart.png'])
+
+    for (let i = 2; i <= 5; i += 1) {
+      const before = messages[0]!
+      messages = mergeHydratedMessages(messages, syncRows(`sig-${i}`, `2026-12-16T1${i}%3A00%3A00Z`))
+      expect(messages[0]?.media).toHaveLength(2)
+      expect(messages[0]?.media?.map((m) => m.name)).toEqual(['pelican-ride.html', 'chart.png'])
+      expect(messages[0]?.media?.[0]?.path).toBe(signedUrl(`sig-${i}`, `2026-12-16T1${i}%3A00%3A00Z`))
+      expect(messages[0]?.media?.[0]?.imageId).toBe('file-pelican')
+      expect(before.media).toHaveLength(2)
+    }
+
+    const settled = messages[0]!
+    expect(mergeHydratedMessages(messages, syncRows('sig-5', '2026-12-16T15%3A00%3A00Z'))[0]?.media).toBe(settled.media)
+
+    const liveUrl = signedUrl('sig-live', '2026-12-16T18%3A00%3A00Z')
+    const viaReply = mergeIncomingReply(settled, {
+      id: settled.id, conversationId: botId, accountId, text: 'Done', createdAt: 20,
+      media: [{ kind: 'file', path: liveUrl, name: 'pelican-ride.html', mimeType: 'text/html' }]
+    }, bot, false)
+    expect(viaReply.media?.map((m) => [m.name, m.path])).toEqual([
+      ['pelican-ride.html', liveUrl],
+      ['chart.png', settled.media?.[1]?.path]
+    ])
+    expect(viaReply.media?.[0]?.imageId).toBe('file-pelican')
+    expect(viaReply.media?.[1]).toBe(settled.media?.[1])
+
+    const deltaUrl = signedUrl('sig-delta', '2026-12-16T19%3A00%3A00Z')
+    const viaDelta = mergeReplyDelta(viaReply, {
+      text: 'Done',
+      media: [{ kind: 'file', path: deltaUrl, name: 'pelican-ride.html', mimeType: 'text/html', imageId: 'file-pelican' }]
+    }, true)
+    expect(viaDelta.media).toHaveLength(2)
+    expect(viaDelta.media?.[0]?.path).toBe(deltaUrl)
+  })
+
+  it('collapses already-duplicated signed attachment cards on the next sync and upgrades dotfile refs', () => {
+    const signedUrl = (n: number) =>
+      `https://files.oaiusercontent.com/file-pelican/pelican-ride.html?se=2026-12-16T10%3A${String(n % 60).padStart(2, '0')}%3A00Z&sig=sig-${n}&sv=2024-08-04&sp=r`
+    const notes: ChatMediaPart = { kind: 'file', path: 'https://files.oaiusercontent.com/file-notes/notes.md?sig=notes-1&se=1', name: 'notes.md', mimeType: 'text/markdown' }
+    const duplicated: ChatMediaPart[] = [
+      ...Array.from({ length: 76 }, (_, i) => ({ kind: 'file' as const, path: signedUrl(i), name: 'pelican-ride.html', mimeType: 'text/html' })),
+      notes
+    ]
+    const existing = [chatMessage('dot_reply', { role: 'bot', text: 'Here is your file', createdAt: 10, media: duplicated })]
+    const freshPath = signedUrl(77)
+    const hydrated = dotHistory([{
+      id: 'reply', role: 'bot', text: 'Here is your file', createdAtMs: 10,
+      media: [
+        { kind: 'file', path: 'dotfile://file-pelican', name: 'pelican-ride.html', imageId: 'file-pelican', mimeType: 'text/html' },
+        { kind: 'file', path: freshPath, name: 'pelican-ride.html', imageId: 'file-pelican', mimeType: 'text/html' },
+        notes
+      ]
+    }], botId, accountId)
+    expect(hydrated[0]?.media).toHaveLength(2)
+    const merged = mergeHydratedMessages(existing, hydrated)
+    expect(merged[0]?.media?.map((m) => m.name)).toEqual(['pelican-ride.html', 'notes.md'])
+    expect(merged[0]?.media?.[0]).toMatchObject({ path: freshPath, imageId: 'file-pelican', mimeType: 'text/html' })
+    expect(merged[0]?.media?.[1]).toBe(notes)
+  })
+
+  it('keeps distinct files and unsigned query-param URLs as separate attachment cards', () => {
+    const previous = chatMessage('reply', {
+      role: 'bot',
+      text: 'files',
+      media: [
+        { kind: 'file', path: 'https://app.hark.com/api/files/file-1?download=1', name: 'hark.md' },
+        { kind: 'file', path: 'https://example.com/report.html?page=1', name: 'page-1' },
+        { kind: 'file', path: 'https://example.com/download?token=file-a', name: 'token-a' },
+        { kind: 'file', path: 'https://chatgpt.com/backend-api/estuary/content?id=file_a&sig=abc&expires=1', name: 'dot-a' },
+        { kind: 'image', path: 'https://files.manuscdn.com/out.png', name: 'out.png', imageId: 'cue_img_1' }
+      ]
+    })
+    const incoming = {
+      id: 'reply', conversationId: botId, accountId, text: 'files', createdAt: 2,
+      media: [
+        { kind: 'file' as const, path: 'https://app.hark.com/api/files/file-1?download=0', name: 'hark-preview' },
+        { kind: 'file' as const, path: 'https://example.com/report.html?page=2', name: 'page-2' },
+        { kind: 'file' as const, path: 'https://example.com/download?token=file-b', name: 'token-b' },
+        { kind: 'file' as const, path: 'https://chatgpt.com/backend-api/estuary/content?id=file_b&sig=xyz&expires=99', name: 'dot-b' },
+        { kind: 'image' as const, path: 'https://files.manuscdn.com/out-2.png', name: 'out-2.png', imageId: 'cue_img_2' }
+      ]
+    }
+    const merged = mergeIncomingReply(previous, incoming, bot, false)
+    expect(merged.media?.map((m) => m.name)).toEqual([
+      'hark.md', 'page-1', 'token-a', 'dot-a', 'out.png',
+      'hark-preview', 'page-2', 'token-b', 'dot-b', 'out-2.png'
+    ])
+  })
 })
 
 describe('platform cancellation', () => {
@@ -415,6 +519,35 @@ describe('session navigation', () => {
     await store().deleteGeminiSession(bot.id, 'new')
     expect(store().bots[0]?.activeSessionId).toBeUndefined()
     expect(store().messages[bot.id]).toEqual([])
+  })
+
+  it('keeps one card per Dot HTML attachment across repeated room history syncs with rotated signatures', async () => {
+    const account = connected('dot')
+    const dotBot = { ...bot, platformId: 'dot' as const, activeSessionId: 'room-1' }
+    const signedUrl = (n: number) =>
+      `https://files.oaiusercontent.com/file-1/pelican-ride.html?se=2026-12-16T1${n}%3A00%3A00Z&sig=sig-${n}&sv=2024-08-04&sp=r&sr=b`
+    let revision = 0
+    const rpc = vi.fn().mockImplementation(async () => ({
+      ok: true,
+      data: {
+        roomId: 'room-1',
+        messages: [{
+          id: 'm-reply', roomId: 'room-1', role: 'bot', text: 'Your standalone HTML is ready',
+          createdAtMs: 100,
+          media: [{ kind: 'file', path: signedUrl(revision), name: 'pelican-ride.html', mimeType: 'text/html', imageId: 'file-1' }]
+        }]
+      }
+    }))
+    vi.stubGlobal('window', { electron: { dot: { rpc } } })
+    useBotStore.setState({
+      bots: [dotBot], accounts: { [account.id]: account }, messages: { [bot.id]: [] }, typing: {}
+    })
+    for (revision = 1; revision <= 4; revision += 1) {
+      await store().refreshBotHistory(bot.id)
+      const media = store().messages[bot.id]?.[0]?.media
+      expect(media).toHaveLength(1)
+      expect(media?.[0]?.path).toBe(signedUrl(revision))
+    }
   })
 
   it('drops observer snapshots from the previous Hark session or account', () => {

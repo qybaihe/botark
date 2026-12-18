@@ -6,15 +6,19 @@ import { proxyFetch } from '../proxyTransport'
 import { upsertDotCredentials } from './dotAuth'
 import {
   closeCelsiusWatcher,
+  dotAttachmentsToMedia,
   dotNativeTurnFailure,
   ensureCelsiusWatcher,
   ensureRoomPoller,
   isDotCelsiusLive,
+  normalizeRoomMessage,
+  onDotRealtimeEvent,
   registerDotRoomAttachment,
   sendAndWatchDotRoomReply,
   streamDotNativeTurn,
   uploadDotRoomAttachment
 } from './dotClient'
+import { messageSignature } from './dotNormalizers'
 
 const { sockets, hooks, FakeWebSocket } = vi.hoisted(() => {
   class MiniEmitter {
@@ -268,6 +272,105 @@ describe('Dot background stream lifecycle', () => {
     await vi.advanceTimersByTimeAsync(120_000)
     expect(fetchCalls('/messaging/rooms/')).toHaveLength(pollsBefore)
     expect(fetchCalls('auth.openai.com/oauth/token')).toHaveLength(1)
+  })
+})
+
+describe('Dot signed attachment normalization & polling', () => {
+  it('dedupes same-message signed attachment variants and carries the stable file id', () => {
+    const signed = (sig: string, file = 'file-pelican/pelican-ride.html') =>
+      `https://files.oaiusercontent.com/${file}?se=2026-12-16T12%3A00%3A00Z&sv=2024-08-04&sp=r&sr=b&sig=${sig}`
+    const msg = normalizeRoomMessage({
+      id: 'm1',
+      room_id: 'r1',
+      role: 'assistant',
+      content: {
+        text: 'Ready',
+        attachments: [{ attachment_id: 'att-1', type: 'file', file_id: 'file-pelican', file: { id: 'file-pelican', name: 'pelican-ride.html' } }],
+        files: [
+          { file_id: 'file-pelican', name: 'pelican-ride.html', download_url: signed('sig-a') },
+          { file_id: 'file-chart', name: 'chart.png', download_url: signed('sig-c1', 'file-chart/chart.png') }
+        ],
+        images: [{ url: signed('sig-c2', 'file-chart/chart.png'), name: 'chart.png' }]
+      }
+    }, 'r1')
+    expect(msg.attachments?.[0]?.downloadUrl).toBe(signed('sig-a'))
+    const media = dotAttachmentsToMedia(msg.attachments)
+    expect(media).toEqual([
+      { kind: 'file', path: signed('sig-a'), name: 'pelican-ride.html', mimeType: 'text/html', imageId: 'file-pelican' },
+      { kind: 'image', path: signed('sig-c1', 'file-chart/chart.png'), name: 'chart.png', mimeType: 'image/png', imageId: 'file-chart' }
+    ])
+    expect(dotAttachmentsToMedia([
+      { attachmentId: 'a1', type: 'file', fileId: 'file-pelican', name: 'pelican-ride.html', downloadUrl: signed('old') },
+      { attachmentId: 'a1', type: 'file', fileId: 'file-pelican', name: 'pelican-ride.html', downloadUrl: signed('new') }
+    ])?.map((m) => m.path)).toEqual([signed('new')])
+  })
+
+  it('keeps message signatures stable across signed URL rotations but sensitive to real edits', () => {
+    const build = (sig: string, text = 'Ready', extra = false) => normalizeRoomMessage({
+      id: 'm1',
+      room_id: 'r1',
+      role: 'assistant',
+      content: {
+        text,
+        attachments: [
+          { attachment_id: 'att-1', type: 'file', file_id: 'file-1', file: { id: 'file-1', name: 'pelican-ride.html', download_url: `https://files.oaiusercontent.com/file-1/pelican-ride.html?se=100&sv=2024-08-04&sig=${sig}` } },
+          ...(extra ? [{ attachment_id: 'att-2', type: 'file', file_id: 'file-2', file: { id: 'file-2', name: 'b.txt', download_url: 'https://files.oaiusercontent.com/file-2/b.txt?sig=x&se=100' } }] : [])
+        ]
+      }
+    }, 'r1')
+    const initial = build('sig-1')
+    expect(messageSignature(build('sig-2'))).toBe(messageSignature(initial))
+    expect(messageSignature(build('sig-1', 'Updated'))).not.toBe(messageSignature(initial))
+    expect(messageSignature(build('sig-1', 'Ready', true))).not.toBe(messageSignature(initial))
+  })
+
+  it('does not re-emit a room reply when polling only rotates its signed attachment URL', async () => {
+    vi.useFakeTimers()
+    const accountId = 'dot_signed_poll'
+    seedAccount(accountId)
+    const { patchStoredDotAccount } = await import('./dotAuth')
+    patchStoredDotAccount(accountId, { activeDotId: 'd1', roomId: 'r1', botId: 'bot-1' })
+    let revision = 1
+    let messageText = 'HTML ready'
+    const rawMessage = () => ({
+      id: 'm-reply',
+      room_id: 'r1',
+      role: 'assistant',
+      content: {
+        text: messageText,
+        attachments: [{
+          attachment_id: 'att-1',
+          type: 'file',
+          file_id: 'file-1',
+          file: { id: 'file-1', name: 'pelican-ride.html', download_url: `https://files.oaiusercontent.com/file-1/pelican-ride.html?se=${100 + revision}&sv=2024-08-04&sp=r&sig=sig-${revision}` }
+        }]
+      },
+      created_at: '2026-12-16T08:00:00Z'
+    })
+    const seed = normalizeRoomMessage(rawMessage(), 'r1')
+    vi.mocked(proxyFetch).mockImplementation(async (_proxy, url) => {
+      if (String(url).includes('/messaging/rooms/r1/messages')) {
+        revision += 1
+        return Response.json({ items: [rawMessage()] })
+      }
+      return Response.json({})
+    })
+    const emitted: string[] = []
+    const unsub = onDotRealtimeEvent((ev) => {
+      if (ev.type === 'message') emitted.push(ev.message.text)
+    })
+    try {
+      ensureRoomPoller(accountId, 'r1', [seed])
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(fetchCalls('/messaging/rooms/r1/messages').length).toBeGreaterThanOrEqual(2)
+      expect(emitted).toEqual([])
+
+      messageText = 'HTML updated'
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(emitted).toEqual(['HTML updated'])
+    } finally {
+      unsub()
+    }
   })
 })
 

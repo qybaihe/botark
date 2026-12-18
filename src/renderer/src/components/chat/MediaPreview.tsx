@@ -1,6 +1,7 @@
 import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
 import { memo, useEffect, useMemo, useState } from 'react'
 import { Check, Copy, Download, FileText, Film, Image as ImageIcon, Maximize2, Music, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { isSameMediaPart, mediaPartIdentity } from '@shared/mediaIdentity'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { formatBytes } from '@/lib/format'
@@ -178,7 +179,7 @@ export function getMessageMedia({ role, media, text }: ChatMessage): ChatMediaPa
   if (inlineImages.length === 0) return parts
   return [
     ...parts,
-    ...inlineImages.filter((image) => !parts.some((part) => part.path === image.path))
+    ...inlineImages.filter((image) => !parts.some((part) => isSameMediaPart(part, image)))
   ]
 }
 
@@ -207,7 +208,7 @@ async function downloadDotMedia(accountId: string, part: ChatMediaPart) {
     accountId,
     op: 'downloadFile',
     url: isHttpUrl ? rawPath : undefined,
-    fileId: !isHttpUrl ? rawPath.replace(/^(sediment|dotfile|dotatt):\/\//i, '') : undefined,
+    fileId: (!isHttpUrl ? rawPath.replace(/^(sediment|dotfile|dotatt):\/\//i, '') : part.imageId) || undefined,
     name: part.name
   })
   if (!result.ok) throw new Error(result.message || `Dot download failed (${result.status})`)
@@ -714,7 +715,7 @@ export const MediaPreview = memo(function MediaPreview({
 
   const handleDirectDownload = async (part: ChatMediaPart) => {
     if (!accountId) return
-    const key = part.path || part.name || ''
+    const key = mediaPartIdentity(part)
     setDownloadingKey(key)
     setDownloadError(null)
     try {
@@ -766,7 +767,7 @@ export const MediaPreview = memo(function MediaPreview({
         const subtitle = isHttpUrl
           ? part.mimeType || desktopCopy("可预览 / 下载文件", "Files you can preview or download")
           : part.path
-        const key = part.path || part.name || 'part'
+        const key = mediaPartIdentity(part)
         const openPart = () => {
           if (!accountId || !onOpenDoc) return
           onOpenDoc({
