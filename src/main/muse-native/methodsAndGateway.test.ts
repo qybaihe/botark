@@ -351,7 +351,7 @@ describe('Muse gateway lifecycle and response framing', () => {
       expect(init?.credentials).toBe('include')
       expect(headers['User-Agent']).toBe(winUa)
       expect(headers['Sec-Ch-Ua-Platform']).toBe('"Windows"')
-      expect(headers['Sec-Ch-Ua']).not.toContain('Electron')
+      expect(headers['Sec-Ch-Ua']).toBe('"Chromium";v="142", "Google Chrome";v="142", "Not-A.Brand";v="99"')
     }
   })
 })

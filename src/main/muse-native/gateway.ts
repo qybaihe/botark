@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events'
 import type { ClientRequest, IncomingMessage } from 'node:http'
 import { TextDecoder } from 'node:util'
 import WebSocket from 'ws'
-import { buildChromeClientHints, cleanChromeUserAgentForGoogle, inferPlatformFromUa } from '../googleOAuthUaGuard'
+import { buildChromeClientHints, chromeVersionFromUserAgent, cleanChromeUserAgentForGoogle, inferPlatformFromUa } from '../googleOAuthUaGuard'
 import { LineSplitter } from '../lineSplitter'
 import { MuseControlPlane, MuseControlPlaneError, type FetchFn, type GatewayCreds } from './controlPlane'
 import { abortable } from './lifecycle'
@@ -327,7 +327,7 @@ export class MuseNativeGateway extends EventEmitter {
     parts.push(`app_id=${APP_ID}`, `request_id=${randomUUID()}`)
     const url = `${NOISE_URL}?${parts.join('&')}`
     const userAgent = this.opts.userAgent || cleanChromeUserAgentForGoogle('')
-    const clientHints = buildChromeClientHints(process.versions.chrome, inferPlatformFromUa(userAgent))
+    const clientHints = buildChromeClientHints(chromeVersionFromUserAgent(userAgent), inferPlatformFromUa(userAgent))
 
     let ws: WebSocket
     try {
@@ -394,7 +394,7 @@ export class MuseNativeGateway extends EventEmitter {
       }
       this.ws = null
       const msg = e instanceof Error ? e.message : String(e)
-      this.setPhase('error', msg, 'handshake_failed', e instanceof MuseGatewayError ? e.status : undefined)
+      this.setPhase('error', msg, e instanceof MuseGatewayError ? e.code : 'handshake_failed', e instanceof MuseGatewayError ? e.status : undefined)
       throw e instanceof MuseGatewayError ? e : new MuseGatewayError(msg, 'handshake_failed')
     }
 

@@ -434,7 +434,7 @@ describe('Muse multi-account isolation', () => {
     expect(manager.getStatus(accA)?.signedIn).toBe(true)
   })
 
-  it('marks only account A signed-out when muse.ai rejects its session with 401 instead of leaving it stuck connecting', async () => {
+  it('marks only account A signed-out and clears its cookie after consecutive confirmed 401s without touching account B', async () => {
     const accA = 'acc_revoked'
     const accB = 'acc_healthy'
     const sesA = h.getSession(partitionForAccount(accA))
@@ -444,8 +444,14 @@ describe('Muse multi-account isolation', () => {
 
     const events: MuseMainEvent[] = []
     manager.onEvent((e) => events.push(e))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
-    sesA.fetch.mockImplementation(async (url: string) => {
+    sesA.revokedCookies.add('revoked-a')
+    sesA.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      sesA.fetchCalls.push({ url, init })
+      if (url.endsWith('/api/auth/check')) {
+        return Response.json({ ok: false }, { status: 401, headers: { 'Content-Type': 'application/json' } })
+      }
       if (url.includes('/api/hatch/')) return Response.json({ error: 'unauthorized' }, { status: 401 })
       return Response.json({ ok: true })
     })
@@ -454,7 +460,7 @@ describe('Muse multi-account isolation', () => {
     expect(stA.signedIn).toBe(false)
     expect(stA.ready).toBe(false)
     expect(stA.phase).toBe('signed-out')
-    expect(events.some((e) => e.type === 'login' && e.accountId === accA && !e.signedIn)).toBe(true)
+    expect(sesA.fetchCalls.filter((c) => c.url.endsWith('/api/auth/check'))).toHaveLength(2)
     await vi.waitFor(() => expect(sesA.cookies.items).toHaveLength(0))
 
     const internals = manager as unknown as { native: { peek: (id: string) => unknown } }
@@ -464,6 +470,181 @@ describe('Muse multi-account isolation', () => {
     expect(stB.signedIn).toBe(true)
     expect(await sesB.cookies.get({ name: 'hatch_sess' })).toEqual([hatch('healthy-b')])
     expect(events.every((e) => e.type !== 'login' || e.accountId !== accB || e.signedIn)).toBe(true)
+    warn.mockRestore()
+  })
+
+  it('keeps hatch_sess and stays online through transient 200 HTML challenges and single 401s on startup ensure', async () => {
+    const acc = 'acc_startup_challenge'
+    const ses = h.getSession(partitionForAccount(acc))
+    await ses.cookies.set(hatch('healthy-cookie'))
+
+    const events: MuseMainEvent[] = []
+    manager.onEvent((e) => events.push(e))
+
+    let authChecks = 0
+    ses.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      ses.fetchCalls.push({ url, init })
+      if (url.endsWith('/api/auth/check')) {
+        authChecks++
+        if (authChecks === 1) {
+          return new Response('<!DOCTYPE html><html><body>Just a moment...</body></html>', {
+            status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' }
+          })
+        }
+        if (authChecks === 2) return Response.json({ ok: false }, { status: 401 })
+        return Response.json({ ok: true, outcome: 'validated', viewer_id: 'viewer-healthy' })
+      }
+      if (url.endsWith('/api/hatch/vm/wake')) return Response.json({ status: 'wake_requested' })
+      return Response.json({ error: 'offline' }, { status: 400 })
+    })
+
+    const first = await manager.ensure('bot_startup', acc)
+    expect(first.signedIn).toBe(true)
+    expect(await ses.cookies.get({ name: 'hatch_sess' })).toEqual([hatch('healthy-cookie')])
+    expect(events.some((e) => e.type === 'login' && !e.signedIn)).toBe(false)
+
+    const internals = manager as unknown as { sessions: Map<string, { authChecked?: boolean }> }
+    internals.sessions.get(acc)!.authChecked = false
+    const second = await manager.refreshSession(acc)
+    expect(second?.signedIn).toBe(true)
+    expect(await ses.cookies.get({ name: 'hatch_sess' })).toEqual([hatch('healthy-cookie')])
+    expect(events.some((e) => e.type === 'login' && !e.signedIn)).toBe(false)
+  })
+
+  it('confirms control-plane 403/401 before signing out, preserving active streams on transient failures', async () => {
+    const acc = 'acc_transient_cp'
+    const ses = h.getSession(partitionForAccount(acc))
+    await ses.cookies.set(hatch('stream-cookie'))
+    await manager.ensure('bot_stream', acc)
+
+    const internals = manager as unknown as {
+      native: { get: (id: string) => { gateway: { phase: string; lastErrorCode: string; lastErrorStatus?: number; emit: (ev: string, ...args: unknown[]) => void } } }
+      sessions: Map<string, { confirmingAuth?: Promise<void> }>
+      activeStreams: Map<string, { controller: AbortController }>
+    }
+    const gateway = internals.native.get(acc).gateway
+    const turnController = new AbortController()
+    internals.activeStreams.set(acc, { controller: turnController })
+    const events: MuseMainEvent[] = []
+    manager.onEvent((e) => events.push(e))
+
+    let checks = 0
+    ses.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      ses.fetchCalls.push({ url, init })
+      if (url.endsWith('/api/auth/check')) {
+        checks++
+        if (checks === 1) return Response.json({ error: 'forbidden' }, { status: 403 })
+        return Response.json({ ok: true, outcome: 'validated', viewer_id: 'viewer-stream' })
+      }
+      return Response.json({ error: 'forbidden' }, { status: 403 })
+    })
+
+    gateway.lastErrorCode = 'signed_out'
+    gateway.lastErrorStatus = 403
+    gateway.emit('phase', 'error', '/api/hatch/lease-vm: not signed in (403)')
+    await internals.sessions.get(acc)?.confirmingAuth
+
+    expect(manager.getStatus(acc)?.signedIn).toBe(true)
+    expect(turnController.signal.aborted).toBe(false)
+    expect(await ses.cookies.get({ name: 'hatch_sess' })).toEqual([hatch('stream-cookie')])
+    expect(events.some((e) => e.type === 'login' && !e.signedIn)).toBe(false)
+  })
+
+  it('does not flap login events on persistent 403 and preserves the localized signed-out detail', async () => {
+    const acc = 'acc_persistent_403'
+    const ses = h.getSession(partitionForAccount(acc))
+    await ses.cookies.set(hatch('keep-403-cookie'))
+
+    const events: MuseMainEvent[] = []
+    manager.onEvent((e) => events.push(e))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    ses.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      ses.fetchCalls.push({ url, init })
+      return Response.json({ error: 'forbidden' }, { status: 403 })
+    })
+
+    await manager.ensure('bot_403', acc)
+    await manager.refreshSession(acc)
+    await manager.refreshSession(acc)
+
+    const loginEvents = events.filter((e) => e.type === 'login')
+    expect(loginEvents).toHaveLength(0)
+    expect(manager.getStatus(acc)?.signedIn).toBe(false)
+    expect(manager.getStatus(acc)?.phase).toBe('signed-out')
+    expect(manager.getStatus(acc)?.phaseDetail).not.toBe('Sign in to muse.ai in the web session')
+    expect(await ses.cookies.get({ name: 'hatch_sess' })).toEqual([hatch('keep-403-cookie')])
+
+    const internals = manager as unknown as { sessions: Map<string, { status: { signedIn: boolean } }> }
+    internals.sessions.get(acc)!.status.signedIn = true
+    await manager.refreshSession(acc)
+    await manager.refreshSession(acc)
+    const afterOnline = events.filter((e) => e.type === 'login')
+    expect(afterOnline).toEqual([{ type: 'login', accountId: acc, signedIn: false }])
+    warn.mockRestore()
+  })
+
+  it('keeps a login signed-out when the gateway rejects right after finalizeSignedIn instead of forcing busy', async () => {
+    const acc = 'acc_finalize_401'
+    const ses = h.getSession(partitionForAccount(acc))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let authChecks = 0
+
+    ses.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      ses.fetchCalls.push({ url, init })
+      if (url.endsWith('/api/auth/check')) {
+        authChecks++
+        if (authChecks === 1) return Response.json({ ok: true, outcome: 'validated', viewer_id: 'viewer-new' })
+        return Response.json({ ok: false }, { status: 401 })
+      }
+      if (url.includes('/api/hatch/')) return Response.json({ error: 'unauthorized' }, { status: 401 })
+      return Response.json({ error: 'offline' }, { status: 400 })
+    })
+
+    const login = manager.openLogin('bot_finalize', acc)
+    await vi.waitFor(() => {
+      expect(h.FakeBrowserWindow.instances.some(
+        (w) => w !== mainWindow && w.options.webPreferences?.partition === partitionForAccount(acc)
+      )).toBe(true)
+    })
+    await ses.cookies.set(hatch('new-login-cookie'))
+    await vi.waitFor(() => expect(manager.getStatus(acc)?.phase).toBe('signed-out'))
+    await login
+
+    const status = manager.getStatus(acc)!
+    expect(status.signedIn).toBe(false)
+    expect(status.ready).toBe(false)
+    expect(status.phase).toBe('signed-out')
+    warn.mockRestore()
+  })
+
+  it('blocks ensure with show=true during an open login window even when a transitional hatch_sess exists', async () => {
+    const acc = 'acc_transitional_login'
+    const ses = h.getSession(partitionForAccount(acc))
+    const login = manager.openLogin('bot_transitional', acc)
+    await vi.waitFor(() => {
+      expect(h.FakeBrowserWindow.instances.some(
+        (w) => w !== mainWindow && w.options.webPreferences?.partition === partitionForAccount(acc)
+      )).toBe(true)
+    })
+
+    await ses.cookies.set(hatch('transitional-cookie'))
+    ses.fetch.mockClear()
+    const status = await manager.ensure('bot_transitional', acc, { show: true })
+    expect(status.signedIn).toBe(false)
+    expect(views.list().filter((v) => v.accountId === acc)).toHaveLength(0)
+    expect(ses.fetch).not.toHaveBeenCalled()
+    expect(await ses.cookies.get({ name: 'hatch_sess' })).toEqual([hatch('transitional-cookie')])
+    await login
+  })
+
+  it('applies clean Chrome UA when WebSessionPane creates a Muse view before prepareSession runs', async () => {
+    const acc = 'acc_pane_first'
+    const ses = h.getSession(partitionForAccount(acc))
+    views.create({ botId: 'bot_pane_first', accountId: acc, url: 'https://muse.ai', label: 'Meta Muse · Pane' })
+    expect(ses.getUserAgent()).not.toMatch(/Electron|BotArk/)
+    expect(ses.getUserAgent()).toContain('Windows NT 10.0; Win64; x64')
+    expect(ses.beforeSendHeadersFilter?.urls).toContain('*://*.muse.ai/*')
   })
 
   it('flags duplicate Muse viewer ids across two BotArk accounts without logging tokens', async () => {

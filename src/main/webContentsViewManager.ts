@@ -6,6 +6,7 @@ import {
   shell,
   WebContentsView,
   type Rectangle,
+  type Session,
   type WebContents
 } from 'electron'
 import type {
@@ -18,6 +19,7 @@ import { getAppWindowIcon } from './appIcon'
 import { applyProxyToPartition } from './muse/accountProxy'
 import {
   attachGoogleOAuthWebContentsGuard,
+  cleanChromeUserAgentForGoogle,
   installGoogleOAuthHeaderGuard
 } from './googleOAuthUaGuard'
 
@@ -107,6 +109,27 @@ export function isHttpUrl(url: string): boolean {
   }
 }
 
+function isMuseSessionRequest(url?: string, label?: string): boolean {
+  if (url) {
+    try {
+      const host = new URL(url).hostname.toLowerCase()
+      return host === 'muse.ai' || host.endsWith('.muse.ai')
+    } catch {
+      /* fall through */
+    }
+  }
+  return Boolean(label?.startsWith('Meta Muse · '))
+}
+
+function configureWebViewSession(ses: Session, url?: string, label?: string): void {
+  const includeMuseOrigins = isMuseSessionRequest(url, label)
+  if (includeMuseOrigins && typeof ses.setUserAgent === 'function') {
+    const cleanUa = cleanChromeUserAgentForGoogle(ses.getUserAgent())
+    if (ses.getUserAgent() !== cleanUa) ses.setUserAgent(cleanUa)
+  }
+  installGoogleOAuthHeaderGuard(ses, { includeMuseOrigins })
+}
+
 function toRectangle(bounds: WebViewBounds): Rectangle {
   return {
     x: Math.round(bounds.x),
@@ -178,7 +201,7 @@ export class WebContentsViewManager {
     if (existing) this.destroy(viewId)
 
     const ses = electronSession.fromPartition(partition)
-    installGoogleOAuthHeaderGuard(ses)
+    configureWebViewSession(ses, request.url, request.label)
     const view = new WebContentsView({
       webPreferences: {
         partition,
@@ -370,7 +393,7 @@ export class WebContentsViewManager {
     opening.signal.throwIfAborted()
     this.requireAvailable(partition)
     const ses = electronSession.fromPartition(partition)
-    installGoogleOAuthHeaderGuard(ses)
+    configureWebViewSession(ses, request.url, request.title)
 
     const windowIcon = getAppWindowIcon()
     const popup = new BrowserWindow({

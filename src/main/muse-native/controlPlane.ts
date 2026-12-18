@@ -4,7 +4,7 @@
  * never reads, stores or logs cookie or token values.
  */
 import { setTimeout as delay } from 'node:timers/promises'
-import { buildChromeClientHints, cleanChromeUserAgentForGoogle, inferPlatformFromUa } from '../googleOAuthUaGuard'
+import { buildChromeClientHints, chromeVersionFromUserAgent, cleanChromeUserAgentForGoogle, inferPlatformFromUa } from '../googleOAuthUaGuard'
 
 const ORIGIN = 'https://muse.ai'
 
@@ -46,7 +46,7 @@ export class MuseControlPlane {
 
   constructor(private readonly fetchFn: FetchFn, opts: MuseControlPlaneOptions = {}) {
     this.userAgent = opts.userAgent || cleanChromeUserAgentForGoogle('')
-    this.clientHints = buildChromeClientHints(process.versions.chrome, inferPlatformFromUa(this.userAgent))
+    this.clientHints = buildChromeClientHints(chromeVersionFromUserAgent(this.userAgent), inferPlatformFromUa(this.userAgent))
   }
 
   private async post(path: string, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {

@@ -180,6 +180,11 @@ function normalizeChromeVersion(chromeVersion = process.versions?.chrome): strin
   return chromeVersion && /^\d+(\.\d+)*$/.test(chromeVersion) ? chromeVersion : DEFAULT_CHROME_VERSION
 }
 
+export function chromeVersionFromUserAgent(ua: string, fallback = process.versions?.chrome): string {
+  const match = /\bChrome\/(\d+(?:\.\d+)*)/i.exec(ua)
+  return match?.[1] ?? normalizeChromeVersion(fallback)
+}
+
 export function cleanChromeUserAgentForGoogle(
   rawUa: string,
   chromeVersion = process.versions?.chrome,

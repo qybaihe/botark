@@ -27,7 +27,7 @@ vi.mock('./accountProxy', () => ({
 }))
 vi.mock('../webContentsViewManager', () => ({
   partitionForAccount: (id: string) => `persist:${id}`,
-  webViewId: (botId: string, accountId: string) => `${botId}:${accountId}`,
+  webViewId: (botId: string, accountId: string) => `${botId}::${accountId}`,
   WebContentsViewManager: vi.fn()
 }))
 vi.mock('../googleOAuthUaGuard', async (importOriginal) => ({
@@ -50,6 +50,8 @@ describe('Muse session lifecycle', () => {
   let cookies: EventEmitter
   let execute: ReturnType<typeof vi.fn>
   let clearPartition: ReturnType<typeof vi.fn>
+  let createView: ReturnType<typeof vi.fn>
+  let destroyAccountViews: ReturnType<typeof vi.fn>
 
   beforeEach(() => {
     vi.resetAllMocks()
@@ -59,12 +61,16 @@ describe('Muse session lifecycle', () => {
     mocks.partition.mockReturnValue({ cookies, fetch: mocks.fetch, getUserAgent: () => 'Chrome/136.0' })
     execute = vi.fn().mockResolvedValue({ ready: true, hook: 'dom' })
     clearPartition = vi.fn().mockResolvedValue(undefined)
+    createView = vi.fn(({ botId, accountId }) => ({ viewId: `${botId}::${accountId}` }))
+    destroyAccountViews = vi.fn()
     const view = { webContents: Object.assign(new EventEmitter(), {
       isDestroyed: () => false, getURL: () => 'https://muse.ai', setWindowOpenHandler: vi.fn(), executeJavaScript: execute
     }) }
     manager = new MuseSessionManager(
       { isDestroyed: () => true } as unknown as BrowserWindow,
-      { getView: () => view, destroy: vi.fn(), clearPartition, setPinned: vi.fn() } as unknown as WebContentsViewManager
+      {
+        getView: () => view, create: createView, destroy: vi.fn(), destroyAccountViews, clearPartition, setPinned: vi.fn()
+      } as unknown as WebContentsViewManager
     )
   })
 
@@ -215,15 +221,29 @@ describe('Muse session lifecycle', () => {
   })
 
   it.each([
-    ['HTML login page', () => new Response('<html>Log in or create</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })],
-    ['signed-out outcome', () => Response.json({ ok: true, outcome: 'signed_out' })],
-    ['redirect to /aymh', () => {
-      const res = new Response('{}', { status: 200 })
-      Object.defineProperty(res, 'redirected', { value: true })
-      Object.defineProperty(res, 'url', { value: 'https://muse.ai/aymh' })
-      return res
-    }]
-  ])('clears stale hatch_sess when /api/auth/check returns %s instead of treating it as signed in', async (_label, makeResponse) => {
+    {
+      label: 'explicit 401',
+      makeResponse: () => new Response('{"ok":false}', { status: 401, headers: { 'Content-Type': 'application/json' } }),
+      shouldClear: true
+    },
+    {
+      label: 'signed-out JSON outcome',
+      makeResponse: () => Response.json({ ok: true, outcome: 'signed_out' }),
+      shouldClear: true
+    },
+    {
+      label: '200 text/html /aymh redirect or WAF interstitial (Electron redirected=false, url="")',
+      makeResponse: () => new Response('<!DOCTYPE html><html><body>Log in or create</body></html>', {
+        status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' }
+      }),
+      shouldClear: false
+    },
+    {
+      label: '403 forbidden',
+      makeResponse: () => Response.json({ error: 'forbidden' }, { status: 403 }),
+      shouldClear: false
+    }
+  ])('handles $label during explicit openLogin (clears cookie: $shouldClear)', async ({ makeResponse, shouldClear }) => {
     const { BrowserWindow } = await import('electron')
     const fakeWin = Object.assign(new EventEmitter(), {
       webContents: Object.assign(new EventEmitter(), {
@@ -243,10 +263,12 @@ describe('Muse session lifecycle', () => {
     mocks.fetch.mockImplementation(async () => makeResponse())
 
     await expect(manager.openLogin('bot', 'account')).resolves.toMatchObject({ signedIn: false })
-    expect(mocks.removeCookie).toHaveBeenCalledWith('https://muse.ai/', 'hatch_sess')
+    if (shouldClear) expect(mocks.removeCookie).toHaveBeenCalledWith('https://muse.ai/', 'hatch_sess')
+    else expect(mocks.removeCookie).not.toHaveBeenCalled()
+    expect(destroyAccountViews).toHaveBeenCalledWith('account')
   })
 
-  it('never materializes a competing WebContentsView during an active login even when show=true', async () => {
+  it('never materializes a competing view or verifies/clears a transitional cookie during an active login', async () => {
     const { BrowserWindow } = await import('electron')
     const fakeWin = Object.assign(new EventEmitter(), {
       webContents: Object.assign(new EventEmitter(), {
@@ -263,8 +285,13 @@ describe('Muse session lifecycle', () => {
     vi.mocked(BrowserWindow).mockImplementation(function () { return fakeWin as never })
     await manager.openLogin('bot', 'account')
 
+    mocks.getCookies.mockResolvedValue([hatch('transitional-otp-cookie')])
+    mocks.fetch.mockResolvedValue(new Response('', { status: 401 }))
     const status = await manager.ensure('bot', 'account', { show: true })
     expect(status.signedIn).toBe(false)
     expect(manager.getStatus('account')).toBeUndefined()
+    expect(createView).not.toHaveBeenCalled()
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(mocks.removeCookie).not.toHaveBeenCalled()
   })
 })
