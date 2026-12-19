@@ -1,4 +1,4 @@
-import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
+import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { usePromptSlashMenu } from './PromptSlashMenu'
 import { WorkspaceTools } from '@/rooms/WorkspaceTools'
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
@@ -178,7 +178,14 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
   useDesktopLocale()
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<DraftAttachment[]>([])
-  const [draft] = useState(() => createAttachmentDraft(setAttachments))
+  const platformId = bot.platformId
+  const [draft] = useState(() => createAttachmentDraft(setAttachments, () =>
+    platformId === 'gemini-web'
+      ? desktopNotice('Gemini 网页版暂不支持直接发送附件；可在内置网页会话中上传，历史图片与文件会自动同步')
+      : platformId === 'orca'
+        ? desktopCopy('Orca 暂不支持直接发送附件', 'Orca does not support direct attachments yet')
+        : undefined
+  ))
   const [dragging, setDragging] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -295,7 +302,7 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
           )}
           {attachments.length > 0 && (
             <ul className="flex flex-wrap gap-1.5 px-1 pt-0.5 pb-1.5" aria-label={t('Attachments')}>
-              {attachments.map(({ file, status }) => {
+              {attachments.map(({ file, status, error }) => {
                 const image = file.mimeType.startsWith('image/')
                 const isImg = image && status === 'ready'
                 const isVideo = file.mimeType.startsWith('video/')
@@ -306,7 +313,8 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
                   ready: formatBytes(file.size),
                   'too-large': t('File exceeds {limit} MB', { limit: image ? 20 : 50 }),
                   empty: t('Empty file'),
-                  'read-failed': t('Could not read file')
+                  'read-failed': t('Could not read file'),
+                  unsupported: error ?? desktopCopy('暂不支持发送附件', 'Attachments are not supported on this platform')
                 }[status]
                 return (
                   <li
@@ -408,17 +416,7 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
               aria-label={`Message ${bot.name}`}
               className="block max-h-[200px] min-h-8 flex-1 resize-none bg-transparent px-1 py-[5px] text-[14px] leading-[22px] text-ink outline-none placeholder:text-ink-muted"
             />
-            {typing && onCancel && !hasContent ? (
-              <button
-                type="button"
-                onClick={onCancel}
-                aria-label={t('Stop generating')}
-                title={t('Stop generating')}
-                className="press-icon grid size-8 shrink-0 place-items-center rounded-full bg-ink text-canvas hover:bg-ink/85"
-              >
-                <Square className="size-3.5 fill-current" />
-              </button>
-            ) : (
+            {(!typing || !onCancel || hasContent) && (
               <button
                 type="button"
                 onClick={submit}
@@ -431,6 +429,17 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
                 )}
               >
                 <ArrowUp className="size-4" strokeWidth={2.25} />
+              </button>
+            )}
+            {typing && onCancel && (
+              <button
+                type="button"
+                onClick={onCancel}
+                aria-label={t('Stop generating')}
+                title={t('Stop generating')}
+                className="press-icon grid size-8 shrink-0 place-items-center rounded-full bg-ink text-canvas hover:bg-ink/85"
+              >
+                <Square className="size-3.5 fill-current" />
               </button>
             )}
           </div>

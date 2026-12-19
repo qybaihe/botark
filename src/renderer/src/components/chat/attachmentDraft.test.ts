@@ -97,6 +97,23 @@ describe('attachment drafts', () => {
     await draft.add([new File([bytes], 'chunked.dat')])
     expect(draft.forSend()?.[0]?.dataBase64).toBe(Buffer.from(bytes).toString('base64'))
   })
+
+  it('marks attachments unsupported without reading file bytes and blocks sending until removed', async () => {
+    const changed = vi.fn()
+    const draft = createAttachmentDraft(changed, () => 'Attachments are not supported on this platform')
+    const file = new File(['image-bytes'], 'clipboard.png', { type: 'image/png' })
+    const arrayBuffer = vi.spyOn(file, 'arrayBuffer')
+
+    await draft.add([file])
+
+    expect(arrayBuffer).not.toHaveBeenCalled()
+    expect(changed.mock.lastCall![0]).toMatchObject([
+      { status: 'unsupported', error: 'Attachments are not supported on this platform', file: { name: 'clipboard.png' } }
+    ])
+    expect(draft.forSend()).toBeNull()
+    draft.remove(changed.mock.lastCall![0][0].file.id)
+    expect(draft.forSend()).toEqual([])
+  })
 })
 
 describe('Markdown inline parsing', () => {

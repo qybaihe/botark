@@ -518,9 +518,12 @@ export function WorkspaceImage({
   scope?: MediaScope
 }) {
   useDesktopLocale()
+  const { path, name, mimeType, imageId, kind: mediaKind } = part
+  const agentId = scope?.agentId
+  const sessionId = scope?.sessionId
   const initialDirectSrc =
-    /^data:image\//i.test(part.path) || (isHttp(part.path) && !needsAuthProxyHttpUrl(part.path))
-      ? part.path
+    /^data:image\//i.test(path) || (isHttp(path) && !needsAuthProxyHttpUrl(path))
+      ? path
       : null
   const [src, setSrc] = useState<string | null>(initialDirectSrc)
   const [failed, setFailed] = useState(false)
@@ -530,20 +533,21 @@ export function WorkspaceImage({
 
   useEffect(() => {
     const nextDirect =
-      /^data:image\//i.test(part.path) || (isHttp(part.path) && !needsAuthProxyHttpUrl(part.path))
-        ? part.path
+      /^data:image\//i.test(path) || (isHttp(path) && !needsAuthProxyHttpUrl(path))
+        ? path
         : null
     setSrc(nextDirect)
     setFailed(false)
     setTriedProxy(false)
-  }, [part.path])
+  }, [path])
 
   useEffect(() => {
     if (src || failed || !accountId) return
     let cancelled = false
+    const media: ChatMediaPart = { path, name, mimeType, imageId, kind: mediaKind }
     void (async () => {
       try {
-        const fetched = await fetchPlatformMediaBytes(accountId, part, scope)
+        const fetched = await fetchPlatformMediaBytes(accountId, media, { agentId, sessionId })
         if (cancelled) return
         if (!fetched?.dataBase64) {
           setFailed(true)
@@ -554,8 +558,8 @@ export function WorkspaceImage({
             ? fetched.mimeType
             : undefined) ||
           sniffImageMimeFromBase64(fetched.dataBase64) ||
-          (part.mimeType?.toLowerCase().startsWith('image/') ? part.mimeType : undefined) ||
-          (looksLikeImage(part) ? 'image/png' : '')
+          (mimeType?.toLowerCase().startsWith('image/') ? mimeType : undefined) ||
+          (looksLikeImage(media) ? 'image/png' : '')
         if (!mime) {
           setFailed(true)
           return
@@ -568,7 +572,7 @@ export function WorkspaceImage({
     return () => {
       cancelled = true
     }
-  }, [accountId, part, scope, src, failed, retryNonce])
+  }, [accountId, path, name, mimeType, imageId, mediaKind, agentId, sessionId, src, failed, retryNonce])
 
   const filename = part.name || (!isHttp(part.path) ? part.path.split('/').pop() : undefined) || 'image.png'
 
@@ -666,11 +670,13 @@ function WorkspaceAV({
 }) {
   useDesktopLocale()
   const { path, name, mimeType, imageId, kind: mediaKind } = part
+  const agentId = scope?.agentId
+  const sessionId = scope?.sessionId
   const directSrc = /^data:(?:audio|video)\//i.test(path) || (isHttp(path) && !needsAuthProxyHttpUrl(path)) ? path : null
   const [retryNonce, setRetryNonce] = useState(0)
   const source = useMemo(() => ({
-    accountId, part: { path, name, mimeType, imageId, kind: mediaKind }, kind, scope, retryNonce
-  }), [accountId, path, name, mimeType, imageId, mediaKind, kind, scope, retryNonce])
+    accountId, part: { path, name, mimeType, imageId, kind: mediaKind }, kind, scope: { agentId, sessionId }, retryNonce
+  }), [accountId, path, name, mimeType, imageId, mediaKind, kind, agentId, sessionId, retryNonce])
   const [proxySrc, setProxySrc] = useState<{ source: typeof source; url: string }>()
   const [failedSource, setFailedSource] = useState<typeof source>()
   const [proxySource, setProxySource] = useState<typeof source>()
@@ -820,6 +826,9 @@ function WorkspaceFileCard({
   onDownload: () => void
 }) {
   useDesktopLocale()
+  const { path, name, mimeType, imageId, kind: mediaKind } = part
+  const agentId = scope?.agentId
+  const sessionId = scope?.sessionId
   const [snippet, setSnippet] = useState<{ text: string; truncated: boolean } | null>(null)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [retryNonce, setRetryNonce] = useState(0)
@@ -830,13 +839,14 @@ function WorkspaceFileCard({
     setPreviewError(null)
     if (!autoPreview || !accountId) return
     let cancelled = false
+    const media: ChatMediaPart = { path, name, mimeType, imageId, kind: mediaKind }
     void (async () => {
       try {
-        const fetched = await fetchPlatformMediaBytes(accountId, part, scope)
+        const fetched = await fetchPlatformMediaBytes(accountId, media, { agentId, sessionId })
         if (cancelled) return
         if (fetched?.dataBase64) {
-          const mime = (fetched.mimeType || part.mimeType || '').toLowerCase()
-          if (!mime || mime.startsWith('text/') || /json|xml|javascript|yaml|markdown|csv/.test(mime) || TEXT_PREVIEW_EXT.test(part.name || part.path)) {
+          const mime = (fetched.mimeType || mimeType || '').toLowerCase()
+          if (!mime || mime.startsWith('text/') || /json|xml|javascript|yaml|markdown|csv/.test(mime) || TEXT_PREVIEW_EXT.test(name || path)) {
             const next = decodeUtf8Snippet(fetched.dataBase64)
             if (next.text.trim()) setSnippet(next)
           }
@@ -848,7 +858,7 @@ function WorkspaceFileCard({
     return () => {
       cancelled = true
     }
-  }, [accountId, part, scope, autoPreview, retryNonce])
+  }, [accountId, path, name, mimeType, imageId, mediaKind, agentId, sessionId, autoPreview, retryNonce])
 
   const isHttpUrl = isHttp(part.path)
   const isArtifactRef = isMuseArtifactRef(part.path)

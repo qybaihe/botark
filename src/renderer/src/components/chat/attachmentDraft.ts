@@ -6,7 +6,8 @@ const MAX_FILE_ATTACHMENT_BYTES = 50 * 1024 * 1024
 
 export type DraftAttachment = {
   file: AttachmentMeta
-  status: 'reading' | 'ready' | 'too-large' | 'empty' | 'read-failed'
+  status: 'reading' | 'ready' | 'too-large' | 'empty' | 'read-failed' | 'unsupported'
+  error?: string
 }
 
 function inferBrowserFileMime(file: File): string {
@@ -30,7 +31,7 @@ function inferBrowserFileMime(file: File): string {
   return file.type || 'application/octet-stream'
 }
 
-function queueFile(file: File): DraftAttachment {
+function queueFile(file: File, unsupportedReason?: string): DraftAttachment {
   const mimeType = inferBrowserFileMime(file)
   const limit = mimeType.startsWith('image/') ? MAX_IMAGE_ATTACHMENT_BYTES : MAX_FILE_ATTACHMENT_BYTES
   return {
@@ -40,7 +41,8 @@ function queueFile(file: File): DraftAttachment {
       size: file.size,
       mimeType
     },
-    status: file.size === 0 ? 'empty' : file.size > limit ? 'too-large' : 'reading'
+    status: unsupportedReason ? 'unsupported' : file.size === 0 ? 'empty' : file.size > limit ? 'too-large' : 'reading',
+    error: unsupportedReason
   }
 }
 
@@ -83,7 +85,10 @@ async function encodeAttachmentChunks(buffer: ArrayBuffer): Promise<string> {
 }
 
 /** Keeps file selection synchronous so a submit in the same event turn sees it. */
-export function createAttachmentDraft(onChange: (entries: DraftAttachment[]) => void) {
+export function createAttachmentDraft(
+  onChange: (entries: DraftAttachment[]) => void,
+  getUnsupportedReason?: () => string | undefined
+) {
   let entries: DraftAttachment[] = []
   const update = (next: DraftAttachment[]) => {
     entries = next
@@ -92,7 +97,8 @@ export function createAttachmentDraft(onChange: (entries: DraftAttachment[]) => 
 
   return {
     async add(files: FileList | File[]): Promise<void> {
-      const batch = Array.from(files, (file) => ({ file, entry: queueFile(file) }))
+      const unsupportedReason = getUnsupportedReason?.()
+      const batch = Array.from(files, (file) => ({ file, entry: queueFile(file, unsupportedReason) }))
       if (batch.length === 0) return
       update([...entries, ...batch.map(({ entry }) => entry)])
       await Promise.all(batch.map(async ({ file, entry }) => {
