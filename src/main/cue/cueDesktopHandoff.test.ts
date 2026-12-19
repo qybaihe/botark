@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { join as posixJoin, resolve as posixResolve } from 'node:path/posix'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
@@ -74,14 +75,14 @@ let tempRoot = ''
 let xdgDataHome = ''
 
 function desktopPath(base = xdgDataHome): string {
-  return join(base, 'applications', 'botark-cuedev.desktop')
+  return posixJoin(base, 'applications', 'botark-cuedev.desktop')
 }
 
 describe('Cue system-browser login hand-off', () => {
   beforeEach(() => {
-    tempRoot = mkdtempSync(join(tmpdir(), 'cue-handoff-test-'))
-    state.homeDir = join(tempRoot, 'home')
-    xdgDataHome = join(tempRoot, 'xdg-data')
+    tempRoot = mkdtempSync(join(tmpdir(), 'cue-handoff-test-')).replace(/\\/g, '/')
+    state.homeDir = posixJoin(tempRoot, 'home')
+    xdgDataHome = posixJoin(tempRoot, 'xdg-data')
     state.xdgQueryDefault = ''
     state.xdgDefaultError = null
     state.execFile.mockClear()
@@ -145,7 +146,7 @@ describe('Cue system-browser login hand-off', () => {
 
     delete process.env['XDG_DATA_HOME']
     await mod.startCueBrowserLogin('appimage-unset-xdg')
-    const expectedHomeFile = desktopPath(join(state.homeDir, '.local', 'share'))
+    const expectedHomeFile = desktopPath(posixJoin(state.homeDir, '.local', 'share'))
     expect(existsSync(expectedHomeFile)).toBe(true)
     expect(readFileSync(expectedHomeFile, 'utf8')).toContain('Exec="/opt/BotArk.AppImage" %u\n')
 
@@ -183,7 +184,10 @@ describe('Cue system-browser login hand-off', () => {
     await mod.startCueBrowserLogin('dev-acc')
 
     const raw = readFileSync(desktopPath(), 'utf8')
-    expect(raw).toContain(`Exec="/opt/Dev Tools/electron\\\\$bin" "${resolve('out/main/index.js')}" %u\n`)
+    expect(raw).toContain(
+      `Exec="/opt/Dev Tools/electron\\\\$bin" ${mod.quoteDesktopExecArg(posixResolve('out/main/index.js'))} %u\n`
+    )
+    expect(raw).toContain(posixResolve('out/main/index.js'))
     expect(raw).toContain('MimeType=x-scheme-handler/cuedev;\n')
     expect(state.execFile).toHaveBeenCalledWith(
       'xdg-mime',

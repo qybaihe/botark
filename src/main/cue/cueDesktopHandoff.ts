@@ -21,7 +21,9 @@ import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { resolve } from 'node:path'
+import { dirname as posixDirname, isAbsolute as posixIsAbsolute, join as posixJoin, resolve as posixResolve } from 'node:path/posix'
+import { isAbsolute as win32IsAbsolute } from 'node:path/win32'
 import { app, shell } from 'electron'
 import { decodeJwtClaims, getCueCredentialRevision, persistCueTokens } from './cueAuth'
 
@@ -128,8 +130,11 @@ export function resolveCueLinuxApplicationsDir(
   home: string = homedir()
 ): string {
   const xdgDataHome = env['XDG_DATA_HOME']?.trim()
-  const dataHome = xdgDataHome && isAbsolute(xdgDataHome) ? xdgDataHome : join(home, '.local', 'share')
-  return join(dataHome, 'applications')
+  const isAbs = xdgDataHome ? posixIsAbsolute(xdgDataHome) || win32IsAbsolute(xdgDataHome) : false
+  const dataHome = xdgDataHome && isAbs
+    ? xdgDataHome.replace(/\\/g, '/')
+    : posixJoin(home.replace(/\\/g, '/'), '.local', 'share')
+  return posixJoin(dataHome, 'applications')
 }
 
 export function buildCueLinuxDesktopEntry(command: readonly string[]): string {
@@ -152,16 +157,16 @@ export function buildCueLinuxDesktopEntry(command: readonly string[]): string {
 function linuxCustomHandlerCommand(): string[] | null {
   if (process.platform !== 'linux') return null
   if (process.defaultApp && process.argv[1]) {
-    return [process.execPath, resolve(process.argv[1])]
+    return [process.execPath, posixResolve(process.argv[1])]
   }
   const appImage = process.env['APPIMAGE']?.trim()
-  if (appImage) return [resolve(appImage)]
+  if (appImage) return [appImage]
   return null
 }
 
 function writeDesktopEntryIfChanged(filePath: string, contents: string, existing: string | null): void {
   if (existing === contents) return
-  mkdirSync(dirname(filePath), { recursive: true })
+  mkdirSync(posixDirname(filePath), { recursive: true })
   const tmp = `${filePath}.${process.pid}.tmp`
   try {
     writeFileSync(tmp, contents, { encoding: 'utf8', mode: 0o644 })
@@ -192,7 +197,7 @@ function runXdgMime(args: readonly string[]): Promise<string> {
 
 async function registerLinuxCustomProtocol(command: readonly string[]): Promise<void> {
   const contents = buildCueLinuxDesktopEntry(command)
-  const desktopPath = join(resolveCueLinuxApplicationsDir(), CUE_LINUX_DESKTOP_FILE)
+  const desktopPath = posixJoin(resolveCueLinuxApplicationsDir(), CUE_LINUX_DESKTOP_FILE)
   let existing: string | null = null
   try {
     existing = readFileSync(desktopPath, 'utf8')
