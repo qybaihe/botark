@@ -104,13 +104,16 @@ export function createAttachmentDraft(
   initialEntries: DraftAttachment[] = []
 ) {
   let entries: DraftAttachment[] = initialEntries
+  let disposed = false
   const update = (next: DraftAttachment[]) => {
+    if (disposed) return
     entries = next
     onChange(next)
   }
 
   return {
     async add(files: FileList | File[]): Promise<void> {
+      if (disposed) return
       const unsupportedReason = getUnsupportedReason?.()
       const batch = Array.from(files, (file) => ({ file, entry: queueFile(file, unsupportedReason) }))
       if (batch.length === 0) return
@@ -118,8 +121,8 @@ export function createAttachmentDraft(
       await Promise.all(batch.map(async ({ file, entry }) => {
         if (entry.status !== 'reading') return
         const result = await readFile(file, entry)
-        // The user can remove an attachment before its read finishes.
-        if (!entries.includes(entry)) return
+        // The user can remove an attachment or unmount the composer before its read finishes.
+        if (disposed || !entries.includes(entry)) return
         update(entries.map((item) => item === entry ? result : item))
       }))
     },
@@ -129,7 +132,12 @@ export function createAttachmentDraft(
     clear() {
       update([])
     },
+    dispose() {
+      disposed = true
+      entries = []
+    },
     forSend(): AttachmentMeta[] | null {
+      if (disposed) return []
       return entries.every((entry) => entry.status === 'ready') ? entries.map((entry) => entry.file) : null
     }
   }

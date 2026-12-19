@@ -299,6 +299,62 @@ describe('MediaPreview download guards, filename sanitization & data URL handlin
     expect(museRpc).not.toHaveBeenCalled()
   })
 
+  it('decodes RFC 2397 percent-escaped octets as raw bytes and accepts percent-escaped base64', async () => {
+    const pngMagic = await fetchPlatformMediaBytes('acc_muse', {
+      kind: 'image',
+      path: 'data:application/octet-stream,%89PNG%0D%0A%1A%0A',
+      name: 'pixel.bin'
+    })
+    expect(Buffer.from(pngMagic!.dataBase64, 'base64').toString('hex')).toBe('89504e470d0a1a0a')
+
+    const escapedBase64 = await fetchPlatformMediaBytes('acc_muse', {
+      kind: 'file',
+      path: 'data:text/plain;base64,SGVsbG8%3D',
+      name: 'hello.txt'
+    })
+    expect(Buffer.from(escapedBase64!.dataBase64, 'base64').toString('utf8')).toBe('Hello')
+
+    const mixedBase64 = await fetchPlatformMediaBytes('acc_muse', {
+      kind: 'file',
+      path: 'data:text/plain;base64,SGVs%62G8%3D%0A',
+      name: 'mixed.txt'
+    })
+    expect(Buffer.from(mixedBase64!.dataBase64, 'base64').toString('utf8')).toBe('Hello')
+
+    const utf8Octets = await fetchPlatformMediaBytes('acc_muse', {
+      kind: 'file',
+      path: 'data:text/plain,%E4%B8%AD%E6%96%87',
+      name: 'zh.txt'
+    })
+    expect(Buffer.from(utf8Octets!.dataBase64, 'base64').toString('utf8')).toBe('中文')
+
+    const invalidBase64 = await fetchPlatformMediaBytes('acc_muse', {
+      kind: 'file',
+      path: 'data:text/plain;base64,SGVsbG8%21',
+      name: 'bad.txt'
+    })
+    expect(invalidBase64).toBeNull()
+
+    const anchors: Array<{ download: string; click: ReturnType<typeof vi.fn> }> = []
+    vi.stubGlobal('document', {
+      createElement: vi.fn(() => {
+        const anchor = { href: '', download: '', click: vi.fn() }
+        anchors.push(anchor)
+        return anchor
+      })
+    })
+    const blobs: Blob[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      blobs.push(obj as Blob)
+      return `blob:octet-${blobs.length}`
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    MediaPreviewModule.saveDataOrUrlToDisk('data:application/octet-stream,%89PNG%0D%0A%1A%0A', 'magic.bin')
+    MediaPreviewModule.saveDataOrUrlToDisk('data:text/plain;base64,SGVsbG8%3D', 'hello.txt')
+    expect(Buffer.from(await blobs[0]!.arrayBuffer()).toString('hex')).toBe('89504e470d0a1a0a')
+    expect(await blobs[1]!.text()).toBe('Hello')
+  })
+
   it('saves data URLs with decoded bytes, sanitized filenames, and inferred MIME extensions', async () => {
     const saveDataOrUrlToDisk = (MediaPreviewModule as unknown as Record<string, unknown>).saveDataOrUrlToDisk as
       | ((src: string, filename: string, mimeType?: string) => void)
@@ -336,5 +392,62 @@ describe('MediaPreview download guards, filename sanitization & data URL handlin
     expect(createdBlobs[0]!.type).toBe('image/png')
     expect(await createdBlobs[1]!.text()).toBe('Hello world!')
     expect(createdBlobs[2]!.type).toBe('application/pdf')
+  })
+
+  it('caps sanitized filenames to a UTF-8-safe byte budget without splitting code points', () => {
+    const cjk = MediaPreviewModule.sanitizeMediaFilename('海'.repeat(100), 'image/png')
+    expect(cjk).toBe(`${'海'.repeat(66)}.png`)
+    expect(Buffer.byteLength(cjk, 'utf8')).toBeLessThanOrEqual(255)
+
+    const emoji = MediaPreviewModule.sanitizeMediaFilename(`${'😀'.repeat(80)}.txt`)
+    expect(emoji).toBe(`${'😀'.repeat(50)}.txt`)
+    expect(emoji).not.toContain('\uFFFD')
+    expect(Buffer.byteLength(emoji, 'utf8')).toBeLessThanOrEqual(255)
+
+    const ascii = MediaPreviewModule.sanitizeMediaFilename(`${'a'.repeat(300)}.pdf`)
+    expect(ascii).toBe(`${'a'.repeat(200)}.pdf`)
+  })
+
+  it('strips query strings and hashes from WorkspaceImage and WorkspaceAV path-fallback download names', async () => {
+    const anchors: Array<{ href: string; download: string; click: ReturnType<typeof vi.fn> }> = []
+    const origCreateElement = originalDocument.createElement.bind(originalDocument)
+    vi.spyOn(originalDocument, 'createElement').mockImplementation(((tag: string) => {
+      if (tag === 'a') {
+        const anchor = { href: '', download: '', click: vi.fn() }
+        anchors.push(anchor)
+        return anchor as unknown as HTMLElement
+      }
+      return origCreateElement(tag)
+    }) as typeof originalDocument.createElement)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:av-save')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    bridge.muse = {
+      previewWorkspaceFile: vi.fn(async (_acc: string, path: string) => ({
+        path,
+        mimeType: path.endsWith('.mp3') || path.includes('.mp3?') ? 'audio/mpeg' : 'image/png',
+        dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=',
+        byteLength: 68
+      }))
+    }
+
+    await act(async () => {
+      root.render(createElement(MediaPreview, {
+        accountId: 'acc_muse',
+        parts: [
+          { kind: 'image', path: 'workspace/generated/chart.png?sig=secret&se=1#frag', mimeType: 'image/png' },
+          { kind: 'file', path: 'workspace/audio/voice.mp3?sig=secret#t=1', mimeType: 'audio/mpeg' }
+        ]
+      }))
+    })
+
+    const imageSave = allNodes(container).find((n) => n.nodeName === 'BUTTON' && n.attributes.title === 'Save Picture')!
+    const audioSave = allNodes(container).find((n) => n.nodeName === 'BUTTON' && n.attributes.title === 'Save download')!
+    expect(imageSave).toBeDefined()
+    expect(audioSave).toBeDefined()
+
+    imageSave.dispatchEvent(new globalThis.Event('click'))
+    audioSave.dispatchEvent(new globalThis.Event('click'))
+
+    expect(anchors.map((a) => a.download)).toEqual(['chart.png', 'voice.mp3'])
   })
 })

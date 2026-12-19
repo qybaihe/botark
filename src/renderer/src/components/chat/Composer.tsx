@@ -17,11 +17,7 @@ import {
   type DraftAttachment,
   type UnsupportedAttachmentReason
 } from './attachmentDraft'
-
-export type ComposerDraftSnapshot = {
-  text: string
-  attachments: DraftAttachment[]
-}
+import type { ComposerDraftStore } from './composerDraftStore'
 
 interface ComposerProps {
   bot: Bot
@@ -39,7 +35,7 @@ interface ComposerProps {
   /** The empty conversation already shows its own sign-in action. */
   hideNotice?: boolean
   draftKey?: string
-  draftStore?: Map<string, ComposerDraftSnapshot>
+  draftStore?: ComposerDraftStore
 }
 
 const MAX_HEIGHT_PX = 200
@@ -194,12 +190,16 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
   )
   const textRef = useRef(text)
   const attachmentsRef = useRef(attachments)
+  const draftKeyRef = useRef(draftKey)
+  draftKeyRef.current = draftKey
+  const mountedRef = useRef(true)
   const persistDraft = (nextText: string, nextAttachments: DraftAttachment[]) => {
-    if (!draftKey || !draftStore) return
-    if (!nextText && nextAttachments.length === 0) draftStore.delete(draftKey)
-    else draftStore.set(draftKey, { text: nextText, attachments: nextAttachments })
+    const key = draftKeyRef.current
+    if (!mountedRef.current || !key || !draftStore) return
+    draftStore.set(key, { botId: bot.id, accountId: bot.activeAccountId }, { text: nextText, attachments: nextAttachments })
   }
   const updateText = (next: string) => {
+    if (!mountedRef.current) return
     textRef.current = next
     setText(next)
     persistDraft(next, attachmentsRef.current)
@@ -207,6 +207,7 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
   const platformIdRef = useRef(bot.platformId)
   platformIdRef.current = bot.platformId
   const [draft] = useState(() => createAttachmentDraft((next) => {
+    if (!mountedRef.current) return
     attachmentsRef.current = next
     setAttachments(next)
     persistDraft(textRef.current, next)
@@ -214,6 +215,13 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
     const platformId = platformIdRef.current
     return platformId === 'gemini-web' || platformId === 'orca' ? platformId : undefined
   }, attachmentsRef.current))
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      draft.dispose()
+    }
+  }, [draft])
   const [dragging, setDragging] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)

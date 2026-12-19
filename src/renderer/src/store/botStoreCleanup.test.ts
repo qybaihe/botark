@@ -123,4 +123,38 @@ describe('cleanupAccount per-account proxy credential hygiene', () => {
     expect(updated?.status).toBe('offline')
     expect(updated?.pending).toBeFalsy()
   })
+
+  it('clears Muse proxy credentials in finally even when muse.signOut rejects', async () => {
+    const { account } = seedAccount('meta-muse', 'acc_muse_signout_err')
+    const signOut = vi.fn(async () => { throw new Error('muse signOut IPC failed') })
+    const setProxy = vi.fn(async () => ({ mode: 'direct' as const, hasPassword: false }))
+    vi.stubGlobal('window', { electron: { muse: { signOut, setProxy } } })
+
+    await useBotStore.getState().signOutAccount(account.id)
+
+    expect(signOut).toHaveBeenCalledExactlyOnceWith(account.id)
+    expect(setProxy).toHaveBeenCalledExactlyOnceWith(account.id, { mode: 'direct' })
+    const updated = useBotStore.getState().accounts[account.id]
+    expect(updated?.statusDetail).toContain('muse signOut IPC failed')
+    expect(updated?.pending).toBeFalsy()
+  })
+
+  it('clears shared proxy credentials in finally even when platform clearAuth rejects', async () => {
+    const { account } = seedAccount('hark', 'acc_hark_clearauth_err')
+    const clearAuth = vi.fn(async () => { throw new Error('hark clearAuth failed') })
+    const clearPartition = vi.fn(async () => undefined)
+    const setProxy = vi.fn(async () => ({ mode: 'direct' as const, hasPassword: false }))
+    vi.stubGlobal('window', {
+      electron: { hark: { clearAuth }, webViews: { clearPartition }, muse: { setProxy } }
+    })
+
+    await useBotStore.getState().signOutAccount(account.id)
+
+    expect(clearAuth).toHaveBeenCalledExactlyOnceWith(account.id)
+    expect(clearPartition).toHaveBeenCalledExactlyOnceWith(account.id)
+    expect(setProxy).toHaveBeenCalledExactlyOnceWith(account.id, { mode: 'direct' })
+    const updated = useBotStore.getState().accounts[account.id]
+    expect(updated?.statusDetail).toContain('hark clearAuth failed')
+    expect(updated?.pending).toBeFalsy()
+  })
 })

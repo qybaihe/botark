@@ -152,6 +152,35 @@ const MIME_EXTENSIONS: Record<string, string> = {
 }
 
 const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+const MAX_STEM_UTF8_BYTES = 200
+const MAX_FILENAME_UTF8_BYTES = 255
+
+function utf8ByteLength(value: string): number {
+  let bytes = 0
+  for (const char of value) {
+    const cp = char.codePointAt(0)!
+    bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
+  }
+  return bytes
+}
+
+function truncateUtf8Bytes(value: string, maxBytes: number): string {
+  let bytes = 0
+  let out = ''
+  for (const char of value) {
+    const cp = char.codePointAt(0)!
+    const next = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
+    if (bytes + next > maxBytes) break
+    out += char
+    bytes += next
+  }
+  return out
+}
+
+function mediaPathBasename(path: string): string | undefined {
+  if (!path || isHttp(path) || /^data:/i.test(path)) return undefined
+  return path.split(/[?#]/, 1)[0]!.split('/').pop() || undefined
+}
 
 export function sanitizeMediaFilename(filename?: string, mimeType?: string, fallback = 'media'): string {
   const raw = (filename || '').trim()
@@ -162,20 +191,85 @@ export function sanitizeMediaFilename(filename?: string, mimeType?: string, fall
     .replace(/^[.\s]+|[.\s]+$/g, '')
   if (!candidate) candidate = fallback
   if (WINDOWS_RESERVED_NAME.test(candidate)) candidate = `_${candidate}`
-  const dotIdx = candidate.lastIndexOf('.')
-  const hasExt = dotIdx > 0 && dotIdx < candidate.length - 1 && candidate.length - dotIdx <= 11
+  let dotIdx = candidate.lastIndexOf('.')
+  let hasExt = dotIdx > 0 && dotIdx < candidate.length - 1 && candidate.length - dotIdx <= 11
   if (!hasExt) {
     const mime = (mimeType || '').split(';', 1)[0]!.trim().toLowerCase()
     const ext = MIME_EXTENSIONS[mime]
-    if (ext) candidate = `${candidate}${ext}`
+    if (ext) {
+      candidate = `${candidate}${ext}`
+      dotIdx = candidate.lastIndexOf('.')
+      hasExt = true
+    }
+  }
+  if (utf8ByteLength(candidate) > MAX_FILENAME_UTF8_BYTES || utf8ByteLength(hasExt ? candidate.slice(0, dotIdx) : candidate) > MAX_STEM_UTF8_BYTES) {
+    const ext = hasExt ? candidate.slice(dotIdx) : ''
+    const stem = hasExt ? candidate.slice(0, dotIdx) : candidate
+    const stemBudget = Math.max(1, Math.min(MAX_STEM_UTF8_BYTES, MAX_FILENAME_UTF8_BYTES - utf8ByteLength(ext)))
+    const trimmedStem = truncateUtf8Bytes(stem, stemBudget).replace(/[.\s]+$/g, '') || fallback
+    candidate = `${trimmedStem}${ext}`
   }
   return candidate
 }
 
-function bytesToBase64(bytes: Uint8Array<ArrayBuffer>): string {
+const textEncoder = new TextEncoder()
+
+function isHexDigit(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102)
+}
+
+function decodePercentOctets(payload: string): Uint8Array<ArrayBuffer> {
+  if (!payload.includes('%')) return textEncoder.encode(payload)
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let total = 0
+  let rawStart = 0
+  let i = 0
+  while (i < payload.length) {
+    if (
+      payload.charCodeAt(i) === 37 &&
+      i + 2 < payload.length &&
+      isHexDigit(payload.charCodeAt(i + 1)) &&
+      isHexDigit(payload.charCodeAt(i + 2))
+    ) {
+      if (i > rawStart) {
+        const chunk = textEncoder.encode(payload.slice(rawStart, i))
+        chunks.push(chunk)
+        total += chunk.length
+      }
+      const octet = new Uint8Array(new ArrayBuffer(1))
+      octet[0] = parseInt(payload.slice(i + 1, i + 3), 16)
+      chunks.push(octet)
+      total += 1
+      i += 3
+      rawStart = i
+    } else {
+      i += 1
+    }
+  }
+  if (rawStart < payload.length) {
+    const chunk = textEncoder.encode(payload.slice(rawStart))
+    chunks.push(chunk)
+    total += chunk.length
+  }
+  const out = new Uint8Array(new ArrayBuffer(total))
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out
+}
+
+function bytesToBinaryString(bytes: Uint8Array<ArrayBuffer>): string {
   let bin = ''
-  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]!)
-  return btoa(bin)
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return bin
+}
+
+function bytesToBase64(bytes: Uint8Array<ArrayBuffer>): string {
+  return btoa(bytesToBinaryString(bytes))
 }
 
 function parseDataUrl(
@@ -189,20 +283,15 @@ function parseDataUrl(
   const mimeType = (header.split(';')[0]?.trim() || fallbackMime || 'application/octet-stream').toLowerCase()
   const payload = src.slice(comma + 1)
   if (/;base64(?:;|$)/i.test(header)) {
-    const dataBase64 = payload.replace(/\s+/g, '')
+    const rawBase64 = payload.includes('%') ? bytesToBinaryString(decodePercentOctets(payload)) : payload
+    const dataBase64 = rawBase64.replace(/[\t\n\f\r ]+/g, '')
     try {
       return { bytes: base64ToBytes(dataBase64), dataBase64, mimeType }
     } catch {
       return null
     }
   }
-  let decoded = payload
-  try {
-    decoded = decodeURIComponent(payload)
-  } catch {
-    /* keep raw payload when percent escapes are malformed */
-  }
-  const bytes = new TextEncoder().encode(decoded)
+  const bytes = decodePercentOctets(payload)
   return { bytes, dataBase64: bytesToBase64(bytes), mimeType }
 }
 
@@ -240,45 +329,40 @@ function sniffImageMimeFromBase64(b64: string): string | undefined {
 
 function stripInlineCodeSpans(line: string): string {
   if (!line.includes('`')) return line
-  let result = ''
-  let cursor = 0
-  let i = 0
-  const unmatchedLengths = new Set<number>()
-  while (i < line.length) {
-    if (line[i] !== '`') {
-      i += 1
+  const runs: Array<{ start: number; end: number; length: number }> = []
+  const indicesByLength = new Map<number, number[]>()
+  let pos = 0
+  while (pos < line.length) {
+    if (line[pos] !== '`') {
+      pos += 1
       continue
     }
-    let openEnd = i + 1
-    while (line[openEnd] === '`') openEnd += 1
-    const tickCount = openEnd - i
-    if (unmatchedLengths.has(tickCount)) {
-      i = openEnd
-      continue
-    }
-    let search = openEnd
-    let closeStart = -1
-    while (search < line.length) {
-      const next = line.indexOf('`', search)
-      if (next < 0) break
-      let runEnd = next + 1
-      while (line[runEnd] === '`') runEnd += 1
-      if (runEnd - next === tickCount) {
-        closeStart = next
-        break
-      }
-      search = runEnd
-    }
-    if (closeStart < 0) {
-      unmatchedLengths.add(tickCount)
-      i = openEnd
-      continue
-    }
-    result += line.slice(cursor, i)
-    i = closeStart + tickCount
-    cursor = i
+    let end = pos + 1
+    while (line[end] === '`') end += 1
+    const length = end - pos
+    const list = indicesByLength.get(length)
+    if (list) list.push(runs.length)
+    else indicesByLength.set(length, [runs.length])
+    runs.push({ start: pos, end, length })
+    pos = end
   }
-  return cursor === 0 ? line : result + line.slice(cursor)
+
+  const cursorByLength = new Map<number, number>()
+  let result = ''
+  let sliceCursor = 0
+  for (let i = 0; i < runs.length; i += 1) {
+    const open = runs[i]!
+    const list = indicesByLength.get(open.length)!
+    let cursor = cursorByLength.get(open.length) ?? 0
+    while (cursor < list.length && list[cursor]! <= i) cursor += 1
+    cursorByLength.set(open.length, cursor)
+    if (cursor >= list.length) continue
+    const close = runs[list[cursor]!]!
+    result += line.slice(sliceCursor, open.start)
+    sliceCursor = close.end
+    i = list[cursor]!
+  }
+  return sliceCursor === 0 ? line : result + line.slice(sliceCursor)
 }
 
 function stripMarkdownCode(text: string): string {
@@ -719,7 +803,7 @@ export function WorkspaceImage({
     }
   }, [accountId, path, name, mimeType, imageId, mediaKind, agentId, sessionId, src, failed, retryNonce])
 
-  const filename = part.name || (!isHttp(part.path) ? part.path.split('/').pop() : undefined) || 'image.png'
+  const filename = part.name || mediaPathBasename(part.path) || 'image.png'
 
   if (src) {
     return (
@@ -863,7 +947,7 @@ function WorkspaceAV({
 
   const filename =
     part.name ||
-    (!isHttp(part.path) ? part.path.split('/').pop() : undefined) ||
+    mediaPathBasename(part.path) ||
     (kind === 'audio' ? 'audio.mp3' : 'video.mp4')
 
   const handleMediaError = () => {
@@ -1118,9 +1202,7 @@ export const MediaPreview = memo(function MediaPreview({
       const dataBase64 = fetched?.dataBase64 || ''
       const mimeType = fetched?.mimeType || part.mimeType || 'application/octet-stream'
       const filename = sanitizeMediaFilename(
-        fetched?.filename ||
-          part.name ||
-          (!isHttpUrl && !/^data:/i.test(rawPath) ? rawPath.split(/[?#]/, 1)[0]!.split('/').pop() : undefined),
+        fetched?.filename || part.name || mediaPathBasename(rawPath),
         mimeType,
         'attachment'
       )

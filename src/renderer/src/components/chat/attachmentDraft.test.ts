@@ -141,6 +141,24 @@ describe('attachment drafts', () => {
       usePrefsStore.setState({ locale: originalLocale })
     }
   })
+
+  it('stops emitting updates and clears pending entries when disposed before a read completes', async () => {
+    const changed = vi.fn()
+    const draft = createAttachmentDraft(changed) as ReturnType<typeof createAttachmentDraft> & { dispose?: () => void }
+    const slow = new File(['a'], 'slow.txt')
+    let finish!: (buf: ArrayBuffer) => void
+    vi.spyOn(slow, 'arrayBuffer').mockReturnValue(new Promise((resolve) => { finish = resolve }))
+
+    const pending = draft.add([slow])
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(typeof draft.dispose).toBe('function')
+    draft.dispose!()
+    finish(new Uint8Array([97]).buffer)
+    await pending
+
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(draft.forSend()).toEqual([])
+  })
 })
 
 describe('Markdown inline parsing', () => {

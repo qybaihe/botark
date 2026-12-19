@@ -241,6 +241,7 @@ vi.hoisted(() => {
 })
 
 vi.mock('@/rooms/WorkspaceTools', () => ({ WorkspaceTools: () => null }))
+vi.mock('@/components/ui/Avatar', () => ({ BotAvatar: () => null }))
 vi.mock('./ChatHeader', () => ({ ChatHeader: () => null }))
 vi.mock('./MessageList', () => ({ MessageList: () => null, focusChatMessage: () => {} }))
 vi.mock('./TranscriptSearchBar', () => ({ TranscriptSearchBar: () => null }))
@@ -286,10 +287,16 @@ async function typeInto(textarea: TestNode, text: string) {
   await fire(textarea, 'input')
 }
 
-function makeBot(platformId: Bot['platformId'], sessionId = 'sess_1'): Bot {
+function makeBot(platformId: Bot['platformId'], sessionId: string | undefined): Bot {
+  const names: Partial<Record<Bot['platformId'], string>> = {
+    'gemini-web': 'Gemini Web',
+    dot: 'Dot',
+    hark: 'Hark',
+    antigravity: 'Antigravity'
+  }
   return {
     id: `bot_${platformId}`,
-    name: platformId === 'gemini-web' ? 'Gemini Web' : platformId === 'dot' ? 'Dot' : 'Muse',
+    name: names[platformId] ?? 'Muse',
     emoji: '',
     description: '',
     platformId,
@@ -329,13 +336,15 @@ describe('ChatArea composer draft lifecycle', () => {
     usePrefsStore.setState({ locale: originalLocale })
   })
 
-  function mountBot(platformId: Bot['platformId'], sessionId = 'sess_1') {
+  function mountBot(platformId: Bot['platformId'], sessionId: string | undefined, withMessages = true) {
     const bot = makeBot(platformId, sessionId)
     useBotStore.setState({
       bots: [bot],
       selectedBotId: bot.id,
       accounts: { acc_1: makeAccount(platformId) },
-      messages: { [bot.id]: [{ id: 'm1', botId: bot.id, accountId: 'acc_1', role: 'bot', text: 'Hi', createdAt: 1 }] },
+      messages: {
+        [bot.id]: withMessages ? [{ id: 'm1', botId: bot.id, accountId: 'acc_1', role: 'bot', text: 'Hi', createdAt: 1 }] : []
+      },
       typing: {},
       replyingTo: {},
       webSessionOpen: false,
@@ -345,7 +354,7 @@ describe('ChatArea composer draft lifecycle', () => {
   }
 
   it('preserves typed draft text and staged attachments across showWebSession toggles', async () => {
-    mountBot('meta-muse')
+    mountBot('meta-muse', 'sess_1')
     await act(async () => {
       root.render(createElement(ChatArea))
     })
@@ -394,5 +403,152 @@ describe('ChatArea composer draft lifecycle', () => {
       }))
     })
     expect(findByLabel(container, 'Message Dot')!.value).toBe('Draft for session A')
+  })
+
+  it('preserves a follow-up draft and staged attachment when activeSessionId resolves from undefined during the first turn', async () => {
+    mountBot('gemini-web', undefined, false)
+    await act(async () => {
+      root.render(createElement(ChatArea))
+    })
+    // First user message is in flight while the session id is still unassigned.
+    await act(async () => {
+      useBotStore.setState({
+        messages: {
+          'bot_gemini-web': [
+            { id: 'u1', botId: 'bot_gemini-web', accountId: 'acc_1', role: 'user', text: 'Hello', createdAt: 1, delivery: 'sending' }
+          ]
+        },
+        typing: { 'bot_gemini-web': true }
+      })
+    })
+    const textarea = findByLabel(container, 'Message Gemini Web')!
+    await typeInto(textarea, 'Follow-up typed during first turn')
+    await fire(textarea, 'paste', {
+      clipboardData: { files: [new File(['png-bytes'], 'shot.png', { type: 'image/png' })] }
+    })
+    expect(container.textContent).toContain('shot.png')
+
+    // applyReceipt resolves the session id while the user is drafting the follow-up.
+    await act(async () => {
+      useBotStore.setState((s) => ({
+        bots: s.bots.map((b) => (b.id === 'bot_gemini-web' ? { ...b, activeSessionId: 'sess_resolved' } : b)),
+        messages: {
+          ...s.messages,
+          'bot_gemini-web': [
+            { id: 'u1', botId: 'bot_gemini-web', accountId: 'acc_1', role: 'user', text: 'Hello', createdAt: 1, delivery: 'sent' },
+            { id: 'b1', botId: 'bot_gemini-web', accountId: 'acc_1', role: 'bot', text: 'Hi there', createdAt: 2 }
+          ]
+        },
+        typing: {}
+      }))
+    })
+    expect(findByLabel(container, 'Message Gemini Web')!.value).toBe('Follow-up typed during first turn')
+    expect(container.textContent).toContain('shot.png')
+
+    // The migrated draft is bound to sess_resolved, so switching away and back restores it.
+    await act(async () => {
+      useBotStore.setState((s) => ({
+        bots: s.bots.map((b) => (b.id === 'bot_gemini-web' ? { ...b, activeSessionId: 'sess_other' } : b))
+      }))
+    })
+    expect(findByLabel(container, 'Message Gemini Web')!.value).toBe('')
+    await act(async () => {
+      useBotStore.setState((s) => ({
+        bots: s.bots.map((b) => (b.id === 'bot_gemini-web' ? { ...b, activeSessionId: 'sess_resolved' } : b))
+      }))
+    })
+    expect(findByLabel(container, 'Message Gemini Web')!.value).toBe('Follow-up typed during first turn')
+    expect(container.textContent).toContain('shot.png')
+  })
+
+  it('preserves a fresh-chat draft when closing showWebSession triggers hydration resolving activeSessionId', async () => {
+    mountBot('hark', undefined, false)
+    await act(async () => {
+      root.render(createElement(ChatArea))
+    })
+    await typeInto(findByLabel(container, 'Message Hark')!, 'Draft before web session hydration')
+
+    await act(async () => {
+      useBotStore.getState().toggleWebSession()
+    })
+    await act(async () => {
+      useBotStore.getState().closeWebSession()
+    })
+    await act(async () => {
+      useBotStore.setState((s) => ({
+        bots: s.bots.map((b) => (b.id === 'bot_hark' ? { ...b, activeSessionId: 'conv_main' } : b)),
+        messages: {
+          ...s.messages,
+          bot_hark: [{ id: 'h1', botId: 'bot_hark', accountId: 'acc_1', role: 'bot', text: 'Synced history', createdAt: 1 }]
+        }
+      }))
+    })
+    expect(findByLabel(container, 'Message Hark')!.value).toBe('Draft before web session hydration')
+  })
+
+  it('allocates a distinct empty draft token on every fresh-session reset even when activeSessionId stays undefined', async () => {
+    mountBot('antigravity', 'sess_existing')
+    await act(async () => {
+      root.render(createElement(ChatArea))
+    })
+    await typeInto(findByLabel(container, 'Message Antigravity')!, 'Existing session draft')
+
+    await act(async () => {
+      useBotStore.getState().startNewAntigravitySession('bot_antigravity')
+    })
+    expect(useBotStore.getState().bots[0]?.activeSessionId).toBeUndefined()
+    expect(findByLabel(container, 'Message Antigravity')!.value).toBe('')
+
+    await typeInto(findByLabel(container, 'Message Antigravity')!, 'Stale unsubmitted new-chat draft')
+    // Clicking New chat again while still on an empty undefined session must not revive that draft.
+    await act(async () => {
+      useBotStore.getState().startNewAntigravitySession('bot_antigravity')
+    })
+    expect(useBotStore.getState().bots[0]?.activeSessionId).toBeUndefined()
+    expect(findByLabel(container, 'Message Antigravity')!.value).toBe('')
+
+    await act(async () => {
+      useBotStore.setState((s) => ({
+        bots: s.bots.map((b) => (b.id === 'bot_antigravity' ? { ...b, activeSessionId: 'sess_existing' } : b))
+      }))
+    })
+    expect(findByLabel(container, 'Message Antigravity')!.value).toBe('Existing session draft')
+  })
+
+  it('ignores a late-finishing attachment read from an unmounted composer after A -> B -> A so newer text in A is not clobbered', async () => {
+    mountBot('dot', 'sess_a')
+    await act(async () => {
+      root.render(createElement(ChatArea))
+    })
+    await typeInto(findByLabel(container, 'Message Dot')!, 'Original A')
+
+    let finishRead!: (buf: ArrayBuffer) => void
+    const slowFile = new File(['x'], 'slow.txt', { type: 'text/plain' })
+    vi.spyOn(slowFile, 'arrayBuffer').mockReturnValue(new Promise((resolve) => { finishRead = resolve }))
+    await fire(findByLabel(container, 'Message Dot')!, 'paste', { clipboardData: { files: [slowFile] } })
+    expect(container.textContent).toContain('slow.txt')
+
+    const switchSession = async (sessionId: string) => {
+      await act(async () => {
+        useBotStore.setState((s) => ({
+          bots: s.bots.map((b) => (b.id === 'bot_dot' ? { ...b, activeSessionId: sessionId } : b))
+        }))
+      })
+    }
+    await switchSession('sess_b')
+    await switchSession('sess_a')
+    const remountedA = findByLabel(container, 'Message Dot')!
+    expect(remountedA.value).toBe('Original A')
+    await typeInto(remountedA, 'Original A — newer edit')
+
+    // The first (now unmounted) sess_a composer finishes reading slow.txt.
+    await act(async () => {
+      finishRead(new Uint8Array([120]).buffer)
+      await Promise.resolve()
+    })
+
+    await switchSession('sess_b')
+    await switchSession('sess_a')
+    expect(findByLabel(container, 'Message Dot')!.value).toBe('Original A — newer edit')
   })
 })
