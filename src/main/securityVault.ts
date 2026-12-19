@@ -25,6 +25,13 @@ import {
 import { readJsonFile, writeJsonAtomicAsync } from './jsonFile'
 import { getProxyView, ProxyConfigUnreadableError } from './muse/accountProxy'
 import { nativeDisplayCopy } from './nativeDisplayCopy'
+import {
+  isLinuxBasicTextBackend,
+  isSafeStorageBackendAvailable,
+  isSafeStorageEncryptionAvailable,
+  keychainUnavailableMessage,
+  linuxBasicTextUnavailableMessage
+} from './safeStorageGuard'
 import { partitionForAccount } from './webContentsViewManager'
 
 const VAULT_FILE = 'bothub-vault.json'
@@ -141,48 +148,16 @@ function validatePublicKey(key: string): string {
   return cleanKey
 }
 
-async function isSafeStorageAvailable(): Promise<boolean> {
-  try {
-    return typeof safeStorage.isAsyncEncryptionAvailable === 'function'
-      ? await safeStorage.isAsyncEncryptionAvailable()
-      : Boolean(safeStorage.isEncryptionAvailable?.())
-  } catch {
-    return false
-  }
-}
-
-function keychainStoreUnavailableMessage(): string {
-  return nativeDisplayCopy(
-    '系统钥匙串加密（safeStorage）当前不可用，已拒绝明文落盘',
-    'OS keychain encryption (safeStorage) is unavailable; unlock your keyring and retry. Refused to save secrets in plaintext.'
-  )
-}
-
-function isLinuxBasicTextBackend(): boolean {
-  try {
-    return safeStorage.getSelectedStorageBackend?.() === 'basic_text'
-  } catch {
-    return false
-  }
-}
-
-export async function isVaultEncryptionAvailable(): Promise<boolean> {
-  try {
-    return await isSafeStorageAvailable() && !isLinuxBasicTextBackend()
-  } catch {
-    return false
-  }
+export function isVaultEncryptionAvailable(): Promise<boolean> {
+  return isSafeStorageEncryptionAvailable(safeStorage)
 }
 
 async function encryptPayload(plaintext: string): Promise<string> {
-  if (isLinuxBasicTextBackend()) {
-    throw new Error(nativeDisplayCopy(
-      'Linux 系统密钥环（Secret Service，如 gnome-keyring 或 KWallet）未运行或未解锁，safeStorage 已回退为 basic_text 固定密钥，已拒绝明文落盘。请安装并解锁系统密钥环后重试',
-      'Linux system keyring (Secret Service, such as gnome-keyring or KWallet) is not running or unlocked; safeStorage fell back to the fixed-key basic_text backend, so BotArk refused to save secrets in plaintext. Install and unlock a system keyring, then retry.'
-    ))
+  if (isLinuxBasicTextBackend(safeStorage)) {
+    throw new Error(linuxBasicTextUnavailableMessage())
   }
   if (!(await isVaultEncryptionAvailable())) {
-    throw new Error(keychainStoreUnavailableMessage())
+    throw new Error(keychainUnavailableMessage())
   }
   try {
     if (typeof safeStorage.encryptStringAsync === 'function') {
@@ -191,13 +166,13 @@ async function encryptPayload(plaintext: string): Promise<string> {
     }
     return safeStorage.encryptString(plaintext).toString('base64')
   } catch (cause) {
-    throw new Error(keychainStoreUnavailableMessage(), { cause })
+    throw new Error(keychainUnavailableMessage(), { cause })
   }
 }
 
 async function decryptPayload(encBase64: string): Promise<string> {
   // Allow recovery of legacy ciphertext from the backend that wrote it.
-  const available = await isSafeStorageAvailable()
+  const available = await isSafeStorageBackendAvailable(safeStorage)
   if (!available) {
     throw new Error('系统钥匙串加密（safeStorage）当前不可用，无法解密保险箱数据')
   }
@@ -448,7 +423,7 @@ export async function getSecurityVaultStatus(
     keychainAvailable,
     cipherSuite: keychainAvailable
       ? 'OS Keychain · AES-256-GCM (safeStorage)'
-      : isLinuxBasicTextBackend()
+      : isLinuxBasicTextBackend(safeStorage)
         ? nativeDisplayCopy(
             'Linux 未启用 Secret Service 密钥环（gnome-keyring / KWallet），拒绝 basic_text 明文等效加密',
             'Linux Secret Service keyring (gnome-keyring / KWallet) unavailable; refusing plaintext-equivalent basic_text encryption'

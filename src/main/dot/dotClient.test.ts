@@ -6,6 +6,10 @@ import { proxyFetch } from '../proxyTransport'
 import { upsertDotCredentials } from './dotAuth'
 import {
   closeCelsiusWatcher,
+  createDot,
+  createDotPage,
+  deleteDot,
+  deleteDotPage,
   dotAttachmentsToMedia,
   dotNativeTurnFailure,
   ensureCelsiusWatcher,
@@ -14,7 +18,6 @@ import {
   normalizeRoomMessage,
   onDotRealtimeEvent,
   registerDotRoomAttachment,
-  createDot,
   sendAndWatchDotRoomReply,
   streamDotNativeTurn,
   triggerRoomLivePush,
@@ -532,6 +535,80 @@ describe('Dot /live stream & write retry safety', () => {
 
     await expect(createDot(accountId, { displayName: 'My Dot' })).rejects.toThrow('socket hang up')
     expect(postCount).toBe(1)
+  })
+
+  it.each([429, 502, 503, 504])('retries DELETE /tbo and /pages once on pre-execution HTTP %i', async (status) => {
+    vi.useFakeTimers()
+    const accountId = `dot_delete_retry_${status}`
+    seedAccount(accountId)
+    let deleteDotCalls = 0
+    let deletePageCalls = 0
+    vi.mocked(proxyFetch).mockImplementation(async (_proxy, url, init) => {
+      const target = String(url)
+      if (init?.method === 'DELETE' && target.endsWith('/tbo/d-retry')) {
+        deleteDotCalls += 1
+        return deleteDotCalls === 1 ? new Response('busy', { status }) : Response.json({ deleted: true })
+      }
+      if (init?.method === 'DELETE' && target.endsWith('/pages/p-retry')) {
+        deletePageCalls += 1
+        return deletePageCalls === 1 ? new Response('busy', { status }) : Response.json({ deleted: true })
+      }
+      return Response.json({})
+    })
+
+    const dotReq = deleteDot(accountId, 'd-retry')
+    const pageReq = deleteDotPage(accountId, 'p-retry')
+    const dotOutcome = dotReq.then((value) => ({ value }), (error: unknown) => ({ error }))
+    const pageOutcome = pageReq.then((value) => ({ value }), (error: unknown) => ({ error }))
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(dotOutcome).resolves.toEqual({ value: { deleted: true } })
+    await expect(pageOutcome).resolves.toEqual({ value: { deleted: true } })
+    expect(deleteDotCalls).toBe(2)
+    expect(deletePageCalls).toBe(2)
+  })
+
+  it('stops after a single DELETE retry when 503 persists', async () => {
+    vi.useFakeTimers()
+    const accountId = 'dot_delete_retry_exhausted'
+    seedAccount(accountId)
+    let calls = 0
+    vi.mocked(proxyFetch).mockImplementation(async () => {
+      calls += 1
+      return new Response('unavailable', { status: 503 })
+    })
+    const req = deleteDotPage(accountId, 'p-still-busy')
+    const outcome = req.catch((err: unknown) => err)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(outcome).resolves.toMatchObject({ name: 'DotApiError', status: 503 })
+    expect(calls).toBe(2)
+  })
+
+  it('never retries DELETE after an ambiguous network error', async () => {
+    const accountId = 'dot_delete_no_network_retry'
+    seedAccount(accountId)
+    let calls = 0
+    vi.mocked(proxyFetch).mockImplementation(async () => {
+      calls += 1
+      throw new Error('socket hang up')
+    })
+    await expect(deleteDot(accountId, 'd-ambiguous')).rejects.toThrow('socket hang up')
+    expect(calls).toBe(1)
+  })
+
+  it('keeps POST /tbo and /pages single-attempt on 429/502/503/504 responses', async () => {
+    const accountId = 'dot_post_no_status_retry'
+    seedAccount(accountId)
+    let postCalls = 0
+    vi.mocked(proxyFetch).mockImplementation(async (_proxy, _url, init) => {
+      if (init?.method === 'POST') {
+        postCalls += 1
+        return new Response('busy', { status: 503 })
+      }
+      return Response.json({ items: [] })
+    })
+    await expect(createDotPage(accountId, 'Single Attempt')).rejects.toMatchObject({ status: 503 })
+    await expect(createDot(accountId, { displayName: 'Single Attempt' })).rejects.toMatchObject({ status: 503 })
+    expect(postCalls).toBe(2)
   })
 
   it('still retries an idempotent room message POST once with the same idempotency_token', async () => {

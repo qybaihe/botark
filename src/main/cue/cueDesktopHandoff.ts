@@ -95,9 +95,13 @@ function ensureProtocolRegistered(): void {
   const message = '无法注册 Cue 浏览器登录回调，请在 BotArk 登录窗口中完成登录'
   try {
     if (app.isDefaultProtocolClient?.(CUE_DESKTOP_SCHEME)) return
+    // Linux AppImage runs from an ephemeral /tmp/.mount_* execPath; register the stable .AppImage path.
+    const appImage = process.platform === 'linux' ? process.env['APPIMAGE']?.trim() : undefined
     const registered = process.defaultApp && process.argv[1]
       ? app.setAsDefaultProtocolClient(CUE_DESKTOP_SCHEME, process.execPath, [resolve(process.argv[1])])
-      : app.setAsDefaultProtocolClient(CUE_DESKTOP_SCHEME)
+      : appImage
+        ? app.setAsDefaultProtocolClient(CUE_DESKTOP_SCHEME, appImage, [])
+        : app.setAsDefaultProtocolClient(CUE_DESKTOP_SCHEME)
     if (registered) return
   } catch (cause) {
     throw new Error(message, { cause })

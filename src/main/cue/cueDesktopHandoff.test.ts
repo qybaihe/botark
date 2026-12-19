@@ -1,4 +1,5 @@
-﻿import { beforeEach, describe, expect, it, vi } from 'vitest'
+﻿import { resolve } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const persistCueTokens = vi.fn(async (accountId: string, tokens: Record<string, unknown>, opts?: { shouldSave: () => boolean }) => ({
   accountId,
@@ -9,11 +10,18 @@ const persistCueTokens = vi.fn(async (accountId: string, tokens: Record<string, 
 }))
 const openExternal = vi.fn(async (_url: string) => undefined)
 const isDefaultProtocolClient = vi.fn(() => true)
-const setAsDefaultProtocolClient = vi.fn(() => false)
+const setAsDefaultProtocolClient = vi.fn((_scheme: string, _path?: string, _args?: string[]) => false)
 const credentialRevision = Symbol()
+const originalPlatform = process.platform
+const originalExecPath = process.execPath
+const originalAppImage = process.env['APPIMAGE']
+const originalDefaultApp = (process as { defaultApp?: boolean }).defaultApp
 
 vi.mock('electron', () => ({
-  app: { isDefaultProtocolClient: () => isDefaultProtocolClient(), setAsDefaultProtocolClient: () => setAsDefaultProtocolClient() },
+  app: {
+    isDefaultProtocolClient: () => isDefaultProtocolClient(),
+    setAsDefaultProtocolClient: (scheme: string, path?: string, args?: string[]) => setAsDefaultProtocolClient(scheme, path, args)
+  },
   shell: { openExternal: (url: string) => openExternal(url) }
 }))
 vi.mock('./cueAuth', () => ({
@@ -28,6 +36,51 @@ describe('Cue system-browser login hand-off', () => {
   beforeEach(() => {
     persistCueTokens.mockClear()
     openExternal.mockClear()
+    isDefaultProtocolClient.mockReset()
+    isDefaultProtocolClient.mockReturnValue(true)
+    setAsDefaultProtocolClient.mockReset()
+    setAsDefaultProtocolClient.mockReturnValue(false)
+  })
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    Object.defineProperty(process, 'execPath', { value: originalExecPath, configurable: true })
+    if (originalAppImage === undefined) delete process.env['APPIMAGE']
+    else process.env['APPIMAGE'] = originalAppImage
+    if (originalDefaultApp === undefined) delete (process as { defaultApp?: boolean }).defaultApp
+    else (process as { defaultApp?: boolean }).defaultApp = originalDefaultApp
+  })
+
+  it('registers cuedev:// with the stable APPIMAGE path instead of the ephemeral mount execPath on Linux AppImage', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    Object.defineProperty(process, 'execPath', { value: '/tmp/.mount_BotArk8x2q1/botark', configurable: true })
+    delete (process as { defaultApp?: boolean }).defaultApp
+    process.env['APPIMAGE'] = '/opt/BotArk.AppImage'
+    isDefaultProtocolClient.mockReturnValue(false)
+    setAsDefaultProtocolClient.mockReturnValue(true)
+
+    await mod.startCueBrowserLogin('appimage-acc')
+
+    expect(setAsDefaultProtocolClient).toHaveBeenCalledWith('cuedev', '/opt/BotArk.AppImage', [])
+    expect(setAsDefaultProtocolClient).not.toHaveBeenCalledWith('cuedev', '/tmp/.mount_BotArk8x2q1/botark', expect.anything())
+    expect(openExternal).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the unpackaged dev entrypoint argument when registering cuedev:// in development', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    Object.defineProperty(process, 'execPath', { value: '/usr/bin/electron', configurable: true })
+    ;(process as { defaultApp?: boolean }).defaultApp = true
+    process.env['APPIMAGE'] = '/opt/BotArk.AppImage'
+    const argv1 = process.argv[1]
+    process.argv[1] = 'out/main/index.js'
+    isDefaultProtocolClient.mockReturnValue(false)
+    setAsDefaultProtocolClient.mockReturnValue(true)
+    try {
+      await mod.startCueBrowserLogin('dev-acc')
+      expect(setAsDefaultProtocolClient).toHaveBeenCalledWith('cuedev', '/usr/bin/electron', [resolve('out/main/index.js')])
+    } finally {
+      process.argv[1] = argv1 ?? ''
+    }
   })
 
   it("builds cue.im's desktop login URL with the cuedev scheme and nonce", () => {
