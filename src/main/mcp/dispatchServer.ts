@@ -158,6 +158,12 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
         } catch {
           /* fall back to the id for the approval prompt */
         }
+        if (closed) {
+          return jsonResult(
+            { error: 'server_closed', message: 'The BotArk connector was stopped before this task was confirmed.' },
+            true
+          )
+        }
         let confirmTimer: ReturnType<typeof setTimeout> | undefined
         const approved = await Promise.race([
           deps.confirmTask({ agentName, task }).catch(() => false),

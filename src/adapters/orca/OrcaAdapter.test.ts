@@ -205,4 +205,90 @@ describe('OrcaAdapter', () => {
       { accountId: 'acc_orca2', sessionId: 'sess-host-b' }
     ])
   })
+
+  it('clears cached sessions on clearAuth sign-out and when the account handle changes', async () => {
+    const sentSessions: Array<string | undefined> = []
+    let nextSession = 'sess-1'
+    const bridge = installBridge(async (req) => {
+      if (req.op === 'sendMessage') {
+        sentSessions.push(req.sessionId)
+        return { ok: true, data: { messageId: 'req-1', sessionId: nextSession, replyText: 'ok', noReply: false } }
+      }
+      return { ok: true, data: [] }
+    })
+    const adapter = new OrcaAdapter()
+    await adapter.connect('acc_orca1')
+
+    await adapter.sendMessage({ accountId: 'acc_orca1', conversationId: 'bot-1', text: 'first' })
+    bridge.emit({ type: 'login', accountId: 'acc_orca1', signedIn: false })
+    await adapter.disconnect('acc_orca1')
+    nextSession = 'sess-2'
+    await adapter.sendMessage({ accountId: 'acc_orca1', conversationId: 'bot-1', text: 'after clearAuth' })
+
+    bridge.emit({
+      type: 'login',
+      accountId: 'acc_orca1',
+      signedIn: true,
+      handle: 'scout @ other-host',
+      displayName: 'scout'
+    })
+    nextSession = 'sess-3'
+    await adapter.sendMessage({ accountId: 'acc_orca1', conversationId: 'bot-1', text: 'after host switch' })
+
+    bridge.emit({
+      type: 'login',
+      accountId: 'acc_orca1',
+      signedIn: true,
+      handle: 'scout @ other-host',
+      displayName: 'scout renamed'
+    })
+    await adapter.sendMessage({ accountId: 'acc_orca1', conversationId: 'bot-1', text: 'same host again' })
+
+    bridge.authStatus.mockResolvedValue({
+      accountId: 'acc_orca1',
+      signedIn: true,
+      botName: 'scout',
+      displayName: 'scout',
+      handle: 'scout @ other-host'
+    })
+    await adapter.connect('acc_orca1')
+    await adapter.sendMessage({ accountId: 'acc_orca1', conversationId: 'bot-1', text: 'reconnect same host' })
+
+    bridge.authStatus.mockResolvedValue({
+      accountId: 'acc_orca1',
+      signedIn: true,
+      botName: 'scout',
+      displayName: 'scout',
+      handle: 'scout @ third-host'
+    })
+    await adapter.connect('acc_orca1')
+    await adapter.sendMessage({ accountId: 'acc_orca1', conversationId: 'bot-1', text: 'reconnect new host' })
+
+    expect(sentSessions).toEqual([undefined, undefined, undefined, 'sess-3', 'sess-3', undefined])
+  })
+
+  it('does not retain ephemeral room-turn session IDs', async () => {
+    const bridge = installBridge(async (req) => {
+      if (req.op === 'sendMessage') {
+        bridge.emit({
+          type: 'stream',
+          accountId: req.accountId,
+          requestId: req.requestId,
+          conversationId: req.botId,
+          sessionId: 'sess-room',
+          messageId: 'm-room',
+          text: 'ok',
+          done: true
+        })
+        return { ok: true, data: { messageId: 'req-room', sessionId: 'sess-room', replyText: 'ok', noReply: false } }
+      }
+      return { ok: true, data: [] }
+    })
+    const adapter = new OrcaAdapter()
+    await adapter.connect('acc_orca1')
+    await adapter.sendMessage({ accountId: 'acc_orca1', conversationId: 'room-turn-ephemeral', text: 'hi' })
+
+    const sessions = (adapter as unknown as { sessionsByAccount: Map<string, Map<string, string>> }).sessionsByAccount
+    expect(sessions.get('acc_orca1')?.has('room-turn-ephemeral')).toBeFalsy()
+  })
 })

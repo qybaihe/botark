@@ -100,6 +100,7 @@ export class DsBotAdapter implements PlatformAdapter {
   private readonly statuses = new Map<string, ConnectionStatus>()
   private readonly cachedAgents = new Map<string, DsBotAgentEntry[]>()
   private readonly convAgentByAccount = new Map<string, Map<string, string>>()
+  private readonly accountHandles = new Map<string, string>()
   private readonly activeSends = new Map<
     string,
     { accountId: string; conversationId: string; agentId: string; requestId: string }
@@ -138,6 +139,7 @@ export class DsBotAdapter implements PlatformAdapter {
         })
         this.setStatus(event.accountId, 'online')
       } else {
+        this.clearAccountCaches(event.accountId)
         this.emit({
           type: 'login',
           accountId: event.accountId,
@@ -235,13 +237,26 @@ export class DsBotAdapter implements PlatformAdapter {
     this.emit({ type: 'status', accountId, status, detail })
   }
 
+  private clearAccountCaches(accountId: string): void {
+    this.convAgentByAccount.delete(accountId)
+    this.cachedAgents.delete(accountId)
+  }
+
   private upsert(accountId: string, patch?: Partial<PlatformAccount>): void {
     const prev = this.accounts.get(accountId)
+    const nextHandle = patch?.handle?.trim() || undefined
+    if (nextHandle) {
+      const prevHandle = this.accountHandles.get(accountId)
+      if (prevHandle && nextHandle.toLowerCase() !== prevHandle.toLowerCase()) {
+        this.clearAccountCaches(accountId)
+      }
+      this.accountHandles.set(accountId, nextHandle)
+    }
     this.accounts.set(accountId, {
       id: accountId,
       platformId: 'ds-bot',
       displayName: patch?.displayName ?? prev?.displayName ?? 'DS Bot',
-      handle: patch?.handle ?? prev?.handle ?? accountId,
+      handle: nextHandle ?? prev?.handle ?? accountId,
       avatarUrl: patch?.avatarUrl ?? prev?.avatarUrl
     })
     if (!this.statuses.has(accountId)) this.statuses.set(accountId, 'offline')
@@ -268,7 +283,7 @@ export class DsBotAdapter implements PlatformAdapter {
       }
       this.upsert(accountId, {
         displayName: status.displayName || status.hostName || 'DS Bot',
-        handle: status.handle || status.baseUrl || status.relayServer || accountId
+        handle: status.handle || status.baseUrl || status.relayServer || undefined
       })
       await this.refreshAgents(accountId).catch(() => [])
       this.setStatus(accountId, 'online')
@@ -288,8 +303,8 @@ export class DsBotAdapter implements PlatformAdapter {
   async signOut(accountId: string): Promise<void> {
     const bridge = getBotHubBridge()?.dsBot
     await bridge?.clearAuth(accountId).catch(() => undefined)
-    this.convAgentByAccount.delete(accountId)
-    this.cachedAgents.delete(accountId)
+    this.clearAccountCaches(accountId)
+    this.accountHandles.delete(accountId)
     this.accounts.delete(accountId)
     this.setStatus(accountId, 'offline')
   }
