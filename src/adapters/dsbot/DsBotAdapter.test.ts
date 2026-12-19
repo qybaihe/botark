@@ -132,4 +132,35 @@ describe('DsBotAdapter', () => {
       choice: 'reject'
     })
   })
+
+  it('scopes bound conversation agents to their DS Bot account', async () => {
+    const sentAgents: Array<{ accountId: string; agentId?: string }> = []
+    installBridge(async (req) => {
+      if (req.op === 'listTargets') {
+        return {
+          ok: true,
+          data: req.accountId === 'acc_ds1'
+            ? [{ id: 'bot:alpha', rawId: 'alpha', kind: 'bot', name: 'Alpha' }]
+            : [{ id: 'bot:beta', rawId: 'beta', kind: 'bot', name: 'Beta' }]
+        }
+      }
+      if (req.op === 'sendMessage') {
+        sentAgents.push({ accountId: req.accountId, agentId: req.agentId })
+        return { ok: true, data: { messageId: 'm1', replyText: 'ok' } }
+      }
+      return { ok: true, data: [] }
+    })
+    const adapter = new DsBotAdapter()
+    await adapter.connect('acc_ds1')
+    await adapter.connect('acc_ds2')
+    adapter.bindConversationAgent('bot-shared', 'bot:alpha', 'acc_ds1')
+
+    await adapter.sendMessage({ accountId: 'acc_ds1', conversationId: 'bot-shared', text: 'hi' })
+    await adapter.sendMessage({ accountId: 'acc_ds2', conversationId: 'bot-shared', text: 'hi' })
+
+    expect(sentAgents).toEqual([
+      { accountId: 'acc_ds1', agentId: 'bot:alpha' },
+      { accountId: 'acc_ds2', agentId: 'bot:beta' }
+    ])
+  })
 })

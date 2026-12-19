@@ -53,7 +53,7 @@ export class OrcaAdapter implements PlatformAdapter {
   private readonly accounts = new Map<string, PlatformAccount>()
   private readonly statuses = new Map<string, ConnectionStatus>()
   private readonly cachedBots = new Map<string, OrcaBotInfo[]>()
-  private readonly conversationSessions = new Map<string, string>()
+  private readonly sessionsByAccount = new Map<string, Map<string, string>>()
   private readonly activeSends = new Map<string, { accountId: string; conversationId: string }>()
   private readonly pendingAcceptances = new Map<string, () => void>()
   private readonly listeners = new Set<AdapterListener>()
@@ -110,7 +110,7 @@ export class OrcaAdapter implements PlatformAdapter {
       const active = event.requestId ? this.activeSends.get(event.requestId) : undefined
       const conversationId = event.conversationId || active?.conversationId
       if (!conversationId) return
-      if (event.sessionId) this.conversationSessions.set(conversationId, event.sessionId)
+      if (event.sessionId) this.rememberSession(event.accountId, conversationId, event.sessionId)
       this.emit({
         type: 'typing',
         conversationId,
@@ -200,9 +200,19 @@ export class OrcaAdapter implements PlatformAdapter {
     this.setStatus(accountId, 'offline')
   }
 
+  private rememberSession(accountId: string, conversationId: string, sessionId: string): void {
+    let map = this.sessionsByAccount.get(accountId)
+    if (!map) {
+      map = new Map()
+      this.sessionsByAccount.set(accountId, map)
+    }
+    map.set(conversationId, sessionId)
+  }
+
   async signOut(accountId: string): Promise<void> {
     const bridge = getBotHubBridge()?.orca
     await bridge?.clearAuth(accountId).catch(() => undefined)
+    this.sessionsByAccount.delete(accountId)
     this.cachedBots.delete(accountId)
     this.accounts.delete(accountId)
     this.setStatus(accountId, 'offline')
@@ -253,11 +263,11 @@ export class OrcaAdapter implements PlatformAdapter {
         op: 'sendMessage',
         botId: conversationId,
         requestId,
-        sessionId: message.sessionId || this.conversationSessions.get(conversationId),
+        sessionId: message.sessionId || this.sessionsByAccount.get(accountId)?.get(conversationId),
         text
       })) as { messageId?: string; sessionId?: string; replyText?: string; noReply?: boolean }
       markAccepted()
-      if (res?.sessionId) this.conversationSessions.set(conversationId, res.sessionId)
+      if (res?.sessionId) this.rememberSession(accountId, conversationId, res.sessionId)
       this.setStatus(accountId, 'online')
       this.emit({ type: 'typing', conversationId, accountId, isTyping: false })
       return {

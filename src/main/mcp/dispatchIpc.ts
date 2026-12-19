@@ -32,7 +32,8 @@ let cachedConfig: StoredDispatchMcpConfig | undefined
 /** Kept only in main-process memory for the current session so the user can copy it; never logged or written to disk. */
 let sessionToken: string | undefined
 let active: ActiveConnector | undefined
-let pendingStart: Promise<DispatchMcpStateView> | undefined
+let pendingStart: { generation: number; promise: Promise<DispatchMcpStateView> } | undefined
+let stopGeneration = 0
 let currentOwner: (() => BrowserWindow | null) | null = null
 let tunnelEnabled = true
 let idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS
@@ -159,7 +160,8 @@ async function listAllowedAgents(targets: readonly DispatchAgentTarget[]) {
   return agents.filter((agent) => allowedKeys.has(`${agent.accountId}:${agent.agentId}`))
 }
 
-async function startConnectorInternal(owner: BrowserWindow): Promise<DispatchMcpStateView> {
+async function startConnectorInternal(owner: BrowserWindow, generation: number): Promise<DispatchMcpStateView> {
+  const isCurrent = (): boolean => generation === stopGeneration
   const cfg = config()
   if (cfg.allowedTargets.length === 0) {
     return stateView({
@@ -177,6 +179,7 @@ async function startConnectorInternal(owner: BrowserWindow): Promise<DispatchMcp
 
   if (tunnelEnabled) {
     const approved = await confirmPublicTunnel(owner, cfg.allowedTargets.length)
+    if (!isCurrent()) return stateView()
     if (!approved) {
       return stateView({
         error: nativeDisplayCopy('已取消开启跨平台调度连接器。', 'Connector setup was canceled.')
@@ -207,6 +210,15 @@ async function startConnectorInternal(owner: BrowserWindow): Promise<DispatchMcp
       return stateView({ error: error instanceof Error ? error.message : String(error) })
     }
   }
+  if (!isCurrent()) {
+    try {
+      tunnel?.kill()
+    } catch {
+      /* ignore */
+    }
+    await server.close()
+    return stateView()
+  }
 
   const connector: ActiveConnector = {
     server,
@@ -224,6 +236,7 @@ async function startConnectorInternal(owner: BrowserWindow): Promise<DispatchMcp
 }
 
 export async function stopDispatchConnector(): Promise<void> {
+  stopGeneration += 1
   const connector = active
   active = undefined
   if (!connector) return
@@ -274,11 +287,12 @@ export function registerDispatchMcpIpc(owner: () => BrowserWindow | null): void 
         return stateView({ includeToken: true })
       }
       case 'start': {
-        if (pendingStart) return pendingStart
-        const run = startConnectorInternal(win).finally(() => {
-          if (pendingStart === run) pendingStart = undefined
+        if (pendingStart && pendingStart.generation === stopGeneration) return pendingStart.promise
+        const generation = stopGeneration
+        const run = startConnectorInternal(win, generation).finally(() => {
+          if (pendingStart?.promise === run) pendingStart = undefined
         })
-        pendingStart = run
+        pendingStart = { generation, promise: run }
         return run
       }
       case 'stop': {

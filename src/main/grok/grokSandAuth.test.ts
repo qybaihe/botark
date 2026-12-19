@@ -129,6 +129,30 @@ describe('grokSandAuth universal credential parser & wakeable poll', () => {
     expect(tokens.authId).toBe('fast@grok.com')
     expect(Date.now() - start).toBeLessThan(400)
   })
+
+  it('bounds a stalled /auth/poll request so closing the login window settles promptly', async () => {
+    let closed = false
+    const stalledFetch = vi.fn((_url: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        if (!init?.signal) return
+        init.signal.addEventListener('abort', () => reject(init.signal!.reason), { once: true })
+      })
+    )
+    const pending = pollSandAuth('uuid-stall', 'verifier-stall', {
+      fetchImpl: stalledFetch as unknown as typeof fetch,
+      isAborted: () => closed,
+      requestTimeoutMs: 30
+    })
+    let settled = false
+    void pending.then(
+      () => { settled = true },
+      () => { settled = true }
+    )
+    await vi.waitFor(() => expect(stalledFetch).toHaveBeenCalledOnce())
+    closed = true
+    await vi.waitFor(() => expect(settled).toBe(true), { timeout: 250 })
+    await expect(pending).rejects.toThrow('sand login aborted')
+  })
 })
 
 const identity = { iss: 'https://fixture.example', sub: 'original' }

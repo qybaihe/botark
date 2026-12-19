@@ -131,6 +131,8 @@ export interface DotApiRequestOptions {
   multipartBody?: FormData
   headers?: Record<string, string>
   signal?: AbortSignal
+  /** Opt a non-GET request into retries on ambiguous network/5xx failures. */
+  idempotent?: boolean
 }
 
 export function parseDotRetryAfterMs(headers: Headers): number | undefined {
@@ -200,7 +202,9 @@ export async function callDotApi<T = unknown>(
     })
   }
 
-  const maxAttempts = method === 'GET' ? 3 : 2
+  // A non-idempotent write that timed out or failed mid-flight may already have
+  // landed (e.g. POST /tbo creating a Dot); only retry GETs and opted-in writes.
+  const maxAttempts = method === 'GET' ? 3 : opts.idempotent ? 2 : 1
   let res: Response | undefined
   let lastErr: unknown
   let retryAfterMs: number | undefined
@@ -492,7 +496,8 @@ export async function pauseDotRuntime(accountId: string, dotId?: string): Promis
   return callDotApi(accountId, {
     method: 'POST',
     path: `/tbo/${encodeURIComponent(targetDotId)}/runtime/pause`,
-    body: {}
+    body: {},
+    idempotent: true
   })
 }
 
@@ -503,7 +508,8 @@ export async function resumeDotRuntime(accountId: string, dotId?: string): Promi
   return callDotApi(accountId, {
     method: 'POST',
     path: `/tbo/${encodeURIComponent(targetDotId)}/runtime/resume`,
-    body: {}
+    body: {},
+    idempotent: true
   })
 }
 
@@ -527,7 +533,8 @@ export async function cancelDotTurn(accountId: string, dotId?: string, turnId?: 
         method: 'POST',
         path: `/tbo/${encodeURIComponent(targetDotId)}/runtime/pause`,
         body: {},
-        signal
+        signal,
+        idempotent: true
       })
       await delayDotRequest(600, undefined, { signal })
       requireCredentialRevision(accountId, revision)
@@ -535,7 +542,8 @@ export async function cancelDotTurn(accountId: string, dotId?: string, turnId?: 
         method: 'POST',
         path: `/tbo/${encodeURIComponent(targetDotId)}/runtime/resume`,
         body: {},
-        signal
+        signal,
+        idempotent: true
       })
     } catch {
       /* A failed interrupt should not block the next turn. */
@@ -788,7 +796,10 @@ export async function triggerRoomLivePush(accountId: string, roomId: string): Pr
       redirect: 'error',
       signal: ac.signal
     })
-    if (!res.ok || !res.body) return
+    if (!res.ok || !res.body) {
+      void res.body?.cancel().catch(() => undefined)
+      return
+    }
     const splitter = new LineSplitter(1024 * 1024)
     const decoder = new TextDecoder()
     const processLine = (line: string) => {
@@ -971,6 +982,7 @@ async function sendRoomMessage(
     method: 'POST',
     path: `/messaging/rooms/${encodeURIComponent(roomId)}/messages`,
     signal: opts.signal,
+    idempotent: true,
     body: {
       content: {
         text: wireText,

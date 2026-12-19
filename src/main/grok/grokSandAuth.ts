@@ -447,6 +447,7 @@ export async function pollSandAuth(
     accountId?: string
     isAborted?: () => boolean
     maxAttempts?: number
+    requestTimeoutMs?: number
     fetchImpl?: typeof fetch
     wake?: SandPollWake
   } = {}
@@ -465,7 +466,11 @@ export async function pollSandAuth(
     if (opts.isAborted?.()) throw new Error('sand login aborted')
     try {
       const url = `${API}/auth/poll?uuid=${encodeURIComponent(uuid)}&verifier=${encodeURIComponent(verifier)}`
-      const res = await doFetch(url, { method: 'GET', headers: { accept: 'application/json' } })
+      const res = await doFetch(url, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(opts.requestTimeoutMs ?? 25_000)
+      })
       if (res.status === 404) {
         consecutiveErrors = 0
         continue

@@ -11,6 +11,7 @@ const MAX_REQUEST_BODY_BYTES = 256 * 1024
 export const DISPATCH_MAX_TASK_CHARS = 32_000
 export const DISPATCH_DEFAULT_WAIT_MS = 90_000
 export const DISPATCH_MAX_WAIT_MS = 120_000
+export const DISPATCH_CONFIRM_TIMEOUT_MS = 60_000
 
 export interface DispatchServerDeps {
   getTokenHash: () => string | undefined
@@ -19,6 +20,7 @@ export interface DispatchServerDeps {
   runTask: (target: DispatchAgentTarget, task: string, signal: AbortSignal) => Promise<string>
   shouldConfirmTask?: () => boolean
   confirmTask?: (info: { agentName: string; task: string }) => Promise<boolean>
+  confirmTimeoutMs?: number
   registry?: DispatchTaskRegistry
   defaultWaitMs?: number
   maxWaitMs?: number
@@ -101,7 +103,9 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
   const registry = deps.registry ?? new DispatchTaskRegistry()
   const maxWaitMs = deps.maxWaitMs ?? DISPATCH_MAX_WAIT_MS
   const defaultWaitMs = Math.min(maxWaitMs, deps.defaultWaitMs ?? DISPATCH_DEFAULT_WAIT_MS)
+  const confirmTimeoutMs = deps.confirmTimeoutMs ?? DISPATCH_CONFIRM_TIMEOUT_MS
   const inFlight = new Map<string, AbortController>()
+  let closed = false
 
   const handleToolCall = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
     if (name === 'list_agents') {
@@ -118,6 +122,12 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
     }
 
     if (name === 'delegate_task') {
+      if (closed) {
+        return jsonResult(
+          { error: 'server_closed', message: 'The BotArk connector is stopped.' },
+          true
+        )
+      }
       const target = resolveAllowedTarget(args['agent_id'], deps.getAllowlist())
       if (!target) {
         return jsonResult(
@@ -148,10 +158,32 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
         } catch {
           /* fall back to the id for the approval prompt */
         }
-        const approved = await deps.confirmTask({ agentName, task }).catch(() => false)
+        let confirmTimer: ReturnType<typeof setTimeout> | undefined
+        const approved = await Promise.race([
+          deps.confirmTask({ agentName, task }).catch(() => false),
+          new Promise<false>((resolve) => {
+            confirmTimer = setTimeout(() => resolve(false), confirmTimeoutMs)
+            confirmTimer.unref?.()
+          })
+        ]).finally(() => clearTimeout(confirmTimer))
+        if (closed) {
+          return jsonResult(
+            { error: 'server_closed', message: 'The BotArk connector was stopped before this task was confirmed.' },
+            true
+          )
+        }
         if (!approved) {
           return jsonResult(
             { error: 'declined', message: 'The user declined this task on the BotArk desktop.' },
+            true
+          )
+        }
+        if (!resolveAllowedTarget(canonicalDispatchAgentId(target.accountId, target.agentId), deps.getAllowlist())) {
+          return jsonResult(
+            {
+              error: 'agent_not_allowed',
+              message: 'This agent_id is not in the BotArk connector allowlist. Call list_agents to see allowed agents.'
+            },
             true
           )
         }
@@ -328,6 +360,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
     mcpUrl: `${localUrl}/mcp`,
     port: address.port,
     async close(): Promise<void> {
+      closed = true
       for (const controller of inFlight.values()) controller.abort()
       inFlight.clear()
       await new Promise<void>((resolve) => {

@@ -171,4 +171,38 @@ describe('OrcaAdapter', () => {
     ).rejects.toMatchObject({ code: 'unsupported', message: 'Leading -- is not allowed' })
     expect(adapter.getStatus('acc_orca1')).toBe('online')
   })
+
+  it('isolates cached session IDs per account when a conversation switches Orca accounts', async () => {
+    const sentSessions: Array<{ accountId: string; sessionId?: string }> = []
+    const bridge = installBridge(async (req) => {
+      if (req.op === 'sendMessage') {
+        sentSessions.push({ accountId: req.accountId, sessionId: req.sessionId })
+        const sessionId = req.accountId === 'acc_orca1' ? 'sess-host-a' : 'sess-host-b'
+        return { ok: true, data: { messageId: 'req-1', sessionId, replyText: 'ok', noReply: false } }
+      }
+      return { ok: true, data: [] }
+    })
+    const adapter = new OrcaAdapter()
+    await adapter.connect('acc_orca1')
+    await adapter.connect('acc_orca2')
+
+    await adapter.sendMessage({ accountId: 'acc_orca1', conversationId: 'bot-1', text: 'first' })
+    await adapter.sendMessage({ accountId: 'acc_orca2', conversationId: 'bot-1', text: 'second' })
+    bridge.emit({
+      type: 'stream',
+      accountId: 'acc_orca1',
+      conversationId: 'bot-1',
+      sessionId: 'sess-host-a-late',
+      messageId: 'm-late',
+      text: 'late',
+      done: true
+    })
+    await adapter.sendMessage({ accountId: 'acc_orca2', conversationId: 'bot-1', text: 'third' })
+
+    expect(sentSessions).toEqual([
+      { accountId: 'acc_orca1', sessionId: undefined },
+      { accountId: 'acc_orca2', sessionId: undefined },
+      { accountId: 'acc_orca2', sessionId: 'sess-host-b' }
+    ])
+  })
 })

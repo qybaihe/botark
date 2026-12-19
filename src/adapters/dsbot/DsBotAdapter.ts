@@ -99,7 +99,7 @@ export class DsBotAdapter implements PlatformAdapter {
   private readonly accounts = new Map<string, PlatformAccount>()
   private readonly statuses = new Map<string, ConnectionStatus>()
   private readonly cachedAgents = new Map<string, DsBotAgentEntry[]>()
-  private readonly conversationAgents = new Map<string, string>()
+  private readonly convAgentByAccount = new Map<string, Map<string, string>>()
   private readonly activeSends = new Map<
     string,
     { accountId: string; conversationId: string; agentId: string; requestId: string }
@@ -288,6 +288,7 @@ export class DsBotAdapter implements PlatformAdapter {
   async signOut(accountId: string): Promise<void> {
     const bridge = getBotHubBridge()?.dsBot
     await bridge?.clearAuth(accountId).catch(() => undefined)
+    this.convAgentByAccount.delete(accountId)
     this.cachedAgents.delete(accountId)
     this.accounts.delete(accountId)
     this.setStatus(accountId, 'offline')
@@ -308,8 +309,18 @@ export class DsBotAdapter implements PlatformAdapter {
     return agents
   }
 
-  bindConversationAgent(conversationId: string, agentId: string): void {
-    this.conversationAgents.set(conversationId, agentId)
+  private getConvAgentMap(accountId: string): Map<string, string> {
+    let map = this.convAgentByAccount.get(accountId)
+    if (!map) {
+      map = new Map()
+      this.convAgentByAccount.set(accountId, map)
+    }
+    return map
+  }
+
+  bindConversationAgent(conversationId: string, agentId: string, accountId?: string): void {
+    if (conversationId.startsWith('room-turn-')) return
+    this.getConvAgentMap(accountId || '*').set(conversationId, agentId)
   }
 
   async listApprovals(accountId: string): Promise<MuseApproval[]> {
@@ -331,7 +342,10 @@ export class DsBotAdapter implements PlatformAdapter {
   async sendMessage(message: OutgoingMessage): Promise<SendReceipt> {
     this.bindBridgeEvents()
     const { accountId, conversationId, text, attachments, onAccepted, signal } = message
-    let agentId = message.agentId || this.conversationAgents.get(conversationId)
+    let agentId =
+      message.agentId ||
+      this.convAgentByAccount.get(accountId)?.get(conversationId) ||
+      this.convAgentByAccount.get('*')?.get(conversationId)
     if (!agentId) {
       const agents = this.listCachedAgents(accountId)
       const resolved = agents.length > 0 ? agents : await this.refreshAgents(accountId)
@@ -339,7 +353,7 @@ export class DsBotAdapter implements PlatformAdapter {
       if (!agentId) {
         throw new AdapterError('not-connected', '该 DS Bot 实例下没有可用的 Bot 或群聊')
       }
-      this.conversationAgents.set(conversationId, agentId)
+      this.bindConversationAgent(conversationId, agentId, accountId)
     }
 
     const requestId = createId('dsreq')
