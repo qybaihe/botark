@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { autoUpdater, type UpdateInfo } from 'electron-updater'
 import { UPDATE_CHANNELS, type UpdateStatusEvent } from '@shared/ipc'
-import { checkFailedMessage, interpretLatestRelease, canPlatformAutoInstall } from './updateCheck'
+import { checkFailedMessage, interpretLatestRelease, canPlatformAutoInstall, isNewerVersion } from './updateCheck'
 import { inspectMacCodeSignature } from './securityVault'
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
@@ -13,9 +13,11 @@ const RELEASES_LATEST = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/relea
 const GITHUB_API_LATEST = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`
 
 let started = false
+let configured: Promise<void> | undefined
 let lastInfo: UpdateInfo | null = null
 let latestVersionTag: string | null = null
 let downloaded = false
+let installing = false
 
 interface UpdateCheck {
   manual: boolean
@@ -46,28 +48,6 @@ function hasAppUpdateConfig(): boolean {
   } catch {
     return false
   }
-}
-
-function normalizeSemver(v: string): number[] {
-  return v
-    .trim()
-    .replace(/^v/i, '')
-    .split('-')[0]!
-    .split('.')
-    .map((n) => Number.parseInt(n, 10) || 0)
-}
-
-function isNewerVersion(remote: string, current: string): boolean {
-  const r = normalizeSemver(remote)
-  const c = normalizeSemver(current)
-  const len = Math.max(r.length, c.length, 3)
-  for (let i = 0; i < len; i++) {
-    const rv = r[i] ?? 0
-    const cv = c[i] ?? 0
-    if (rv > cv) return true
-    if (rv < cv) return false
-  }
-  return false
 }
 
 function releaseUrl(version?: string): string {
@@ -102,6 +82,7 @@ async function checkViaGitHubApi(attempt: UpdateCheck): Promise<void> {
     const outcome = interpretLatestRelease(res, data, currentVersion, isNewerVersion)
     if (outcome.type === 'available') {
       latestVersionTag = outcome.version
+      downloaded = false
       broadcast({ type: 'available', version: outcome.version, releaseNotes: outcome.releaseNotes, manualInstall: true })
     } else if (attempt.manual) {
       broadcast(outcome.type === 'error' ? { type: 'error', message: outcome.message } : { type: 'not-available', version: currentVersion })
@@ -153,18 +134,25 @@ async function configure(): Promise<void> {
 
   autoUpdater.on('error', (error) => {
     const raw = error?.message || String(error)
-    if (SIGNING_ERROR.test(raw)) {
+    if (SIGNING_ERROR.test(raw) || downloaded || installing) {
+      // Signature failures (macOS) and failed in-place installs (e.g. a read-only
+      // AppImage path, after which electron-updater latches quitAndInstallCalled)
+      // must fall back to a manual download instead of leaving a dead Restart button.
       downloaded = false
+      installing = false
       broadcast({
         type: 'available',
         version: latestVersionTag ?? lastInfo?.version ?? app.getVersion(),
         manualInstall: true
       })
+      return
     }
+    broadcast({ type: 'error', message: checkFailedMessage(error) })
   })
 }
 
 async function runCheck(attempt: UpdateCheck): Promise<void> {
+  await configured
   if ((await canAutoInstall()) && hasAppUpdateConfig()) {
     try {
       const result = await autoUpdater.checkForUpdates()
@@ -172,10 +160,8 @@ async function runCheck(attempt: UpdateCheck): Promise<void> {
         if (!result.isUpdateAvailable && attempt.manual) {
           broadcast({ type: 'not-available', version: result.updateInfo.version || app.getVersion() })
         }
-        void result.downloadPromise?.catch((error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error)
-          if (attempt.manual && !SIGNING_ERROR.test(message)) broadcast({ type: 'error', message })
-        })
+        // electron-updater dispatches 'error' before rejecting downloadPromise.
+        void result.downloadPromise?.catch(() => undefined)
         return
       }
     } catch {
@@ -204,7 +190,18 @@ function check(manual = false): Promise<void> {
 
 async function installOrOpenRelease(): Promise<void> {
   if ((await canAutoInstall()) && downloaded) {
-    autoUpdater.quitAndInstall(false, true)
+    installing = true
+    try {
+      autoUpdater.quitAndInstall(false, true)
+    } catch {
+      installing = false
+      downloaded = false
+      broadcast({
+        type: 'available',
+        version: latestVersionTag ?? lastInfo?.version ?? app.getVersion(),
+        manualInstall: true
+      })
+    }
     return
   }
   openReleasePage(latestVersionTag ?? lastInfo?.version)
@@ -225,7 +222,7 @@ export function registerUpdaterIpc(): void {
 export function startAutoUpdater(): void {
   if (started) return
   started = true
-  void configure()
+  configured = configure()
 
   // Delay first background check so the window can load.
   setTimeout(() => {
