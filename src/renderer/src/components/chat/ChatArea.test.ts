@@ -1,0 +1,398 @@
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
+import { usePrefsStore } from '@/store/prefsStore'
+import type { Bot, BotAccount } from '@/types'
+import { ChatArea } from './ChatArea'
+
+vi.hoisted(() => {
+  class FakeEvent {
+    type: string
+    bubbles: boolean
+    defaultPrevented = false
+    propagationStopped = false
+    target: unknown = null
+    currentTarget: unknown = null
+    clipboardData?: { files: File[] }
+
+    constructor(type: string, init: { bubbles?: boolean; clipboardData?: { files: File[] } } = {}) {
+      this.type = type
+      this.bubbles = init.bubbles ?? true
+      this.clipboardData = init.clipboardData
+    }
+
+    preventDefault() {
+      this.defaultPrevented = true
+    }
+
+    stopPropagation() {
+      this.propagationStopped = true
+    }
+  }
+
+  class FakeNode {
+    nodeType: number
+    nodeName: string
+    tagName: string
+    namespaceURI = 'http://www.w3.org/1999/xhtml'
+    ownerDocument: FakeNode
+    parentNode: FakeNode | null = null
+    childNodes: FakeNode[] = []
+    nodeValue = ''
+    attributes: Record<string, string> = {}
+    listeners: Record<string, Array<(event: FakeEvent) => void>> = {}
+    style: Record<string, unknown> & { setProperty: (name: string, value: string) => void } = Object.assign(
+      {},
+      {
+        setProperty(this: Record<string, unknown>, name: string, value: string) {
+          this[name] = value
+        }
+      }
+    )
+    disabled = false
+    scrollHeight = 32
+    selectionStart = 0
+    selectionEnd = 0
+    private currentValue = ''
+    private currentDefaultValue = ''
+
+    constructor(nodeType: number, nodeName: string, ownerDocument: FakeNode) {
+      this.nodeType = nodeType
+      this.nodeName = nodeName
+      this.tagName = nodeName
+      this.ownerDocument = ownerDocument
+    }
+
+    get defaultValue(): string {
+      return this.currentDefaultValue
+    }
+
+    set defaultValue(next: string) {
+      this.currentDefaultValue = String(next)
+      if (this.tagName === 'TEXTAREA') this.currentValue = this.currentDefaultValue
+    }
+
+    get value(): string {
+      return this.currentValue
+    }
+
+    set value(next: string) {
+      this.currentValue = String(next)
+    }
+
+    get parentElement(): FakeNode | null {
+      return this.parentNode?.nodeType === 1 ? this.parentNode : null
+    }
+
+    get firstChild(): FakeNode | null {
+      return this.childNodes[0] ?? null
+    }
+
+    get nextSibling(): FakeNode | null {
+      if (!this.parentNode) return null
+      const index = this.parentNode.childNodes.indexOf(this)
+      return this.parentNode.childNodes[index + 1] ?? null
+    }
+
+    get textContent(): string {
+      return this.childNodes.map((child) => (child.nodeType === 3 ? child.nodeValue : child.textContent)).join('')
+    }
+
+    set textContent(next: string) {
+      for (const child of this.childNodes) child.parentNode = null
+      this.childNodes = []
+      if (next !== '') this.appendChild(this.ownerDocument.createTextNode(next))
+    }
+
+    appendChild(child: FakeNode): FakeNode {
+      return this.insertBefore(child, null)
+    }
+
+    insertBefore(child: FakeNode, ref: FakeNode | null): FakeNode {
+      if (child.parentNode) child.parentNode.removeChild(child)
+      const index = ref ? this.childNodes.indexOf(ref) : -1
+      this.childNodes.splice(index < 0 ? this.childNodes.length : index, 0, child)
+      child.parentNode = this
+      return child
+    }
+
+    removeChild(child: FakeNode): FakeNode {
+      const index = this.childNodes.indexOf(child)
+      if (index >= 0) this.childNodes.splice(index, 1)
+      child.parentNode = null
+      return child
+    }
+
+    setAttribute(name: string, value: unknown) {
+      this.attributes[name] = String(value)
+    }
+
+    removeAttribute(name: string) {
+      delete this.attributes[name]
+    }
+
+    getAttribute(name: string): string | null {
+      return this.attributes[name] ?? null
+    }
+
+    hasAttribute(name: string): boolean {
+      return Object.hasOwn(this.attributes, name)
+    }
+
+    addEventListener(type: string, listener: (event: FakeEvent) => void) {
+      ;(this.listeners[type] ??= []).push(listener)
+    }
+
+    removeEventListener(type: string, listener: (event: FakeEvent) => void) {
+      this.listeners[type] = (this.listeners[type] ?? []).filter((fn) => fn !== listener)
+    }
+
+    dispatchEvent(event: FakeEvent): boolean {
+      event.target = this
+      const path: FakeNode[] = []
+      let cursor: FakeNode | null = this
+      while (cursor) {
+        path.push(cursor)
+        cursor = cursor.parentNode
+      }
+      for (const node of path) {
+        event.currentTarget = node
+        for (const listener of [...(node.listeners[event.type] ?? [])]) listener.call(node, event)
+        if (event.propagationStopped) break
+      }
+      return !event.defaultPrevented
+    }
+
+    contains(other: FakeNode | null): boolean {
+      let cursor: FakeNode | null = other
+      while (cursor) {
+        if (cursor === this) return true
+        cursor = cursor.parentNode
+      }
+      return false
+    }
+
+    focus() {}
+    blur() {}
+    setSelectionRange(start: number, end: number) {
+      this.selectionStart = start
+      this.selectionEnd = end
+    }
+
+    click() {
+      this.dispatchEvent(new FakeEvent('click'))
+    }
+
+    createElement(tag: string): FakeNode {
+      return new FakeNode(1, tag.toUpperCase(), this.ownerDocument)
+    }
+
+    createElementNS(_ns: string, tag: string): FakeNode {
+      return new FakeNode(1, tag.toUpperCase(), this.ownerDocument)
+    }
+
+    createTextNode(text: string): FakeNode {
+      const node = new FakeNode(3, '#text', this.ownerDocument)
+      node.nodeValue = String(text)
+      return node
+    }
+  }
+
+  const doc = new FakeNode(9, '#document', null as unknown as FakeNode)
+  doc.ownerDocument = doc
+  const html = doc.createElement('html')
+  const body = doc.createElement('body')
+  html.appendChild(body)
+  doc.appendChild(html)
+  Object.assign(doc, { documentElement: html, body, activeElement: body, oninput: undefined })
+
+  const win: Record<string, unknown> = {
+    document: doc,
+    HTMLIFrameElement: class {},
+    HTMLElement: FakeNode,
+    Node: FakeNode,
+    Event: FakeEvent,
+    addEventListener() {},
+    removeEventListener() {}
+  }
+  Object.assign(doc, { defaultView: win })
+  const storage = new Map<string, string>()
+  const localStorage = {
+    get length() { return storage.size },
+    key: (index: number) => [...storage.keys()][index] ?? null,
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(String(key), String(value)) },
+    removeItem: (key: string) => { storage.delete(key) },
+    clear: () => { storage.clear() }
+  }
+  win.localStorage = localStorage
+  Object.assign(globalThis, {
+    window: win,
+    document: doc,
+    localStorage,
+    Event: FakeEvent,
+    HTMLElement: FakeNode,
+    Node: FakeNode,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0),
+    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id)
+  })
+})
+
+vi.mock('@/rooms/WorkspaceTools', () => ({ WorkspaceTools: () => null }))
+vi.mock('./ChatHeader', () => ({ ChatHeader: () => null }))
+vi.mock('./MessageList', () => ({ MessageList: () => null, focusChatMessage: () => {} }))
+vi.mock('./TranscriptSearchBar', () => ({ TranscriptSearchBar: () => null }))
+vi.mock('./WebSessionPane', () => ({ WebSessionPane: () => createElement('div', { 'data-testid': 'web-session' }, 'Web session pane') }))
+vi.mock('./NativeDocumentDialog', () => ({ DocumentCanvasPane: () => null }))
+vi.mock('./ShareConversationDialog', () => ({ ShareConversationDialog: () => null }))
+vi.mock('./ApprovalCard', () => ({ ChatApprovals: () => null }))
+vi.mock('../muse/MuseBrowserCard', () => ({ MuseBrowserCard: () => null }))
+vi.mock('../hark/HarkBrowserCard', () => ({ HarkBrowserCard: () => null }))
+
+type TestNode = {
+  nodeName: string
+  childNodes: TestNode[]
+  attributes: Record<string, string>
+  textContent: string
+  value: string
+  selectionStart: number
+  selectionEnd: number
+  dispatchEvent: (event: unknown) => boolean
+}
+
+function allNodes(root: TestNode): TestNode[] {
+  return [root, ...root.childNodes.flatMap(allNodes)]
+}
+
+function findByLabel(root: TestNode, label: string): TestNode | undefined {
+  return allNodes(root).find((node) => node.attributes?.['aria-label'] === label || node.attributes?.title === label)
+}
+
+async function fire(node: TestNode, type: string, init: Record<string, unknown> = {}) {
+  await act(async () => {
+    const EventCtor = globalThis.Event as unknown as new (type: string, init?: Record<string, unknown>) => unknown
+    node.dispatchEvent(new EventCtor(type, init))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+async function typeInto(textarea: TestNode, text: string) {
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(textarea), 'value')?.set
+  setter?.call(textarea, text)
+  textarea.selectionStart = text.length
+  textarea.selectionEnd = text.length
+  await fire(textarea, 'input')
+}
+
+function makeBot(platformId: Bot['platformId'], sessionId = 'sess_1'): Bot {
+  return {
+    id: `bot_${platformId}`,
+    name: platformId === 'gemini-web' ? 'Gemini Web' : platformId === 'dot' ? 'Dot' : 'Muse',
+    emoji: '',
+    description: '',
+    platformId,
+    groupId: 'g1',
+    accountIds: ['acc_1'],
+    activeAccountId: 'acc_1',
+    activeSessionId: sessionId,
+    memory: [],
+    notes: '',
+    createdAt: 1,
+    unread: 0
+  }
+}
+
+function makeAccount(platformId: Bot['platformId']): BotAccount {
+  return { id: 'acc_1', platformId, status: 'online', handle: '@user', displayName: 'User' }
+}
+
+describe('ChatArea composer draft lifecycle', () => {
+  const originalLocale = usePrefsStore.getState().locale
+  let container: TestNode
+  let root: Root
+
+  beforeEach(() => {
+    usePrefsStore.setState({ locale: 'en' })
+    container = document.createElement('div') as unknown as TestNode
+    document.body.appendChild(container as unknown as Node)
+    root = createRoot(container as unknown as Element)
+  })
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount()
+    })
+    ;(container as unknown as Node).parentNode?.removeChild(container as unknown as Node)
+    flushWorkspacePersistence()
+    usePrefsStore.setState({ locale: originalLocale })
+  })
+
+  function mountBot(platformId: Bot['platformId'], sessionId = 'sess_1') {
+    const bot = makeBot(platformId, sessionId)
+    useBotStore.setState({
+      bots: [bot],
+      selectedBotId: bot.id,
+      accounts: { acc_1: makeAccount(platformId) },
+      messages: { [bot.id]: [{ id: 'm1', botId: bot.id, accountId: 'acc_1', role: 'bot', text: 'Hi', createdAt: 1 }] },
+      typing: {},
+      replyingTo: {},
+      webSessionOpen: false,
+      webSessionByBot: {},
+      activeDocument: null
+    })
+  }
+
+  it('preserves typed draft text and staged attachments across showWebSession toggles', async () => {
+    mountBot('meta-muse')
+    await act(async () => {
+      root.render(createElement(ChatArea))
+    })
+
+    const textarea = findByLabel(container, 'Message Muse')!
+    await typeInto(textarea, 'Draft before opening web session')
+    await fire(textarea, 'paste', {
+      clipboardData: { files: [new File(['notes-body'], 'notes.txt', { type: 'text/plain' })] }
+    })
+    expect(container.textContent).toContain('notes.txt')
+
+    await act(async () => {
+      useBotStore.getState().toggleWebSession()
+    })
+    expect(container.textContent).toContain('Web session pane')
+
+    await act(async () => {
+      useBotStore.getState().toggleWebSession()
+    })
+    expect(container.textContent).not.toContain('Web session pane')
+    const restored = findByLabel(container, 'Message Muse')!
+    expect(restored.value).toBe('Draft before opening web session')
+    expect(container.textContent).toContain('notes.txt')
+  })
+
+  it('isolates drafts across session switches within the same bot and restores each session draft on return', async () => {
+    mountBot('dot', 'sess_a')
+    await act(async () => {
+      root.render(createElement(ChatArea))
+    })
+
+    await typeInto(findByLabel(container, 'Message Dot')!, 'Draft for session A')
+
+    await act(async () => {
+      useBotStore.setState((s) => ({
+        bots: s.bots.map((b) => (b.id === 'bot_dot' ? { ...b, activeSessionId: 'sess_b' } : b))
+      }))
+    })
+    const sessionBInput = findByLabel(container, 'Message Dot')!
+    expect(sessionBInput.value).toBe('')
+
+    await typeInto(sessionBInput, 'Draft for session B')
+    await act(async () => {
+      useBotStore.setState((s) => ({
+        bots: s.bots.map((b) => (b.id === 'bot_dot' ? { ...b, activeSessionId: 'sess_a' } : b))
+      }))
+    })
+    expect(findByLabel(container, 'Message Dot')!.value).toBe('Draft for session A')
+  })
+})

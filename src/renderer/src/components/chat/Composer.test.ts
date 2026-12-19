@@ -391,6 +391,58 @@ describe('Composer interactions', () => {
     expect(textarea.value).toBe('Please analyze this screenshot')
   })
 
+  it('reads the latest bot.platformId on re-render instead of a stale mount closure', async () => {
+    const onSend = vi.fn()
+    const renderWith = (platformId: Bot['platformId']) => {
+      root.render(createElement(Composer, {
+        bot: { ...makeBot(platformId), id: 'bot_same', name: 'Agent' },
+        account: { ...makeAccount(platformId), id: 'acc_1' },
+        onSend,
+        onConnect: vi.fn()
+      }))
+    }
+    await act(async () => {
+      renderWith('meta-muse')
+    })
+    await act(async () => {
+      renderWith('gemini-web')
+    })
+    const textarea = findByLabel(container, 'Message Agent')!
+    await fire(textarea, 'paste', {
+      clipboardData: { files: [new File(['png-bytes'], 'after-switch.png', { type: 'image/png' })] }
+    })
+    expect(container.textContent).toContain('Sending attachments directly is not supported in Gemini Web yet')
+    expect(findByLabel(container, 'Send message')!.disabled).toBe(true)
+  })
+
+  it('re-localizes unsupported attachment chip errors when the app locale changes', async () => {
+    const bot = makeBot('gemini-web')
+    await act(async () => {
+      root.render(createElement(Composer, {
+        bot,
+        account: makeAccount('gemini-web'),
+        onSend: vi.fn(),
+        onConnect: vi.fn()
+      }))
+    })
+    const textarea = findByLabel(container, 'Message Gemini Web')!
+    await fire(textarea, 'paste', {
+      clipboardData: { files: [new File(['png-bytes'], 'localized.png', { type: 'image/png' })] }
+    })
+    expect(container.textContent).toContain('Sending attachments directly is not supported in Gemini Web yet')
+
+    await act(async () => {
+      usePrefsStore.getState().setLocale('zh')
+    })
+    expect(container.textContent).toContain('Gemini 网页版暂不支持直接发送附件；可在内置网页会话中上传，历史图片与文件会自动同步')
+    expect(container.textContent).not.toContain('Sending attachments directly is not supported in Gemini Web yet')
+
+    await act(async () => {
+      usePrefsStore.getState().setLocale('en')
+    })
+    expect(container.textContent).toContain('Sending attachments directly is not supported in Gemini Web yet')
+  })
+
   it('does not send on IME composition Enter but sends on regular Enter for supported platforms', async () => {
     const bot = makeBot('meta-muse')
     const onSend = vi.fn()

@@ -1,4 +1,4 @@
-import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
+import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
 import { usePromptSlashMenu } from './PromptSlashMenu'
 import { WorkspaceTools } from '@/rooms/WorkspaceTools'
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
@@ -11,7 +11,17 @@ import { formatBytes } from '@/lib/format'
 import { useBotStore } from '@/store/botStore'
 import type { Bot, BotAccount } from '@/types'
 import { t } from '@/lib/i18n'
-import { createAttachmentDraft, type DraftAttachment } from './attachmentDraft'
+import {
+  createAttachmentDraft,
+  formatUnsupportedAttachmentReason,
+  type DraftAttachment,
+  type UnsupportedAttachmentReason
+} from './attachmentDraft'
+
+export type ComposerDraftSnapshot = {
+  text: string
+  attachments: DraftAttachment[]
+}
 
 interface ComposerProps {
   bot: Bot
@@ -28,6 +38,8 @@ interface ComposerProps {
   onCueLogin?: (accountId: string) => void
   /** The empty conversation already shows its own sign-in action. */
   hideNotice?: boolean
+  draftKey?: string
+  draftStore?: Map<string, ComposerDraftSnapshot>
 }
 
 const MAX_HEIGHT_PX = 200
@@ -174,18 +186,34 @@ function ConnectionNotice({
   )
 }
 
-export function Composer({ bot, account, typing = false, onSend, onCancel, onConnect, onMuseLogin, onGrokLogin, onHarkLogin, onDotLogin, onAntigravityLogin, onCueLogin, hideNotice = false }: ComposerProps) {
+export function Composer({ bot, account, typing = false, onSend, onCancel, onConnect, onMuseLogin, onGrokLogin, onHarkLogin, onDotLogin, onAntigravityLogin, onCueLogin, hideNotice = false, draftKey, draftStore }: ComposerProps) {
   useDesktopLocale()
-  const [text, setText] = useState('')
-  const [attachments, setAttachments] = useState<DraftAttachment[]>([])
-  const platformId = bot.platformId
-  const [draft] = useState(() => createAttachmentDraft(setAttachments, () =>
-    platformId === 'gemini-web'
-      ? desktopNotice('Gemini 网页版暂不支持直接发送附件；可在内置网页会话中上传，历史图片与文件会自动同步')
-      : platformId === 'orca'
-        ? desktopCopy('Orca 暂不支持直接发送附件', 'Orca does not support direct attachments yet')
-        : undefined
-  ))
+  const [text, setText] = useState(() => (draftKey ? draftStore?.get(draftKey)?.text : undefined) ?? '')
+  const [attachments, setAttachments] = useState<DraftAttachment[]>(() =>
+    (draftKey ? draftStore?.get(draftKey)?.attachments : undefined)?.filter((entry) => entry.status !== 'reading') ?? []
+  )
+  const textRef = useRef(text)
+  const attachmentsRef = useRef(attachments)
+  const persistDraft = (nextText: string, nextAttachments: DraftAttachment[]) => {
+    if (!draftKey || !draftStore) return
+    if (!nextText && nextAttachments.length === 0) draftStore.delete(draftKey)
+    else draftStore.set(draftKey, { text: nextText, attachments: nextAttachments })
+  }
+  const updateText = (next: string) => {
+    textRef.current = next
+    setText(next)
+    persistDraft(next, attachmentsRef.current)
+  }
+  const platformIdRef = useRef(bot.platformId)
+  platformIdRef.current = bot.platformId
+  const [draft] = useState(() => createAttachmentDraft((next) => {
+    attachmentsRef.current = next
+    setAttachments(next)
+    persistDraft(textRef.current, next)
+  }, (): UnsupportedAttachmentReason | undefined => {
+    const platformId = platformIdRef.current
+    return platformId === 'gemini-web' || platformId === 'orca' ? platformId : undefined
+  }, attachmentsRef.current))
   const [dragging, setDragging] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -213,13 +241,13 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
     setMultiline(el.scrollHeight > 40)
   }
 
-  const prompts = usePromptSlashMenu(textareaRef, text, setText, resize, bot.name)
+  const prompts = usePromptSlashMenu(textareaRef, text, updateText, resize, bot.name)
 
   const submit = () => {
     const sendable = draft.forSend()
     if (!connected || !sendable || (!text.trim() && sendable.length === 0)) return
     onSend(text, sendable)
-    setText('')
+    updateText('')
     draft.clear()
     requestAnimationFrame(resize)
   }
@@ -302,7 +330,7 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
           )}
           {attachments.length > 0 && (
             <ul className="flex flex-wrap gap-1.5 px-1 pt-0.5 pb-1.5" aria-label={t('Attachments')}>
-              {attachments.map(({ file, status, error }) => {
+              {attachments.map(({ file, status, reason }) => {
                 const image = file.mimeType.startsWith('image/')
                 const isImg = image && status === 'ready'
                 const isVideo = file.mimeType.startsWith('video/')
@@ -314,7 +342,7 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
                   'too-large': t('File exceeds {limit} MB', { limit: image ? 20 : 50 }),
                   empty: t('Empty file'),
                   'read-failed': t('Could not read file'),
-                  unsupported: error ?? desktopCopy('暂不支持发送附件', 'Attachments are not supported on this platform')
+                  unsupported: formatUnsupportedAttachmentReason(reason)
                 }[status]
                 return (
                   <li
@@ -388,7 +416,7 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
               variant="popover"
               hermesAccount={bot.platformId === 'hermes' ? bot.activeAccountId : undefined}
               append={({ label, text: result }) => {
-                setText((prev) => [prev, `[${label}]\n${result}`].filter(Boolean).join('\n\n'))
+                updateText([textRef.current, `[${label}]\n${result}`].filter(Boolean).join('\n\n'))
                 requestAnimationFrame(() => {
                   resize()
                   textareaRef.current?.focus()
@@ -402,7 +430,7 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
               rows={1}
               onChange={(event) => {
                 prompts.sync(event.currentTarget)
-                setText(event.target.value)
+                updateText(event.currentTarget.value)
                 resize()
               }}
               onKeyDown={onKeyDown}

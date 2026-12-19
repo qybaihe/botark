@@ -1,5 +1,5 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Download, FileText, Film, Image as ImageIcon, Maximize2, Music, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { isSameMediaPart, mediaPartIdentity, preferredMediaPath } from '@shared/mediaIdentity'
 import { getBridge } from '@/lib/bridge'
@@ -125,27 +125,103 @@ function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
-function saveDataOrUrlToDisk(src: string, filename: string, mimeType?: string): void {
-  const safeName = filename || 'media'
-  if (src.startsWith('data:')) {
-    const comma = src.indexOf(',')
-    if (comma > 0) {
-      const header = src.slice(5, comma)
-      const detectedMime = header.split(';')[0] || mimeType || 'application/octet-stream'
-      const b64 = src.slice(comma + 1)
-      const blob = new Blob([base64ToBytes(b64)], { type: detectedMime })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = safeName
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(url), 2000)
-      return
+const MIME_EXTENSIONS: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/svg+xml': '.svg',
+  'image/avif': '.avif',
+  'image/bmp': '.bmp',
+  'audio/mpeg': '.mp3',
+  'audio/mp4': '.m4a',
+  'audio/aac': '.aac',
+  'audio/wav': '.wav',
+  'audio/ogg': '.ogg',
+  'audio/flac': '.flac',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'text/plain': '.txt',
+  'text/markdown': '.md',
+  'text/csv': '.csv',
+  'text/html': '.html',
+  'application/json': '.json',
+  'application/pdf': '.pdf',
+  'application/zip': '.zip'
+}
+
+const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+
+export function sanitizeMediaFilename(filename?: string, mimeType?: string, fallback = 'media'): string {
+  const raw = (filename || '').trim()
+  const baseOnly = raw.split(/[/\\]/).pop() || fallback
+  let candidate = baseOnly
+    .replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, '_')
+    .replace(/\.\.+/g, '_')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+  if (!candidate) candidate = fallback
+  if (WINDOWS_RESERVED_NAME.test(candidate)) candidate = `_${candidate}`
+  const dotIdx = candidate.lastIndexOf('.')
+  const hasExt = dotIdx > 0 && dotIdx < candidate.length - 1 && candidate.length - dotIdx <= 11
+  if (!hasExt) {
+    const mime = (mimeType || '').split(';', 1)[0]!.trim().toLowerCase()
+    const ext = MIME_EXTENSIONS[mime]
+    if (ext) candidate = `${candidate}${ext}`
+  }
+  return candidate
+}
+
+function bytesToBase64(bytes: Uint8Array<ArrayBuffer>): string {
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]!)
+  return btoa(bin)
+}
+
+function parseDataUrl(
+  src: string,
+  fallbackMime?: string
+): { bytes: Uint8Array<ArrayBuffer>; dataBase64: string; mimeType: string } | null {
+  if (!/^data:/i.test(src)) return null
+  const comma = src.indexOf(',')
+  if (comma < 0) return null
+  const header = src.slice(5, comma)
+  const mimeType = (header.split(';')[0]?.trim() || fallbackMime || 'application/octet-stream').toLowerCase()
+  const payload = src.slice(comma + 1)
+  if (/;base64(?:;|$)/i.test(header)) {
+    const dataBase64 = payload.replace(/\s+/g, '')
+    try {
+      return { bytes: base64ToBytes(dataBase64), dataBase64, mimeType }
+    } catch {
+      return null
     }
+  }
+  let decoded = payload
+  try {
+    decoded = decodeURIComponent(payload)
+  } catch {
+    /* keep raw payload when percent escapes are malformed */
+  }
+  const bytes = new TextEncoder().encode(decoded)
+  return { bytes, dataBase64: bytesToBase64(bytes), mimeType }
+}
+
+export function saveDataOrUrlToDisk(src: string, filename: string, mimeType?: string): void {
+  if (/^data:/i.test(src)) {
+    const parsed = parseDataUrl(src, mimeType)
+    if (!parsed) return
+    const blob = new Blob([parsed.bytes], { type: parsed.mimeType })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = sanitizeMediaFilename(filename, parsed.mimeType)
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 2000)
+    return
   }
   const a = document.createElement('a')
   a.href = src
-  a.download = safeName
+  a.download = sanitizeMediaFilename(filename, mimeType)
   if (isHttp(src)) {
     a.target = '_blank'
     a.rel = 'noreferrer'
@@ -162,13 +238,82 @@ function sniffImageMimeFromBase64(b64: string): string | undefined {
   return undefined
 }
 
+function stripInlineCodeSpans(line: string): string {
+  if (!line.includes('`')) return line
+  let result = ''
+  let cursor = 0
+  let i = 0
+  const unmatchedLengths = new Set<number>()
+  while (i < line.length) {
+    if (line[i] !== '`') {
+      i += 1
+      continue
+    }
+    let openEnd = i + 1
+    while (line[openEnd] === '`') openEnd += 1
+    const tickCount = openEnd - i
+    if (unmatchedLengths.has(tickCount)) {
+      i = openEnd
+      continue
+    }
+    let search = openEnd
+    let closeStart = -1
+    while (search < line.length) {
+      const next = line.indexOf('`', search)
+      if (next < 0) break
+      let runEnd = next + 1
+      while (line[runEnd] === '`') runEnd += 1
+      if (runEnd - next === tickCount) {
+        closeStart = next
+        break
+      }
+      search = runEnd
+    }
+    if (closeStart < 0) {
+      unmatchedLengths.add(tickCount)
+      i = openEnd
+      continue
+    }
+    result += line.slice(cursor, i)
+    i = closeStart + tickCount
+    cursor = i
+  }
+  return cursor === 0 ? line : result + line.slice(cursor)
+}
+
+function stripMarkdownCode(text: string): string {
+  if (!text.includes('`') && !text.includes('~')) return text
+  const lines = text.split('\n')
+  const kept: string[] = []
+  let fence: { char: string; length: number } | null = null
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    if (fence) {
+      const closing = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line)
+      if (closing && closing[1]![0] === fence.char && closing[1]!.length >= fence.length) fence = null
+      kept.push('')
+      continue
+    }
+    const opening = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line)
+    if (opening && (opening[1]![0] === '~' || !opening[2]!.includes('`'))) {
+      fence = { char: opening[1]![0]!, length: opening[1]!.length }
+      kept.push('')
+      continue
+    }
+    kept.push(stripInlineCodeSpans(line))
+  }
+  return kept.join('\n')
+}
+
 function extractWorkspaceMarkdownImages(text: string): ChatMediaPart[] {
   if (!text || !text.includes('![')) return []
+  const prose = stripMarkdownCode(text)
+  if (!prose.includes('![')) return []
   const out: ChatMediaPart[] = []
   const seen = new Set<string>()
   const re = /!\[([^\]]*)\]\(([^)]+)\)/g
   let m: RegExpExecArray | null
-  while ((m = re.exec(text)) !== null) {
+  while ((m = re.exec(prose)) !== null) {
     const alt = m[1]?.trim() || undefined
     const raw = m[2]?.trim() || ''
     if (!raw || /^data:image\//i.test(raw)) continue
@@ -343,12 +488,10 @@ export async function fetchPlatformMediaBytes(
   scope?: MediaScope
 ): Promise<{ dataBase64: string; mimeType: string; filename?: string } | null> {
   const rawPath = (part.path || '').trim()
-  if (rawPath.startsWith('data:')) {
-    const comma = rawPath.indexOf(',')
-    if (comma > 0) {
-      const mime = rawPath.slice(5, comma).split(';')[0] || part.mimeType || 'application/octet-stream'
-      return { dataBase64: rawPath.slice(comma + 1), mimeType: mime, filename: part.name }
-    }
+  if (/^data:/i.test(rawPath)) {
+    const parsed = parseDataUrl(rawPath, part.mimeType)
+    if (!parsed) return null
+    return { dataBase64: parsed.dataBase64, mimeType: parsed.mimeType, filename: part.name }
   }
   if (isMuseMedia(accountId, rawPath)) {
     const muse = getBridge()?.muse
@@ -383,11 +526,13 @@ function ImageLightbox({
   src,
   alt,
   filename,
+  mimeType,
   onClose
 }: {
   src: string
   alt: string
   filename: string
+  mimeType?: string
   onClose: () => void
 }) {
   useDesktopLocale()
@@ -482,7 +627,7 @@ function ImageLightbox({
           </button>
           <button
             type="button"
-            onClick={() => saveDataOrUrlToDisk(src, filename)}
+            onClick={() => saveDataOrUrlToDisk(src, filename, mimeType)}
             className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-white/25"
           >
             <Download className="size-3.5" />{desktopCopy(" 保存图片", " Save Picture")}</button>
@@ -625,6 +770,7 @@ export function WorkspaceImage({
             src={src}
             alt={part.name || part.path}
             filename={filename}
+            mimeType={part.mimeType}
             onClose={() => setLightboxOpen(false)}
           />
         )}
@@ -942,12 +1088,15 @@ export const MediaPreview = memo(function MediaPreview({
 }) {
   useDesktopLocale()
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null)
+  const inFlightDownloadsRef = useRef<Set<string>>(new Set())
   const [downloadError, setDownloadError] = useState<string | null>(null)
   if (!parts.length) return null
 
   const handleDirectDownload = async (part: ChatMediaPart) => {
     if (!accountId) return
     const key = mediaPartIdentity(part)
+    if (inFlightDownloadsRef.current.has(key)) return
+    inFlightDownloadsRef.current.add(key)
     setDownloadingKey(key)
     setDownloadError(null)
     try {
@@ -968,11 +1117,13 @@ export const MediaPreview = memo(function MediaPreview({
 
       const dataBase64 = fetched?.dataBase64 || ''
       const mimeType = fetched?.mimeType || part.mimeType || 'application/octet-stream'
-      const filename =
+      const filename = sanitizeMediaFilename(
         fetched?.filename ||
-        part.name ||
-        (!isHttpUrl && !rawPath.startsWith('data:') ? rawPath.split('/').pop() : undefined) ||
+          part.name ||
+          (!isHttpUrl && !/^data:/i.test(rawPath) ? rawPath.split(/[?#]/, 1)[0]!.split('/').pop() : undefined),
+        mimeType,
         'attachment'
+      )
 
       if (dataBase64) {
         const blob = new Blob([base64ToBytes(dataBase64)], { type: mimeType })
@@ -990,6 +1141,7 @@ export const MediaPreview = memo(function MediaPreview({
     } catch (error) {
       setDownloadError(error instanceof Error ? error.message : String(error))
     } finally {
+      inFlightDownloadsRef.current.delete(key)
       setDownloadingKey(null)
     }
   }
@@ -1093,6 +1245,7 @@ export const UserAttachmentItem = memo(function UserAttachmentItem({
             src={dataSrc}
             alt={file.name}
             filename={file.name}
+            mimeType={file.mimeType}
             onClose={() => setLightboxOpen(false)}
           />
         )}

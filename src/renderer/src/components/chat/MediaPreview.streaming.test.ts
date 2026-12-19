@@ -3,8 +3,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { usePrefsStore } from '@/store/prefsStore'
-import type { BotAccount, ChatMediaPart } from '@/types'
+import type { Bot, BotAccount, ChatMediaPart, ChatMessage } from '@/types'
 import { MediaPreview } from './MediaPreview'
+import { MessageBubble } from './MessageBubble'
 import { DocumentCanvasPane } from './NativeDocumentDialog'
 
 vi.hoisted(() => {
@@ -294,6 +295,72 @@ describe('MediaPreview streaming stability & document preview routing', () => {
 
     expect(previewWorkspaceFile).toHaveBeenCalledTimes(1)
     expect(allNodes(container).some((n) => n.nodeName === 'IMG')).toBe(true)
+  })
+
+  it('calls previewWorkspaceFile only once in MessageBubble across streaming text-delta re-renders', async () => {
+    let resolveFetch!: (value: { path: string; mimeType: string; dataBase64: string; byteLength: number }) => void
+    const previewWorkspaceFile = vi.fn(() => new Promise<{ path: string; mimeType: string; dataBase64: string; byteLength: number }>((resolve) => {
+      resolveFetch = resolve
+    }))
+    bridge.muse = { previewWorkspaceFile }
+    const bot: Bot = {
+      id: 'bot_muse',
+      name: 'Muse',
+      emoji: '',
+      description: '',
+      platformId: 'meta-muse',
+      groupId: 'g1',
+      accountIds: ['acc_muse'],
+      activeAccountId: 'acc_muse',
+      activeSessionId: 'sess_1',
+      selectedAgentId: 'agent_1',
+      memory: [],
+      notes: '',
+      createdAt: 1,
+      unread: 0
+    }
+    const baseMessage: ChatMessage = {
+      id: 'msg_stream',
+      botId: bot.id,
+      accountId: 'acc_muse',
+      agentId: 'agent_1',
+      role: 'bot',
+      text: 'Generating',
+      createdAt: 1,
+      media: [{ kind: 'image', path: 'workspace/chart.png', name: 'chart.png', mimeType: 'image/png' }]
+    }
+    const renderDelta = (text: string) => {
+      root.render(createElement(MessageBubble, {
+        bot,
+        message: { ...baseMessage, text },
+        isFirstInRun: true,
+        isLastInRun: true
+      }))
+    }
+
+    await act(async () => {
+      renderDelta('Generating')
+    })
+    expect(previewWorkspaceFile).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      renderDelta('Generating the chart')
+    })
+    await act(async () => {
+      renderDelta('Generating the chart\n![chart](workspace/chart.png)')
+    })
+    expect(previewWorkspaceFile).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveFetch({ path: 'workspace/chart.png', mimeType: 'image/png', dataBase64: PNG_BASE64, byteLength: 68 })
+      await Promise.resolve()
+    })
+    await act(async () => {
+      renderDelta('Generating the chart\n![chart](workspace/chart.png)\nDone.')
+    })
+
+    expect(previewWorkspaceFile).toHaveBeenCalledTimes(1)
+    expect(allNodes(container).filter((n) => n.nodeName === 'IMG')).toHaveLength(1)
   })
 
   it('keeps proxied audio blob URLs alive across streaming re-renders with identical scope values', async () => {

@@ -645,6 +645,7 @@ export const useBotStore = create<BotHubState>()(
             }
           }
         }
+        await bridge?.muse?.setProxy?.(accountId, { mode: 'direct' }).catch(() => undefined)
         patchAccount(accountId, { status: 'offline', statusDetail: 'Signed out', unread: 0 })
       } catch (error) {
         patchAccount(accountId, { statusDetail: errorMessage(error) })

@@ -1,13 +1,26 @@
 import type { AttachmentMeta } from '@adapters/types'
 import { createId } from '@shared/id'
+import { desktopCopy, desktopNotice } from '@/lib/desktopCopy'
 
 const MAX_IMAGE_ATTACHMENT_BYTES = 20 * 1024 * 1024
 const MAX_FILE_ATTACHMENT_BYTES = 50 * 1024 * 1024
 
+export type UnsupportedAttachmentReason = 'gemini-web' | 'orca' | 'unsupported'
+
 export type DraftAttachment = {
   file: AttachmentMeta
   status: 'reading' | 'ready' | 'too-large' | 'empty' | 'read-failed' | 'unsupported'
-  error?: string
+  reason?: UnsupportedAttachmentReason
+}
+
+export function formatUnsupportedAttachmentReason(reason?: UnsupportedAttachmentReason): string {
+  if (reason === 'gemini-web') {
+    return desktopNotice('Gemini 网页版暂不支持直接发送附件；可在内置网页会话中上传，历史图片与文件会自动同步')
+  }
+  if (reason === 'orca') {
+    return desktopCopy('Orca 暂不支持直接发送附件', 'Orca does not support direct attachments yet')
+  }
+  return desktopCopy('暂不支持发送附件', 'Attachments are not supported on this platform')
 }
 
 function inferBrowserFileMime(file: File): string {
@@ -31,7 +44,7 @@ function inferBrowserFileMime(file: File): string {
   return file.type || 'application/octet-stream'
 }
 
-function queueFile(file: File, unsupportedReason?: string): DraftAttachment {
+function queueFile(file: File, unsupportedReason?: UnsupportedAttachmentReason): DraftAttachment {
   const mimeType = inferBrowserFileMime(file)
   const limit = mimeType.startsWith('image/') ? MAX_IMAGE_ATTACHMENT_BYTES : MAX_FILE_ATTACHMENT_BYTES
   return {
@@ -42,7 +55,7 @@ function queueFile(file: File, unsupportedReason?: string): DraftAttachment {
       mimeType
     },
     status: unsupportedReason ? 'unsupported' : file.size === 0 ? 'empty' : file.size > limit ? 'too-large' : 'reading',
-    error: unsupportedReason
+    reason: unsupportedReason
   }
 }
 
@@ -87,9 +100,10 @@ async function encodeAttachmentChunks(buffer: ArrayBuffer): Promise<string> {
 /** Keeps file selection synchronous so a submit in the same event turn sees it. */
 export function createAttachmentDraft(
   onChange: (entries: DraftAttachment[]) => void,
-  getUnsupportedReason?: () => string | undefined
+  getUnsupportedReason?: () => UnsupportedAttachmentReason | undefined,
+  initialEntries: DraftAttachment[] = []
 ) {
-  let entries: DraftAttachment[] = []
+  let entries: DraftAttachment[] = initialEntries
   const update = (next: DraftAttachment[]) => {
     entries = next
     onChange(next)
