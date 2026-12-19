@@ -1060,6 +1060,7 @@ async function consumeGeminiWebStream(opts: {
   let accepted = false
   let lastText = ''
   let lastMetaSig = ''
+  let replyId = ''
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
 
   const markAccepted = (sid: string) => {
@@ -1082,12 +1083,14 @@ async function consumeGeminiWebStream(opts: {
     const snap = accumulator.snapshot(done)
     if (!snap) return
     if (snap.conversationId) markAccepted(snap.conversationId)
-    const replyId = snap.candidateId ? `geminiweb_${snap.candidateId}` : `geminiweb_reply_${messageId}`
+    if (!replyId) {
+      replyId = snap.candidateId.startsWith('rc_') ? `geminiweb_${snap.candidateId}` : `geminiweb_reply_${messageId}`
+    }
     const metaSig = JSON.stringify([snap.thought, snap.tools, snap.media])
     if (!done && snap.text === lastText && metaSig === lastMetaSig) return
     if (snap.text.length > lastText.length || done) lastText = snap.text
     lastMetaSig = metaSig
-    if (done && snap.conversationId && snap.candidateId) {
+    if (done && snap.conversationId && snap.candidateId.startsWith('rc_')) {
       sessionCursors.set(cursorKey(accountId, snap.conversationId), {
         conversationId: snap.conversationId,
         responseId: snap.responseId,

@@ -344,6 +344,29 @@ describe('GeminiWebStreamAccumulator', () => {
       })
     ])
   })
+
+  it('upgrades anonymous early StreamGenerate frames when the candidate ID arrives later', () => {
+    const acc = new GeminiWebStreamAccumulator()
+    acc.push([[[['c_late', 'r_late', null], ['Hello']]]])
+    acc.push([[[['c_late', 'r_late', ''], ['Hello **world**']]]])
+    acc.push([[[['c_late', 'r_late', 'rc_assigned'], ['Hello **world**!']]]])
+    acc.push([[[['c_late', 'r_late', 'rc_alt'], ['Alternate draft']]]])
+
+    expect(acc.snapshot(true)).toMatchObject({
+      conversationId: 'c_late',
+      responseId: 'r_late',
+      candidateId: 'rc_assigned',
+      text: 'Hello **world**!'
+    })
+  })
+
+  it('accumulates anonymous delta frames into one candidate instead of orphaning later chunks', () => {
+    const acc = new GeminiWebStreamAccumulator()
+    acc.push([[[['c_anon', 'r_anon', null], ['Part 1 ']]]])
+    acc.push([[[['c_anon', 'r_anon', null], ['Part 2']]]])
+
+    expect(acc.snapshot(true)?.text).toBe('Part 1 Part 2')
+  })
 })
 
 describe('Gemini Web conversation list & history normalization', () => {
@@ -372,6 +395,19 @@ describe('Gemini Web conversation list & history normalization', () => {
         createdAtMs: undefined,
         gemId: undefined
       }
+    ])
+  })
+
+  it('normalizes bare conversation IDs in MaZiqc lists to the c_-prefixed session ID format', () => {
+    const parsed = parseGeminiWebConversations([
+      [
+        ['0123456789abcdef', 'Bare chat', [1700000500, 0]],
+        ['c_prefixed1234567', 'Prefixed chat', [1700000400, 0]]
+      ]
+    ])
+    expect(parsed.conversations.map((c) => c.conversationId)).toEqual([
+      'c_0123456789abcdef',
+      'c_prefixed1234567'
     ])
   })
 

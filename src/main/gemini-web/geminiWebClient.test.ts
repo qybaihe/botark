@@ -354,6 +354,45 @@ describe('Gemini Web StreamGenerate turns', () => {
     expect(last).toMatchObject({ done: true, text: 'Recovered reply', sessionId: 'c_rec1234567890' })
     expect(last && 'error' in last ? last.error : undefined).toBeUndefined()
   })
+
+  it('streams the full reply under one replyId and threads the real rc_ cursor when candidate IDs arrive late', async () => {
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_late123456789', 'r_late', null], ['First ']]]]),
+      wrb('hNvQHb', [[[['c_late123456789', 'r_late', 'rc_late'], ['First second third']]]])
+    ]))
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-late',
+      text: 'Hi',
+      onEvent: (e) => events.push(e)
+    })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    const streams = events.filter((e) => e.type === 'stream')
+    expect(streams.at(-1)).toMatchObject({ done: true, text: 'First second third' })
+    expect(new Set(streams.map((e) => e.replyId)).size).toBe(1)
+
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_late123456789', 'r_next', 'rc_next'], ['Follow-up']]]])
+    ]))
+    const followEvents: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      sessionId: 'c_late123456789',
+      clientMessageId: 'msg-late-2',
+      text: 'Next',
+      onEvent: (e) => followEvents.push(e)
+    })
+    await vi.waitFor(() => expect(followEvents.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    const [, followReq] = fetchRpc.mock.lastCall!
+    const freq = JSON.parse(new URLSearchParams(String(followReq.body)).get('f.req')!)
+    expect(JSON.parse(freq[1])[2].slice(0, 3)).toEqual(['c_late123456789', 'r_late', 'rc_late'])
+  })
 })
 
 describe('PR #146 review regressions (client & IPC)', () => {
