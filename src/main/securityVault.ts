@@ -151,7 +151,12 @@ async function isSafeStorageAvailable(): Promise<boolean> {
   }
 }
 
-const KEYCHAIN_STORE_UNAVAILABLE = '系统钥匙串加密（safeStorage）当前不可用，已拒绝明文落盘'
+function keychainStoreUnavailableMessage(): string {
+  return nativeDisplayCopy(
+    '系统钥匙串加密（safeStorage）当前不可用，已拒绝明文落盘',
+    'OS keychain encryption (safeStorage) is unavailable; unlock your keyring and retry. Refused to save secrets in plaintext.'
+  )
+}
 
 function isLinuxBasicTextBackend(): boolean {
   try {
@@ -177,7 +182,7 @@ async function encryptPayload(plaintext: string): Promise<string> {
     ))
   }
   if (!(await isVaultEncryptionAvailable())) {
-    throw new Error(KEYCHAIN_STORE_UNAVAILABLE)
+    throw new Error(keychainStoreUnavailableMessage())
   }
   try {
     if (typeof safeStorage.encryptStringAsync === 'function') {
@@ -186,7 +191,7 @@ async function encryptPayload(plaintext: string): Promise<string> {
     }
     return safeStorage.encryptString(plaintext).toString('base64')
   } catch (cause) {
-    throw new Error(KEYCHAIN_STORE_UNAVAILABLE, { cause })
+    throw new Error(keychainStoreUnavailableMessage(), { cause })
   }
 }
 
@@ -448,7 +453,10 @@ export async function getSecurityVaultStatus(
             'Linux 未启用 Secret Service 密钥环（gnome-keyring / KWallet），拒绝 basic_text 明文等效加密',
             'Linux Secret Service keyring (gnome-keyring / KWallet) unavailable; refusing plaintext-equivalent basic_text encryption'
           )
-        : '钥匙串未就绪（拒绝明文落盘）',
+        : nativeDisplayCopy(
+            '钥匙串未就绪（拒绝明文落盘）',
+            'OS keychain unavailable; unlock your keyring and retry (refused to save secrets in plaintext)'
+          ),
     codeSigned: sig.codeSigned,
     signingAuthority: sig.authority,
     rendererSandbox: {

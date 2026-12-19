@@ -18,6 +18,7 @@ let lastInfo: UpdateInfo | null = null
 let latestVersionTag: string | null = null
 let downloaded = false
 let installing = false
+let nativeCheckInFlight = false
 
 interface UpdateCheck {
   manual: boolean
@@ -81,6 +82,19 @@ async function checkViaGitHubApi(attempt: UpdateCheck): Promise<void> {
     const data: unknown = res.ok ? await res.json().catch(() => null) : null
     const outcome = interpretLatestRelease(res, data, currentVersion, isNewerVersion)
     if (outcome.type === 'available') {
+      if (
+        downloaded &&
+        lastInfo?.version?.replace(/^v/i, '') === outcome.version.replace(/^v/i, '') &&
+        (await canAutoInstall())
+      ) {
+        latestVersionTag = outcome.version
+        broadcast({
+          type: 'downloaded',
+          version: outcome.version,
+          releaseNotes: outcome.releaseNotes ?? (typeof lastInfo.releaseNotes === 'string' ? lastInfo.releaseNotes : undefined)
+        })
+        return
+      }
       latestVersionTag = outcome.version
       downloaded = false
       broadcast({ type: 'available', version: outcome.version, releaseNotes: outcome.releaseNotes, manualInstall: true })
@@ -100,6 +114,7 @@ async function configure(): Promise<void> {
   autoUpdater.logger = null
 
   autoUpdater.on('update-available', (info) => {
+    nativeCheckInFlight = false
     lastInfo = info
     latestVersionTag = info.version
     downloaded = false
@@ -133,6 +148,10 @@ async function configure(): Promise<void> {
   })
 
   autoUpdater.on('error', (error) => {
+    // Manifest-check errors reject checkForUpdates() and fall back to GitHub in
+    // runCheck; they must not discard an already-downloaded update or toast on
+    // background checks before the fallback has run.
+    if (nativeCheckInFlight) return
     const raw = error?.message || String(error)
     if (SIGNING_ERROR.test(raw) || downloaded || installing) {
       // Signature failures (macOS) and failed in-place installs (e.g. a read-only
@@ -154,6 +173,7 @@ async function configure(): Promise<void> {
 async function runCheck(attempt: UpdateCheck): Promise<void> {
   await configured
   if ((await canAutoInstall()) && hasAppUpdateConfig()) {
+    nativeCheckInFlight = true
     try {
       const result = await autoUpdater.checkForUpdates()
       if (result) {
@@ -166,6 +186,8 @@ async function runCheck(attempt: UpdateCheck): Promise<void> {
       }
     } catch {
       // A missing or unreadable native update manifest falls back to GitHub.
+    } finally {
+      nativeCheckInFlight = false
     }
   }
   await checkViaGitHubApi(attempt)

@@ -164,5 +164,78 @@ describe('updater', () => {
       type: 'error',
       message: expect.stringContaining('ERR_CONNECTION_RESET')
     }))
+
+    // Download did not complete, so Install falls back to the release page rather than quitAndInstall.
+    await handlers.get(UPDATE_CHANNELS.install)!({})
+    expect(autoUpdaterMock.quitAndInstall).not.toHaveBeenCalled()
+    expect(openExternal).toHaveBeenCalledWith('https://github.com/qybaihe/botark/releases/tag/v0.23.0')
+  })
+
+  it.each(['linux', 'darwin'] as const)('keeps an already-downloaded update installable on %s when a later check fails transiently', async (platform) => {
+    state.platform = platform
+    await loadUpdater()
+    autoUpdaterMock.emit('update-available', { version: '0.23.0' })
+    autoUpdaterMock.emit('update-downloaded', { version: '0.23.0' })
+
+    autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
+      const error = new Error('HttpError: 403 rate limit on update manifest')
+      autoUpdaterMock.emit('error', error)
+      throw error
+    })
+    globalThis.fetch = vi.fn(async () => new Response('rate limited', { status: 403 })) as unknown as typeof fetch
+
+    await handlers.get(UPDATE_CHANNELS.check)!({})
+    expect(sentEvents).not.toContainEqual(expect.objectContaining({ type: 'available', manualInstall: true }))
+
+    await handlers.get(UPDATE_CHANNELS.install)!({})
+    expect(autoUpdaterMock.quitAndInstall).toHaveBeenCalledTimes(1)
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('does not downgrade an already-downloaded native update when GitHub fallback reports the same version', async () => {
+    await loadUpdater()
+    autoUpdaterMock.emit('update-available', { version: '0.23.0' })
+    autoUpdaterMock.emit('update-downloaded', { version: '0.23.0' })
+    sentEvents.length = 0
+
+    autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
+      const error = new Error('net::ERR_CONNECTION_TIMED_OUT')
+      autoUpdaterMock.emit('error', error)
+      throw error
+    })
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      tag_name: 'v0.23.0',
+      prerelease: false,
+      draft: false
+    }), { status: 200 })) as unknown as typeof fetch
+
+    await handlers.get(UPDATE_CHANNELS.check)!({})
+    expect(sentEvents).not.toContainEqual(expect.objectContaining({ type: 'available', manualInstall: true }))
+    expect(sentEvents.at(-1)).toEqual(expect.objectContaining({ type: 'downloaded', version: '0.23.0' }))
+
+    await handlers.get(UPDATE_CHANNELS.install)!({})
+    expect(autoUpdaterMock.quitAndInstall).toHaveBeenCalledTimes(1)
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('does not pop a spurious error toast when a background manifest check fails and GitHub fallback succeeds', async () => {
+    vi.useFakeTimers()
+    await loadUpdater()
+    autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
+      const error = new Error('HttpError: 403 API rate limit exceeded for latest-linux.yml')
+      autoUpdaterMock.emit('error', error)
+      throw error
+    })
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      tag_name: 'v0.22.1',
+      prerelease: false,
+      draft: false
+    }), { status: 200 })) as unknown as typeof fetch
+
+    await vi.advanceTimersByTimeAsync(8_000)
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+
+    expect(globalThis.fetch).toHaveBeenCalledOnce()
+    expect(sentEvents).not.toContainEqual(expect.objectContaining({ type: 'error' }))
   })
 })
