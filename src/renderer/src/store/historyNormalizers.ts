@@ -545,7 +545,11 @@ function dedupeHydratedTurnMedia(
     }
     const remoteMedia = hydratedMediaById.get(m.id)
     if (remoteMedia) {
-      for (const part of remoteMedia) turnOwners.push({ id: m.id, part })
+      for (const part of remoteMedia) {
+        if (!turnOwners.some((owner) => isSameMediaPart(owner.part, part))) {
+          turnOwners.push({ id: m.id, part })
+        }
+      }
     }
   }
   flushTurn(messages.length)

@@ -302,4 +302,47 @@ describe('Muse generated image rehydration deduplication (#173)', () => {
 
     expect(turnMediaPaths()).toEqual([[], ['workspace/generated/puppy.png']])
   })
+
+  it('never strips every copy when a settled textless attachment user turn loses its hydrated boundary (#173)', async () => {
+    const now = Date.now()
+    useBotStore.setState({
+      bots: [museBot],
+      accounts: { [museAccount.id]: museAccount },
+      messages: {
+        [museBot.id]: [
+          { id: 'muse_user_u1', botId: museBot.id, accountId: museAccount.id, role: 'user', text: '生成一只小狗在草坪上的图片', createdAt: now, delivery: 'sent' },
+          { id: 'muse_native_b1', botId: museBot.id, accountId: museAccount.id, role: 'bot', text: '生成好了，Magic。', createdAt: now + 500, media: [puppyPart()] },
+          { id: 'msg_u2', botId: museBot.id, accountId: museAccount.id, role: 'user', text: '', createdAt: now + 1000, delivery: 'sent', attachments: [{ id: 'att_1', name: 'puppy.png', size: 12, mimeType: 'image/png' }] },
+          { id: 'muse_native_b2', botId: museBot.id, accountId: museAccount.id, role: 'bot', text: '小狗在草坪上', createdAt: now + 1500, media: [puppyPart()] }
+        ]
+      },
+      selectedBotId: museBot.id
+    })
+
+    // Without a hydrated u2 row, b1 and b2 become adjacent remote owners of the same image.
+    const missingBoundaryRows: MuseHistoryMessageView[] = [
+      { id: 'muse_user_u1', role: 'user', text: '生成一只小狗在草坪上的图片', createdAt: now },
+      { id: 'muse_native_b1', role: 'bot', text: '生成好了，Magic。', createdAt: now + 500, media: [puppyPart()] },
+      { id: 'muse_native_b2', role: 'bot', text: '小狗在草坪上', createdAt: now + 1500, media: [puppyPart()] }
+    ]
+    const loadSessionHistory = vi.fn().mockResolvedValueOnce(missingBoundaryRows)
+    vi.stubGlobal('window', { electron: { muse: { loadSessionHistory } } })
+    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'poll' })
+    expect(turnMediaPaths().flat()).toHaveLength(1)
+    expect(turnMediaPaths()).toEqual([['workspace/generated/puppy.png'], []])
+
+    // With the textless attachment user row retained in history, both turns keep their own image.
+    const boundedRows: MuseHistoryMessageView[] = [
+      missingBoundaryRows[0]!,
+      missingBoundaryRows[1]!,
+      { id: 'muse_user_u2', role: 'user', text: '[puppy.png]', createdAt: now + 1000 },
+      missingBoundaryRows[2]!
+    ]
+    loadSessionHistory.mockResolvedValueOnce(boundedRows)
+    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'manual' })
+    expect(turnMediaPaths()).toEqual([
+      ['workspace/generated/puppy.png'],
+      ['workspace/generated/puppy.png']
+    ])
+  })
 })

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import { MUSE_STREAM_SUPERSEDED, MuseChatChannel, streamChat } from './chat'
-import { historyAssistantsAfterTurn, parseHistoryTranscript, parseRichWidgets } from './chatExtractors'
+import { historyAssistantsAfterTurn, parseHistoryTranscript, parseMediaParts, parseRichWidgets } from './chatExtractors'
 import type { MuseNativeGateway, SubscriptionHandle } from './gateway'
 
 class FakeGateway extends EventEmitter {
@@ -560,10 +560,10 @@ describe('Muse turn ownership and deadline', () => {
           payload: {
             display_text: '小狗在草坪上',
             presentations: [{
-              kind: 'artifact', artifact_id: 'puppy_1',
+              kind: 'artifact', artifact_id: 'art_puppy_hist',
               data: { title: '小狗在草坪上', mime_type: 'image/png', file_ref: { path: 'workspace/generated/puppy.png' } }
             }],
-            attachments: [{ type: 'image', path: 'https://muse.ai/fs/raw/workspace/generated/puppy.png?sig=hist&se=10', image_id: 'puppy_1' }]
+            attachments: [{ type: 'image', path: 'https://muse.ai/fs/raw/workspace/generated/puppy.png?sig=hist&se=10' }]
           }
         }
       ]
@@ -594,6 +594,8 @@ describe('Muse turn ownership and deadline', () => {
         ['bot_1', []],
         ['bot_2', ['workspace/generated/puppy.png']]
       ])
+      const bot2History = (historyPayload.events[3] as { payload: Record<string, unknown> }).payload
+      expect(parseMediaParts(bot2History).map((p) => p.path)).toEqual(['workspace/generated/puppy.png'])
       const hydrated = parseHistoryTranscript(historyPayload).filter((m) => m.role === 'bot')
       expect(hydrated.map((m) => [m.id, m.media?.map((p) => p.path) ?? []])).toEqual([
         ['muse_native_bot_1', ['workspace/generated/puppy.png']],
