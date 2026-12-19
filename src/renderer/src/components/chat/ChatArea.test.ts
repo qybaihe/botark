@@ -551,4 +551,47 @@ describe('ChatArea composer draft lifecycle', () => {
     await switchSession('sess_a')
     expect(findByLabel(container, 'Message Dot')!.value).toBe('Original A — newer edit')
   })
+
+  it('does not clobber an existing session draft when returning from an unsubmitted empty fresh chat', async () => {
+    mountBot('antigravity', 'sess_a')
+    await act(async () => {
+      root.render(createElement(ChatArea))
+    })
+    await typeInto(findByLabel(container, 'Message Antigravity')!, 'Draft for A')
+
+    await act(async () => {
+      useBotStore.getState().startNewAntigravitySession('bot_antigravity')
+    })
+    expect(useBotStore.getState().bots[0]?.activeSessionId).toBeUndefined()
+    expect(findByLabel(container, 'Message Antigravity')!.value).toBe('')
+    await typeInto(findByLabel(container, 'Message Antigravity')!, 'Unsent new-chat draft')
+
+    // Switching back to sess_a restores its populated transcript alongside activeSessionId.
+    await act(async () => {
+      useBotStore.setState((s) => ({
+        bots: s.bots.map((b) => (b.id === 'bot_antigravity' ? { ...b, activeSessionId: 'sess_a' } : b)),
+        messages: {
+          ...s.messages,
+          bot_antigravity: [
+            { id: 'a_user', botId: 'bot_antigravity', accountId: 'acc_1', role: 'user', text: 'Earlier question', createdAt: 1 },
+            { id: 'a_bot', botId: 'bot_antigravity', accountId: 'acc_1', role: 'bot', text: 'Earlier answer', createdAt: 2 }
+          ]
+        }
+      }))
+    })
+    expect(findByLabel(container, 'Message Antigravity')!.value).toBe('Draft for A')
+
+    // Navigating away and back again still finds Draft for A intact (it was never overwritten).
+    await act(async () => {
+      useBotStore.setState((s) => ({
+        bots: s.bots.map((b) => (b.id === 'bot_antigravity' ? { ...b, activeSessionId: 'sess_b' } : b))
+      }))
+    })
+    await act(async () => {
+      useBotStore.setState((s) => ({
+        bots: s.bots.map((b) => (b.id === 'bot_antigravity' ? { ...b, activeSessionId: 'sess_a' } : b))
+      }))
+    })
+    expect(findByLabel(container, 'Message Antigravity')!.value).toBe('Draft for A')
+  })
 })

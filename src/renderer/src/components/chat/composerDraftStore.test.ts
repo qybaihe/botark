@@ -108,4 +108,42 @@ describe('createComposerDraftStore bounds, pruning & session resolution', () => 
     expect(third.instanceKey).not.toBe(second.instanceKey)
     expect(store.get(third.draftKey)).toBeUndefined()
   })
+
+  it('does not rekey an unsubmitted empty fresh draft over an already-bound session with messages', () => {
+    const store = createComposerDraftStore()
+    const owner = { botId: 'bot_1', accountId: 'acc_1' }
+    const sessA = makeBot('bot_1', 'acc_1', 'sess_a')
+    const sessAMessages = [msg('a1')]
+    const aTarget = store.resolveDraftTarget({ bot: sessA, messages: sessAMessages, typing: false })
+    store.set(aTarget.draftKey, owner, { text: 'Draft for A', attachments: [] })
+
+    const freshBot = { ...sessA, activeSessionId: undefined }
+    const empty: ChatMessage[] = []
+    const freshTarget = store.resolveDraftTarget({ bot: freshBot, messages: empty, typing: false })
+    store.set(freshTarget.draftKey, owner, { text: 'Unsent new-chat draft', attachments: [] })
+
+    const backToA = store.resolveDraftTarget({ bot: sessA, messages: sessAMessages, typing: false })
+    expect(backToA.draftKey).toBe(aTarget.draftKey)
+    expect(backToA.instanceKey).not.toBe(freshTarget.instanceKey)
+    expect(store.get(backToA.draftKey)?.text).toBe('Draft for A')
+    expect(store.get(freshTarget.draftKey)?.text).toBe('Unsent new-chat draft')
+  })
+
+  it('still rekeys when the fresh scope itself sent a turn that resolves to an already-bound session id', () => {
+    const store = createComposerDraftStore()
+    const owner = { botId: 'bot_1', accountId: 'acc_1' }
+    const roomBot = makeBot('bot_1', 'acc_1', 'room_main')
+    store.resolveDraftTarget({ bot: roomBot, messages: [msg('old')], typing: false })
+
+    const freshBot = { ...roomBot, activeSessionId: undefined }
+    const freshTarget = store.resolveDraftTarget({ bot: freshBot, messages: [], typing: false })
+    const sentMessages = [msg('u_live')]
+    store.resolveDraftTarget({ bot: freshBot, messages: sentMessages, typing: true })
+    store.set(freshTarget.draftKey, owner, { text: 'Live follow-up', attachments: [] })
+
+    const resolved = store.resolveDraftTarget({ bot: roomBot, messages: sentMessages, typing: true })
+    expect(resolved.instanceKey).toBe(freshTarget.instanceKey)
+    expect(store.has(freshTarget.draftKey)).toBe(false)
+    expect(store.get(resolved.draftKey)?.text).toBe('Live follow-up')
+  })
 })

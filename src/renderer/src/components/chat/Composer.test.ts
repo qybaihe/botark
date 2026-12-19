@@ -1,4 +1,4 @@
-import { act, createElement } from 'react'
+import { act, createElement, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
@@ -465,5 +465,42 @@ describe('Composer interactions', () => {
     await fire(textarea, 'keydown', { key: 'Enter', keyCode: 13 })
     expect(onSend).toHaveBeenCalledExactlyOnceWith('你好', [])
     expect(textarea.value).toBe('')
+  })
+
+  it('keeps attachment staging, removal, and sending working under React StrictMode effect remounts', async () => {
+    const bot = makeBot('meta-muse')
+    const onSend = vi.fn()
+    await act(async () => {
+      root.render(createElement(StrictMode, null, createElement(Composer, {
+        bot,
+        account: makeAccount('meta-muse'),
+        onSend,
+        onConnect: vi.fn()
+      })))
+    })
+    const textarea = findByLabel(container, 'Message Muse')!
+    await typeInto(textarea, 'StrictMode draft')
+    await fire(textarea, 'paste', {
+      clipboardData: { files: [new File(['png-bytes'], 'strict.png', { type: 'image/png' })] }
+    })
+
+    expect(container.textContent).toContain('strict.png')
+    const send = findByLabel(container, 'Send message')!
+    expect(send.disabled).toBe(false)
+
+    await fire(textarea, 'paste', {
+      clipboardData: { files: [new File(['plain'], 'second.txt', { type: 'text/plain' })] }
+    })
+    expect(container.textContent).toContain('second.txt')
+    await fire(findByLabel(container, 'Remove second.txt')!, 'click')
+    expect(container.textContent).not.toContain('second.txt')
+    expect(container.textContent).toContain('strict.png')
+
+    await fire(send, 'click')
+    expect(onSend).toHaveBeenCalledOnce()
+    expect(onSend.mock.calls[0]![0]).toBe('StrictMode draft')
+    expect(onSend.mock.calls[0]![1]).toMatchObject([{ name: 'strict.png', dataBase64: 'cG5nLWJ5dGVz' }])
+    expect(textarea.value).toBe('')
+    expect(container.textContent).not.toContain('strict.png')
   })
 })

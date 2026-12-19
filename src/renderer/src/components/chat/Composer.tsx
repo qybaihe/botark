@@ -219,9 +219,8 @@ export function Composer({ bot, account, typing = false, onSend, onCancel, onCon
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      draft.dispose()
     }
-  }, [draft])
+  }, [])
   const [dragging, setDragging] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)

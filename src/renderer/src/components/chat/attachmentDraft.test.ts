@@ -142,22 +142,26 @@ describe('attachment drafts', () => {
     }
   })
 
-  it('stops emitting updates and clears pending entries when disposed before a read completes', async () => {
+  it('lets an unmounted owner gate late read completions without permanently disabling the controller', async () => {
+    let active = true
     const changed = vi.fn()
-    const draft = createAttachmentDraft(changed) as ReturnType<typeof createAttachmentDraft> & { dispose?: () => void }
+    const draft = createAttachmentDraft((next) => {
+      if (active) changed(next)
+    })
     const slow = new File(['a'], 'slow.txt')
     let finish!: (buf: ArrayBuffer) => void
     vi.spyOn(slow, 'arrayBuffer').mockReturnValue(new Promise((resolve) => { finish = resolve }))
 
     const pending = draft.add([slow])
     expect(changed).toHaveBeenCalledTimes(1)
-    expect(typeof draft.dispose).toBe('function')
-    draft.dispose!()
+    active = false
     finish(new Uint8Array([97]).buffer)
     await pending
-
     expect(changed).toHaveBeenCalledTimes(1)
-    expect(draft.forSend()).toEqual([])
+
+    active = true
+    await draft.add([new File(['b'], 'next.txt')])
+    expect(draft.forSend()).toMatchObject([{ name: 'slow.txt', dataBase64: 'YQ==' }, { name: 'next.txt', dataBase64: 'Yg==' }])
   })
 })
 

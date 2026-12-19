@@ -21,6 +21,7 @@ interface BotDraftSessionState {
   draftKey: string
   instanceSeq: number
   freshSeq: number
+  hasLocalTurn: boolean
   lastSessionId: string | undefined
   lastBotRef: Bot
   lastMessages: ChatMessage[]
@@ -141,6 +142,7 @@ export function createComposerDraftStore(opts: {
           draftKey: sessionId ? sessionSlot(scopeKey, sessionId) : freshSlot(scopeKey, freshSeq),
           instanceSeq: 1,
           freshSeq,
+          hasLocalTurn: !sessionId && (typing || messages.length > 0),
           lastSessionId: sessionId,
           lastBotRef: bot,
           lastMessages: messages,
@@ -153,9 +155,8 @@ export function createComposerDraftStore(opts: {
       if (sessionId) {
         if (state.lastSessionId === undefined) {
           const alreadyBound = state.boundSessionIds.has(sessionId)
-          const hasActiveTurn = typing || messages.length > 0
           const nextKey = sessionSlot(scopeKey, sessionId)
-          if (!alreadyBound || hasActiveTurn) {
+          if (!alreadyBound || state.hasLocalTurn) {
             store.rekey(state.draftKey, nextKey, owner)
           } else {
             state.instanceSeq += 1
@@ -167,6 +168,7 @@ export function createComposerDraftStore(opts: {
           state.boundSessionIds.add(sessionId)
           state.instanceSeq += 1
         }
+        state.hasLocalTurn = false
       } else {
         const freshReset =
           state.lastSessionId === undefined &&
@@ -177,6 +179,9 @@ export function createComposerDraftStore(opts: {
           state.freshSeq += 1
           state.draftKey = freshSlot(scopeKey, state.freshSeq)
           state.instanceSeq += 1
+          state.hasLocalTurn = false
+        } else if (typing || messages.length > 0) {
+          state.hasLocalTurn = true
         }
       }
 
