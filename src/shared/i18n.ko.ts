@@ -2432,4 +2432,5 @@ export const KO: Record<string, string> = {
   "Saved encrypted: {0}": "암호화해 저장함: {0}",
   "Organize bots into sidebar sections. Local to this workspace.": "봇을 사이드바 섹션으로 정리해요. 이 워크스페이스에만 적용돼요.",
   "Section name for {name}": "섹션 이름: {name}",
+  "No advice yet": "아직 제안이 없어요",
 }

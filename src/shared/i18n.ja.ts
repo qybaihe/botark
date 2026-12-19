@@ -2430,4 +2430,5 @@ export const JA: Record<string, string> = {
   "tools": "個のツール",
   "Organize bots into sidebar sections. Local to this workspace.": "ボットをサイドバーのセクションに整理します。このワークスペース内だけに適用されます。",
   "Section name for {name}": "セクション名：{name}",
+  "No advice yet": "まだ提案はありません",
 }
