@@ -1665,6 +1665,7 @@ export type CueRpcRequest =
       conversationId?: string
       text: string
       attachments?: CueAttachmentPayload[]
+      forceNewSession?: boolean
       baseUrl?: string
     }
   | {

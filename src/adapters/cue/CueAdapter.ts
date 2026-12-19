@@ -401,7 +401,20 @@ export class CueAdapter implements PlatformAdapter {
     const credentialGeneration = this.credentialGenerations.get(message.accountId)
     const isCurrent = () => this.credentialGenerations.get(message.accountId) === credentialGeneration
     const send = (this.sendQueues.get(key) ?? Promise.resolve()).catch(() => undefined)
-      .then(() => this.sendTurn(message, bridge, agentId, isCurrent))
+      .then(async () => {
+        try {
+          return await this.sendTurn(message, bridge, agentId, isCurrent)
+        } catch (error) {
+          if (
+            !(error instanceof AdapterError) ||
+            (error as AdapterError & { retryWithNewSession?: boolean }).retryWithNewSession !== true ||
+            message.signal?.aborted
+          ) {
+            throw error
+          }
+          return await this.sendTurn({ ...message, sessionId: undefined }, bridge, agentId, isCurrent, true)
+        }
+      })
     this.sendQueues.set(key, send)
     try {
       return await send
@@ -414,7 +427,8 @@ export class CueAdapter implements PlatformAdapter {
     message: OutgoingMessage,
     bridge: NonNullable<NonNullable<ReturnType<typeof getBotHubBridge>>['cue']>,
     agentId: string | undefined,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    forceNewSession = false
   ): Promise<SendReceipt> {
     const assertCredentials = () => {
       if (!isCurrent()) throw new AdapterError('network', 'Cue 账号在发送期间已更改')
@@ -506,6 +520,7 @@ export class CueAdapter implements PlatformAdapter {
         sessionId: message.sessionId,
         conversationId: message.conversationId,
         text: message.text,
+        ...(forceNewSession ? { forceNewSession: true } : {}),
         ...(wireAttachments.length > 0 ? { attachments: wireAttachments } : {})
       }
       const res: CueRpcResponse = await raceWithAbort(bridge.rpc(req))
@@ -533,6 +548,13 @@ export class CueAdapter implements PlatformAdapter {
             sessionId: activeSessionId,
             noReply: true
           }
+        }
+        if (res.code === 'agents_quota_exhausted') {
+          const quotaError = new AdapterError('no-reply', 'Cue 会话额度已用尽，已自动切换新会话重试') as AdapterError & {
+            retryWithNewSession?: boolean
+          }
+          quotaError.retryWithNewSession = true
+          throw quotaError
         }
         throw new AdapterError(
           res.status === 401 || res.status === 403 ? 'not-connected' : 'network',

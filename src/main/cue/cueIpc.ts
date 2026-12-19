@@ -107,8 +107,14 @@ async function buildSessionPayload(accountId: string): Promise<CueAuthSessionPay
 }
 
 async function resolveNativeSession(
-  req: { accountId: string; sessionId?: string; agentId?: string }
+  req: { accountId: string; sessionId?: string; agentId?: string; forceNewSession?: boolean }
 ): Promise<{ sessionId: string } | Extract<CueRpcResponse, { ok: false }>> {
+  if (req.forceNewSession) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+    let id = ''
+    for (let i = 0; i < 22; i++) id += alphabet[Math.floor(Math.random() * alphabet.length)]
+    return { sessionId: id }
+  }
   const sessionId = req.sessionId?.trim()
   if (sessionId) return { sessionId }
   const agentId = req.agentId?.trim()
