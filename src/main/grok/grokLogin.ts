@@ -173,6 +173,7 @@ export async function openGrokLoginWindow(
     if (!accessToken || accessToken.length < 20) return
     settling = true
     pollAbort.abort()
+    pollWake.wake()
     if (activeLogins.get(accountId) === flight) activeLogins.delete(accountId)
     cleanupTimersAndPopups()
 

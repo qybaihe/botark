@@ -2,7 +2,17 @@ import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
-  proxyFetch: vi.fn()
+  proxyFetch: vi.fn(),
+  wakeSpy: vi.fn(),
+  waitSpy: vi.fn(),
+  wakeCallsAtFinish: -1,
+  replaceCredentials: vi.fn(async (accountId: string, resolver: () => unknown, opts?: { committed?: (cred: unknown) => void }) => {
+    state.wakeCallsAtFinish = state.wakeSpy.mock.calls.length
+    const tokens = resolver()
+    const cred = { accountId, tokens }
+    opts?.committed?.(cred)
+    return cred
+  })
 }))
 
 class FakeBrowserWindow extends EventEmitter {
@@ -64,11 +74,35 @@ vi.mock('../proxyTransport', () => ({
   proxyWsAgent: () => undefined
 }))
 vi.mock('./grokMachineId', () => ({ getOrCreateGrokMachineId: () => 'machine-fixture' }))
+vi.mock('./grokSandAuth', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./grokSandAuth')>()
+  return {
+    ...actual,
+    createSandPollWake: () => {
+      const wake = actual.createSandPollWake()
+      return {
+        wake: () => {
+          state.wakeSpy()
+          wake.wake()
+        },
+        wait: (ms: number) => {
+          state.waitSpy(ms)
+          return wake.wait(ms)
+        }
+      }
+    },
+    replaceGrokCredentials: state.replaceCredentials
+  }
+})
 
 const { cancelGrokLogin, openGrokLoginWindow } = await import('./grokLogin')
 
 beforeEach(() => {
   FakeBrowserWindow.instances.length = 0
+  state.wakeSpy.mockClear()
+  state.waitSpy.mockClear()
+  state.wakeCallsAtFinish = -1
+  state.replaceCredentials.mockClear()
   state.proxyFetch.mockReset()
   state.proxyFetch.mockImplementation((_proxy: unknown, _url: string, init?: RequestInit) =>
     new Promise<Response>((_resolve, reject) => {
@@ -113,5 +147,34 @@ describe('openGrokLoginWindow poll cancellation', () => {
     cancelGrokLogin('acc-cancel')
 
     await vi.waitFor(() => expect(signal?.aborted).toBe(true), { timeout: 150 })
+  })
+
+  it('wakes the poll backoff wait inside finish() so no wake timer stays pending after login completes', async () => {
+    vi.useFakeTimers()
+    const events: unknown[] = []
+    const { onGrokAuthCaptured } = await import('./grokLogin')
+    const off = onGrokAuthCaptured((ev) => events.push(ev))
+    const jwt = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ sub: 'u-finish', email: 'finish@grok.com' })).toString('base64url')}.signature_padding_value_for_valid_length_12345`
+    let calls = 0
+    state.proxyFetch.mockImplementation(async () => {
+      calls += 1
+      if (calls === 1) return new Response('not ready', { status: 404 })
+      return Response.json({ accessToken: jwt, refreshToken: 'rt-finish' })
+    })
+
+    try {
+      await openGrokLoginWindow('acc-finish-wake', undefined, { openInBrowser: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(state.waitSpy).toHaveBeenCalledOnce()
+      expect(state.wakeSpy).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1_100)
+
+      expect(events).toEqual([expect.objectContaining({ accountId: 'acc-finish-wake', signedIn: true })])
+      expect(state.wakeCallsAtFinish).toBe(1)
+      expect(state.wakeSpy).toHaveBeenCalledOnce()
+    } finally {
+      off()
+    }
   })
 })

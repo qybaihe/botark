@@ -1,5 +1,31 @@
-﻿import { resolve } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const state = vi.hoisted(() => ({
+  homeDir: '',
+  xdgQueryDefault: '' as string,
+  xdgDefaultError: null as Error | null,
+  execFile: vi.fn(
+    (
+      file: string,
+      args: readonly string[],
+      _opts: { timeout?: number },
+      cb: (err: Error | null, stdout: string, stderr: string) => void
+    ) => {
+      if (file === 'xdg-mime' && args[0] === 'query') {
+        cb(null, state.xdgQueryDefault ? `${state.xdgQueryDefault}\n` : '', '')
+        return
+      }
+      if (state.xdgDefaultError) {
+        cb(state.xdgDefaultError, '', state.xdgDefaultError.message)
+        return
+      }
+      cb(null, '', '')
+    }
+  )
+}))
 
 const persistCueTokens = vi.fn(async (accountId: string, tokens: Record<string, unknown>, opts?: { shouldSave: () => boolean }) => ({
   accountId,
@@ -9,18 +35,30 @@ const persistCueTokens = vi.fn(async (accountId: string, tokens: Record<string, 
   ...(opts?.shouldSave() === false ? { accountId: '' } : {})
 }))
 const openExternal = vi.fn(async (_url: string) => undefined)
-const isDefaultProtocolClient = vi.fn(() => true)
+const isDefaultProtocolClient = vi.fn((..._args: unknown[]) => true)
 const setAsDefaultProtocolClient = vi.fn((_scheme: string, _path?: string, _args?: string[]) => false)
+const setDesktopName = vi.fn((_name: string) => undefined)
 const credentialRevision = Symbol()
 const originalPlatform = process.platform
 const originalExecPath = process.execPath
 const originalAppImage = process.env['APPIMAGE']
+const originalXdgDataHome = process.env['XDG_DATA_HOME']
 const originalDefaultApp = (process as { defaultApp?: boolean }).defaultApp
+const originalArgv1 = process.argv[1]
 
+vi.mock('node:os', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:os')>()),
+  homedir: () => state.homeDir
+}))
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  execFile: state.execFile
+}))
 vi.mock('electron', () => ({
   app: {
-    isDefaultProtocolClient: () => isDefaultProtocolClient(),
-    setAsDefaultProtocolClient: (scheme: string, path?: string, args?: string[]) => setAsDefaultProtocolClient(scheme, path, args)
+    isDefaultProtocolClient: (...args: unknown[]) => isDefaultProtocolClient(...args),
+    setAsDefaultProtocolClient: (...args: [string, string?, string[]?]) => setAsDefaultProtocolClient(...args),
+    setDesktopName: (name: string) => setDesktopName(name)
   },
   shell: { openExternal: (url: string) => openExternal(url) }
 }))
@@ -32,14 +70,31 @@ vi.mock('./cueAuth', () => ({
 
 const mod = await import('./cueDesktopHandoff')
 
+let tempRoot = ''
+let xdgDataHome = ''
+
+function desktopPath(base = xdgDataHome): string {
+  return join(base, 'applications', 'botark-cuedev.desktop')
+}
+
 describe('Cue system-browser login hand-off', () => {
   beforeEach(() => {
+    tempRoot = mkdtempSync(join(tmpdir(), 'cue-handoff-test-'))
+    state.homeDir = join(tempRoot, 'home')
+    xdgDataHome = join(tempRoot, 'xdg-data')
+    state.xdgQueryDefault = ''
+    state.xdgDefaultError = null
+    state.execFile.mockClear()
     persistCueTokens.mockClear()
     openExternal.mockClear()
     isDefaultProtocolClient.mockReset()
     isDefaultProtocolClient.mockReturnValue(true)
     setAsDefaultProtocolClient.mockReset()
     setAsDefaultProtocolClient.mockReturnValue(false)
+    setDesktopName.mockClear()
+    delete (process as { defaultApp?: boolean }).defaultApp
+    delete process.env['APPIMAGE']
+    process.env['XDG_DATA_HOME'] = xdgDataHome
   })
 
   afterEach(() => {
@@ -47,40 +102,127 @@ describe('Cue system-browser login hand-off', () => {
     Object.defineProperty(process, 'execPath', { value: originalExecPath, configurable: true })
     if (originalAppImage === undefined) delete process.env['APPIMAGE']
     else process.env['APPIMAGE'] = originalAppImage
+    if (originalXdgDataHome === undefined) delete process.env['XDG_DATA_HOME']
+    else process.env['XDG_DATA_HOME'] = originalXdgDataHome
     if (originalDefaultApp === undefined) delete (process as { defaultApp?: boolean }).defaultApp
     else (process as { defaultApp?: boolean }).defaultApp = originalDefaultApp
+    process.argv[1] = originalArgv1 ?? ''
+    rmSync(tempRoot, { recursive: true, force: true })
   })
 
-  it('registers cuedev:// with the stable APPIMAGE path instead of the ephemeral mount execPath on Linux AppImage', async () => {
+  it('writes a spec-escaped user desktop entry under XDG_DATA_HOME and registers it via xdg-mime on Linux AppImage', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
     Object.defineProperty(process, 'execPath', { value: '/tmp/.mount_BotArk8x2q1/botark', configurable: true })
-    delete (process as { defaultApp?: boolean }).defaultApp
-    process.env['APPIMAGE'] = '/opt/BotArk.AppImage'
-    isDefaultProtocolClient.mockReturnValue(false)
-    setAsDefaultProtocolClient.mockReturnValue(true)
+    process.env['APPIMAGE'] = '/opt/My Apps/BotArk 100% $HOME `dev` "Pro" \\Edition.AppImage'
 
     await mod.startCueBrowserLogin('appimage-acc')
 
-    expect(setAsDefaultProtocolClient).toHaveBeenCalledWith('cuedev', '/opt/BotArk.AppImage', [])
-    expect(setAsDefaultProtocolClient).not.toHaveBeenCalledWith('cuedev', '/tmp/.mount_BotArk8x2q1/botark', expect.anything())
+    const file = desktopPath()
+    expect(existsSync(file)).toBe(true)
+    const raw = readFileSync(file, 'utf8')
+    expect(raw).toContain('[Desktop Entry]\n')
+    expect(raw).toContain('Type=Application\n')
+    expect(raw).toContain('Name=BotArk\n')
+    expect(raw).toContain('NoDisplay=true\n')
+    expect(raw).toContain('MimeType=x-scheme-handler/cuedev;\n')
+    expect(raw).toContain(
+      'Exec="/opt/My Apps/BotArk 100%% \\\\$HOME \\\\`dev\\\\` \\\\"Pro\\\\" \\\\\\\\Edition.AppImage" %u\n'
+    )
+    expect(raw).not.toContain('/tmp/.mount_')
+    expect(state.execFile).toHaveBeenCalledWith(
+      'xdg-mime',
+      ['default', 'botark-cuedev.desktop', 'x-scheme-handler/cuedev'],
+      expect.objectContaining({ timeout: expect.any(Number) }),
+      expect.any(Function)
+    )
+    expect(setDesktopName).not.toHaveBeenCalled()
     expect(openExternal).toHaveBeenCalledOnce()
   })
 
-  it('keeps the unpackaged dev entrypoint argument when registering cuedev:// in development', async () => {
+  it('falls back to ~/.local/share/applications when XDG_DATA_HOME is unset or relative', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
-    Object.defineProperty(process, 'execPath', { value: '/usr/bin/electron', configurable: true })
-    ;(process as { defaultApp?: boolean }).defaultApp = true
     process.env['APPIMAGE'] = '/opt/BotArk.AppImage'
-    const argv1 = process.argv[1]
+
+    delete process.env['XDG_DATA_HOME']
+    await mod.startCueBrowserLogin('appimage-unset-xdg')
+    const expectedHomeFile = desktopPath(join(state.homeDir, '.local', 'share'))
+    expect(existsSync(expectedHomeFile)).toBe(true)
+    expect(readFileSync(expectedHomeFile, 'utf8')).toContain('Exec="/opt/BotArk.AppImage" %u\n')
+
+    process.env['XDG_DATA_HOME'] = 'relative/data-dir'
+    process.env['APPIMAGE'] = '/opt/BotArk-RelativeXdg.AppImage'
+    await mod.startCueBrowserLogin('appimage-relative-xdg')
+    expect(readFileSync(expectedHomeFile, 'utf8')).toContain('Exec="/opt/BotArk-RelativeXdg.AppImage" %u\n')
+  })
+
+  it('rewrites the desktop entry and re-registers when the AppImage path moves, and skips when already current', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    process.env['APPIMAGE'] = '/opt/BotArk-v1.AppImage'
+
+    await mod.startCueBrowserLogin('v1')
+    expect(readFileSync(desktopPath(), 'utf8')).toContain('Exec="/opt/BotArk-v1.AppImage" %u\n')
+    expect(state.execFile.mock.calls.filter(([, args]) => args[0] === 'default')).toHaveLength(1)
+
+    state.execFile.mockClear()
+    state.xdgQueryDefault = 'botark-cuedev.desktop'
+    await mod.startCueBrowserLogin('v1-again')
+    expect(state.execFile.mock.calls.filter(([, args]) => args[0] === 'default')).toHaveLength(0)
+
+    process.env['APPIMAGE'] = '/opt/BotArk-v2.AppImage'
+    await mod.startCueBrowserLogin('v2')
+    expect(readFileSync(desktopPath(), 'utf8')).toContain('Exec="/opt/BotArk-v2.AppImage" %u\n')
+    expect(state.execFile.mock.calls.filter(([, args]) => args[0] === 'default')).toHaveLength(1)
+  })
+
+  it('writes both escaped execPath and entrypoint for Linux development runs and registers via xdg-mime', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    Object.defineProperty(process, 'execPath', { value: '/opt/Dev Tools/electron$bin', configurable: true })
+    ;(process as { defaultApp?: boolean }).defaultApp = true
     process.argv[1] = 'out/main/index.js'
+
+    await mod.startCueBrowserLogin('dev-acc')
+
+    const raw = readFileSync(desktopPath(), 'utf8')
+    expect(raw).toContain(`Exec="/opt/Dev Tools/electron\\\\$bin" "${resolve('out/main/index.js')}" %u\n`)
+    expect(raw).toContain('MimeType=x-scheme-handler/cuedev;\n')
+    expect(state.execFile).toHaveBeenCalledWith(
+      'xdg-mime',
+      ['default', 'botark-cuedev.desktop', 'x-scheme-handler/cuedev'],
+      expect.any(Object),
+      expect.any(Function)
+    )
+    expect(setAsDefaultProtocolClient).not.toHaveBeenCalled()
+    expect(setDesktopName).not.toHaveBeenCalled()
+  })
+
+  it('keeps packaged Linux .deb installs on the existing Electron botark.desktop flow', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    Object.defineProperty(process, 'execPath', { value: '/opt/BotArk/botark', configurable: true })
     isDefaultProtocolClient.mockReturnValue(false)
     setAsDefaultProtocolClient.mockReturnValue(true)
-    try {
-      await mod.startCueBrowserLogin('dev-acc')
-      expect(setAsDefaultProtocolClient).toHaveBeenCalledWith('cuedev', '/usr/bin/electron', [resolve('out/main/index.js')])
-    } finally {
-      process.argv[1] = argv1 ?? ''
-    }
+
+    await mod.startCueBrowserLogin('deb-acc')
+
+    expect(setAsDefaultProtocolClient).toHaveBeenCalledWith('cuedev')
+    expect(state.execFile).not.toHaveBeenCalled()
+    expect(existsSync(desktopPath())).toBe(false)
+  })
+
+  it('fails closed before opening the browser when xdg-mime registration fails on Linux AppImage', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    process.env['APPIMAGE'] = '/opt/BotArk.AppImage'
+    state.xdgDefaultError = new Error('xdg-mime: command not found')
+
+    await expect(mod.startCueBrowserLogin('xdg-missing')).rejects.toThrow('无法注册')
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('escapes Desktop Entry Exec arguments per spec and rejects newline injection', () => {
+    expect(mod.quoteDesktopExecArg('/plain/path')).toBe('"/plain/path"')
+    expect(mod.quoteDesktopExecArg('/a b/"q"/$v/`t`/\\x/100%')).toBe(
+      '"/a b/\\\\"q\\\\"/\\\\$v/\\\\`t\\\\`/\\\\\\\\x/100%%"'
+    )
+    expect(() => mod.quoteDesktopExecArg('/bad\nMimeType=x-scheme-handler/evil;')).toThrow(/newline/i)
   })
 
   it("builds cue.im's desktop login URL with the cuedev scheme and nonce", () => {
@@ -143,6 +285,7 @@ describe('Cue system-browser login hand-off', () => {
   })
 
   it('reports protocol registration failure before opening the browser and revokes failed launches', async () => {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
     isDefaultProtocolClient.mockReturnValueOnce(false)
     await expect(mod.startCueBrowserLogin('launch-fixture')).rejects.toThrow('无法注册')
     expect(openExternal).not.toHaveBeenCalled()
