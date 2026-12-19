@@ -367,6 +367,26 @@ describe('GeminiWebStreamAccumulator', () => {
 
     expect(acc.snapshot(true)?.text).toBe('Part 1 Part 2')
   })
+
+  it('keeps only the first anonymous candidate per frame when multiple drafts omit candidate IDs', () => {
+    const acc = new GeminiWebStreamAccumulator()
+    acc.push([
+      [[['c_drafts', 'r_drafts', null], ['Draft A']]],
+      [[['c_drafts', 'r_drafts', null], ['Draft B']]]
+    ])
+    expect(acc.snapshot(false)?.text).toBe('Draft A')
+
+    acc.push([
+      [[['c_drafts', 'r_drafts', 'rc_a'], ['Draft A final']]],
+      [[['c_drafts', 'r_drafts', 'rc_b'], ['Draft B final']]]
+    ])
+    expect(acc.snapshot(true)).toMatchObject({
+      conversationId: 'c_drafts',
+      responseId: 'r_drafts',
+      candidateId: 'rc_a',
+      text: 'Draft A final'
+    })
+  })
 })
 
 describe('Gemini Web conversation list & history normalization', () => {

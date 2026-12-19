@@ -969,11 +969,16 @@ export class GeminiWebStreamAccumulator {
 
   push(payload: unknown): GeminiWebTurnSnapshot | null {
     let found = false
+    let seenAnon = false
     const visit = (node: unknown, depth: number) => {
       if (depth > 8) return
       const candidate = extractCandidateFromNode(node)
       if (candidate) {
         found = true
+        if (!candidate.candidateId) {
+          if (seenAnon) return
+          seenAnon = true
+        }
         if (candidate.conversationId) this.fallbackConversationId = candidate.conversationId
         if (candidate.responseId) this.fallbackResponseId = candidate.responseId
         const upgradingAnon = Boolean(candidate.candidateId && this.primaryId === ANON_PRIMARY_CANDIDATE_KEY)
