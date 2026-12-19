@@ -1105,7 +1105,7 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
     const mime = field('mime_type', 'mimeType', 'media_type', 'content_type') || undefined
     const name = field('filename', 'file_name', 'name', 'label', 'title', 'display_text') || undefined
     const imageId = field('image_id', 'imageId') || undefined
-    const artifactObj = asObj(c['artifact'])
+    const artifactObj = asObj(c['artifact'] ?? nestedData?.['artifact'])
     const fileArtifactType =
       typ === 'file' ||
       typ === 'file_ref' ||
@@ -1124,12 +1124,12 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
         : '') || undefined
 
     // Explicit image / attachment / file objects
-    const sourceObj = asObj(c['source'])
+    const sourceObj = asObj(c['source'] ?? nestedData?.['source'])
     const sourceMime = sourceObj ? museString(sourceObj['media_type'] || sourceObj['mime_type'] || sourceObj['mimeType']) || mime : mime
     const sourcePath = sourceObj
       ? museString(sourceObj['url'] || sourceObj['path']) || extractInlineImageUri(sourceObj, sourceMime)
       : ''
-    const fileRefObj = asObj(c['file_ref'] ?? c['fileRef'])
+    const fileRefObj = asObj(c['file_ref'] ?? c['fileRef'] ?? nestedData?.['file_ref'] ?? nestedData?.['fileRef'])
     const fileRefPath = fileRefObj
       ? museString(fileRefObj['path'] || fileRefObj['file_path'] || fileRefObj['url'])
       : ''

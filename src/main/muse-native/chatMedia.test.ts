@@ -143,6 +143,26 @@ describe('parseMediaParts', () => {
     })
     expect(parts.map((p) => p.path)).toEqual(['workspace/generated/second.png'])
   })
+
+  it('does not emit both a muse-artifact URI and a workspace path when an outer artifact ID wraps a nested file_ref/source (#173)', () => {
+    const parts = parseMediaParts({
+      presentations: [
+        {
+          kind: 'artifact',
+          artifact_id: 'art_puppy',
+          data: {
+            title: '小狗在草坪上',
+            mime_type: 'image/png',
+            file_ref: { path: '/home/muse/workspace/generated/puppy.png' }
+          }
+        }
+      ],
+      attachments: [
+        { type: 'image', path: 'https://muse.ai/fs/raw/workspace/generated/puppy.png?sig=hist&se=1' }
+      ]
+    })
+    expect(parts.map((p) => p.path)).toEqual(['workspace/generated/puppy.png'])
+  })
 })
 
 describe('history media stitching', () => {
