@@ -22,6 +22,8 @@ export interface QuotaSnapshotState {
   dot: Record<string, DotRateLimitsData | null | undefined>
   loading: Record<string, boolean | undefined>
   loadedAt: Record<string, number | undefined>
+  attemptedAt: Record<string, number | undefined>
+  failures: Record<string, number | undefined>
   loadAccount: (account: BotAccount, opts?: { force?: boolean }) => Promise<void>
   refreshAccounts: (accounts: readonly BotAccount[]) => Promise<void>
   applyMuseEvent: (event: MuseMainEvent) => void
@@ -30,35 +32,41 @@ export interface QuotaSnapshotState {
 }
 
 const AUTO_REFRESH_TTL_MS = 60_000
+const AUTO_MIN_ATTEMPT_INTERVAL_MS = 5_000
+const AUTO_FAILURE_BACKOFF_BASE_MS = 60_000
+const AUTO_FAILURE_BACKOFF_MAX_MS = 5 * 60_000
 const inFlight = new Map<string, Promise<void>>()
 
 function setLoading(accountId: string, loading: boolean) {
   useQuotaSnapshotStore.setState((s) => ({ loading: { ...s.loading, [accountId]: loading } }))
 }
 
-async function fetchAccountQuota(account: BotAccount, force: boolean): Promise<void> {
+async function fetchAccountQuota(account: BotAccount, force: boolean): Promise<boolean> {
   const bridge = getBridge()
   const accountId = account.id
-  if (!bridge || !QUOTA_SUPPORTED_PLATFORMS.has(account.platformId)) return
+  if (!bridge || !QUOTA_SUPPORTED_PLATFORMS.has(account.platformId)) return false
   const online = isOnlineAccountStatus(account.status)
-  if (!online && !(account.platformId === 'meta-muse' && !force)) return
+  if (!online && !(account.platformId === 'meta-muse' && !force)) return false
 
   try {
     if (account.platformId === 'meta-muse') {
       const muse = bridge.muse
+      if (force && !muse?.refreshQuota) return false
+      if (!force && !muse?.getQuota) return false
       const snap = force
-        ? await muse?.refreshQuota?.(accountId)
-        : ((await muse?.getQuota?.(accountId)) ?? null)
+        ? await muse.refreshQuota!(accountId)
+        : ((await muse.getQuota!(accountId)) ?? null)
       if (snap !== undefined) {
         useQuotaSnapshotStore.setState((s) => ({
-          muse: { ...s.muse, [accountId]: snap },
-          loadedAt: { ...s.loadedAt, [accountId]: Date.now() }
+          muse: { ...s.muse, [accountId]: snap }
         }))
+        return true
       }
-      return
+      return false
     }
     if (account.platformId === 'antigravity') {
-      const res = await bridge.antigravity?.rpc?.({ accountId, action: 'models' })
+      if (!bridge.antigravity?.rpc) return false
+      const res = await bridge.antigravity.rpc({ accountId, action: 'models' })
       if (res?.ok && res.data && typeof res.data === 'object') {
         const data = res.data as { models?: AntigravityModelQuota[]; selectedModelEnum?: number }
         useQuotaSnapshotStore.setState((s) => ({
@@ -68,24 +76,40 @@ async function fetchAccountQuota(account: BotAccount, force: boolean): Promise<v
               models: Array.isArray(data.models) ? data.models : [],
               ...(typeof data.selectedModelEnum === 'number' ? { selectedModelEnum: data.selectedModelEnum } : {})
             }
-          },
-          loadedAt: { ...s.loadedAt, [accountId]: Date.now() }
+          }
         }))
+        return true
       }
-      return
+      return false
     }
     if (account.platformId === 'dot') {
-      const res = await bridge.dot?.rpc?.({ accountId, op: 'rateLimits' })
+      if (!bridge.dot?.rpc) return false
+      const res = await bridge.dot.rpc({ accountId, op: 'rateLimits' })
       if (res?.ok && res.data && typeof res.data === 'object') {
         useQuotaSnapshotStore.setState((s) => ({
-          dot: { ...s.dot, [accountId]: res.data as DotRateLimitsData },
-          loadedAt: { ...s.loadedAt, [accountId]: Date.now() }
+          dot: { ...s.dot, [accountId]: res.data as DotRateLimitsData }
         }))
+        return true
       }
     }
   } catch {
     // Quota stays unknown on transport failure; never guess remaining usage.
   }
+  return false
+}
+
+function autoRetryDelayMs(state: QuotaSnapshotState, accountId: string, now: number): number {
+  const loadedAt = state.loadedAt[accountId]
+  const attemptedAt = state.attemptedAt[accountId]
+  if (loadedAt !== undefined && (attemptedAt === undefined || loadedAt >= attemptedAt)) {
+    if (now - loadedAt < AUTO_REFRESH_TTL_MS) return AUTO_REFRESH_TTL_MS - (now - loadedAt)
+    if (attemptedAt === undefined) return 0
+  }
+  if (attemptedAt === undefined) return 0
+  if (now - attemptedAt < AUTO_MIN_ATTEMPT_INTERVAL_MS) return AUTO_MIN_ATTEMPT_INTERVAL_MS - (now - attemptedAt)
+  const failures = Math.max(1, state.failures[accountId] ?? 1)
+  const backoff = Math.min(AUTO_FAILURE_BACKOFF_MAX_MS, AUTO_FAILURE_BACKOFF_BASE_MS * 2 ** Math.min(failures - 1, 4))
+  return now - attemptedAt < backoff ? backoff - (now - attemptedAt) : 0
 }
 
 export const useQuotaSnapshotStore = create<QuotaSnapshotState>()((set, get) => ({
@@ -94,20 +118,29 @@ export const useQuotaSnapshotStore = create<QuotaSnapshotState>()((set, get) => 
   dot: {},
   loading: {},
   loadedAt: {},
+  attemptedAt: {},
+  failures: {},
 
   loadAccount: (account, opts) => {
     const force = opts?.force === true
-    const loadedAt = get().loadedAt[account.id]
-    if (!force && loadedAt !== undefined && Date.now() - loadedAt < AUTO_REFRESH_TTL_MS) {
-      return Promise.resolve()
-    }
+    if (!QUOTA_SUPPORTED_PLATFORMS.has(account.platformId)) return Promise.resolve()
+    if (!force && account.pending) return Promise.resolve()
+    if (!force && autoRetryDelayMs(get(), account.id, Date.now()) > 0) return Promise.resolve()
+
     const key = `${account.id}:${force ? 'force' : 'auto'}`
-    const pending = inFlight.get(key) ?? inFlight.get(`${account.id}:force`)
+    const pending = inFlight.get(`${account.id}:force`) ?? inFlight.get(key)
     if (pending) return pending
+
+    set((s) => ({ attemptedAt: { ...s.attemptedAt, [account.id]: Date.now() } }))
     const job = (async () => {
       setLoading(account.id, true)
       try {
-        await fetchAccountQuota(account, force)
+        const ok = await fetchAccountQuota(account, force)
+        const finishedAt = Date.now()
+        set((s) => ({
+          ...(ok ? { loadedAt: { ...s.loadedAt, [account.id]: finishedAt } } : {}),
+          failures: { ...s.failures, [account.id]: ok ? 0 : (s.failures[account.id] ?? 0) + 1 }
+        }))
       } finally {
         setLoading(account.id, false)
         inFlight.delete(key)
@@ -126,9 +159,12 @@ export const useQuotaSnapshotStore = create<QuotaSnapshotState>()((set, get) => 
 
   applyMuseEvent: (event) => {
     if (event.type !== 'quota') return
+    const now = Date.now()
     set((s) => ({
       muse: { ...s.muse, [event.accountId]: event.snapshot },
-      loadedAt: { ...s.loadedAt, [event.accountId]: Date.now() }
+      loadedAt: { ...s.loadedAt, [event.accountId]: now },
+      attemptedAt: { ...s.attemptedAt, [event.accountId]: now },
+      failures: { ...s.failures, [event.accountId]: 0 }
     }))
   },
 
@@ -141,25 +177,27 @@ export const useQuotaSnapshotStore = create<QuotaSnapshotState>()((set, get) => 
         antigravity: pick(s.antigravity),
         dot: pick(s.dot),
         loading: pick(s.loading),
-        loadedAt: pick(s.loadedAt)
+        loadedAt: pick(s.loadedAt),
+        attemptedAt: pick(s.attemptedAt),
+        failures: pick(s.failures)
       }
     })
   },
 
   reset: () => {
     inFlight.clear()
-    set({ muse: {}, antigravity: {}, dot: {}, loading: {}, loadedAt: {} })
+    set({ muse: {}, antigravity: {}, dot: {}, loading: {}, loadedAt: {}, attemptedAt: {}, failures: {} })
   }
 }))
 
-/** Loads cached/fresh quota snapshots for supported accounts and subscribes to Muse quota pushes. */
+/** Mount once in WorkspaceCanvas: loads cached/fresh quota snapshots and subscribes to Muse quota pushes. */
 export function useQuotaSnapshots(accounts: readonly BotAccount[], enabled = true): void {
   const loadAccount = useQuotaSnapshotStore((s) => s.loadAccount)
   const applyMuseEvent = useQuotaSnapshotStore((s) => s.applyMuseEvent)
   const prune = useQuotaSnapshotStore((s) => s.prune)
   const signature = accounts
     .filter((account) => QUOTA_SUPPORTED_PLATFORMS.has(account.platformId))
-    .map((account) => `${account.id}:${account.platformId}:${account.status}`)
+    .map((account) => `${account.id}:${account.platformId}:${account.status}:${Boolean(account.pending)}`)
     .sort()
     .join('|')
 
@@ -174,7 +212,9 @@ export function useQuotaSnapshots(accounts: readonly BotAccount[], enabled = tru
     if (!enabled) return
     const supported = accounts.filter((account) => QUOTA_SUPPORTED_PLATFORMS.has(account.platformId))
     prune(new Set(supported.map((account) => account.id)))
-    for (const account of supported) void loadAccount(account)
+    for (const account of supported) {
+      if (!account.pending) void loadAccount(account)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, signature, loadAccount, prune])
 }
@@ -182,6 +222,36 @@ export function useQuotaSnapshots(accounts: readonly BotAccount[], enabled = tru
 const selectQuotaOverview = memoizeWorkspaceSelector(
   (input: { accounts: Record<string, BotAccount>; data: QuotaSourceData }) =>
     collectQuotaOverview(input.accounts, input.data)
+)
+
+function shallowEqualQuota(a: AccountQuotaSummary, b: AccountQuotaSummary): boolean {
+  const keys = Object.keys(a) as Array<keyof AccountQuotaSummary>
+  if (keys.length !== Object.keys(b).length) return false
+  return keys.every((key) => Object.is(a[key], b[key]))
+}
+
+const reconcileQuotaList = (() => {
+  let prevByAccount = new Map<string, AccountQuotaSummary>()
+  let prevList: AccountQuotaSummary[] = []
+  return (next: AccountQuotaSummary[]): AccountQuotaSummary[] => {
+    let changed = next.length !== prevList.length
+    const nextByAccount = new Map<string, AccountQuotaSummary>()
+    const merged = next.map((item, index) => {
+      const prev = prevByAccount.get(item.accountId)
+      const chosen = prev && shallowEqualQuota(prev, item) ? prev : item
+      if (chosen !== item || prevList[index] !== chosen) changed = true
+      nextByAccount.set(item.accountId, chosen)
+      return chosen
+    })
+    if (!changed) return prevList
+    prevByAccount = nextByAccount
+    prevList = merged
+    return merged
+  }
+})()
+
+const selectStableQuotaList = memoizeWorkspaceSelector((input: { list: AccountQuotaSummary[] }) =>
+  reconcileQuotaList(input.list)
 )
 const selectQuotaByAccount = memoizeWorkspaceSelector((input: { list: readonly AccountQuotaSummary[] }) => {
   const map: Record<string, AccountQuotaSummary | undefined> = {}
@@ -197,10 +267,11 @@ export function useNormalizedQuotas(): {
   const muse = useQuotaSnapshotStore((s) => s.muse)
   const antigravity = useQuotaSnapshotStore((s) => s.antigravity)
   const dot = useQuotaSnapshotStore((s) => s.dot)
-  const list = useMemo(
+  const rawList = useMemo(
     () => selectQuotaOverview({ accounts, data: { muse, antigravity, dot } }),
     [accounts, muse, antigravity, dot]
   )
+  const list = useMemo(() => selectStableQuotaList({ list: rawList }), [rawList])
   const byAccount = useMemo(() => selectQuotaByAccount({ list }), [list])
   return { list, byAccount }
 }

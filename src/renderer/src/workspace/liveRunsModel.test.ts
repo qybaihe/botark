@@ -336,6 +336,23 @@ describe('collectLiveRuns — 1:1 bot turns', () => {
     expect(runs[1]!.retryMessageId).toBeUndefined()
   })
 
+  it('treats a newer sending follow-up as superseding an earlier failed turn while typing (#4)', () => {
+    const [run] = collectLiveRuns(
+      baseInput({
+        bots: [bot('muse')],
+        accounts: { 'acct-muse': account('acct-muse') },
+        typing: { muse: true },
+        messages: {
+          muse: [
+            msg('m1', 'muse', 'user', 'First attempt', NOW - 60_000, { delivery: 'failed', error: 'Socket closed' }),
+            msg('m2', 'muse', 'user', 'Follow-up while retrying', NOW - 5_000, { delivery: 'sending' })
+          ]
+        }
+      })
+    )
+    expect(run).toMatchObject({ waitingOn: 'running', isRunning: true, canRetry: false, startedAt: NOW - 5_000 })
+  })
+
   it('classifies reconnecting / errored accounts as retrying only while the turn is still busy', () => {
     const runs = collectLiveRuns(
       baseInput({
@@ -405,6 +422,70 @@ describe('collectLiveRuns — collaboration room turns', () => {
       })
     )
     expect(run).toMatchObject({ startedAt: NOW - 10_000, timingApproximate: false })
+  })
+
+  it('suppresses a stale room error once a later turn delivers [FINAL] or a new human brief follows (#2)', () => {
+    const recovered = room('recovered', {
+      finalId: 'final-2',
+      messages: [
+        { id: 'h1', author: 'User', text: 'Draft launch plan', createdAt: NOW - 120_000 },
+        { id: 'notice-1', author: 'BotArk', notice: true, text: 'Muse 本轮未送达。', createdAt: NOW - 90_000 },
+        { id: 'final-2', author: 'Agy', authorBotId: 'agy', text: '[FINAL]\nLaunch plan ready', final: true, createdAt: NOW - 30_000 }
+      ]
+    })
+    const nextRound = room('next-round', {
+      messages: [
+        { id: 'h1', author: 'User', text: 'First brief', createdAt: NOW - 120_000 },
+        { id: 'notice-1', author: 'BotArk', notice: true, text: 'Muse 本轮未送达。', createdAt: NOW - 90_000 },
+        { id: 'h2', author: 'User', text: 'Second brief', createdAt: NOW - 60_000 },
+        { id: 'p2', author: 'Agy', authorBotId: 'agy', text: 'Done', createdAt: NOW - 50_000 }
+      ]
+    })
+    expect(
+      collectLiveRuns(
+        baseInput({
+          rooms: [recovered, nextRound],
+          roomErrors: {
+            recovered: '@Muse：HTTP 429 rate limit reached',
+            'next-round': '@Muse：连接超时'
+          }
+        })
+      )
+    ).toEqual([])
+  })
+
+  it('ignores non-turn Slack sync errors and prefers the brief over stale notices while a room is running (#2, #7)', () => {
+    const slackOnly = room('slack-room', {
+      messages: [
+        { id: 'h1', author: 'User', text: 'Ship it', createdAt: NOW - 60_000 },
+        { id: 'p1', author: 'Muse', authorBotId: 'muse', text: 'On it', createdAt: NOW - 50_000 }
+      ]
+    })
+    expect(
+      collectLiveRuns(
+        baseInput({
+          rooms: [slackOnly],
+          roomErrors: { 'slack-room': 'Slack 同步失败：channel_not_found' }
+        })
+      )
+    ).toEqual([])
+
+    const running = room('running-room', {
+      messages: [
+        { id: 'h1', author: 'User', text: 'Compare database options', createdAt: NOW - 60_000 },
+        { id: 'notice-1', author: 'BotArk', notice: true, text: 'Muse 本轮未送达。', createdAt: NOW - 50_000 },
+        { id: 'p1', author: 'Muse', authorBotId: 'muse', text: 'Handing off to Agy', createdAt: NOW - 40_000 }
+      ]
+    })
+    const [run] = collectLiveRuns(
+      baseInput({
+        rooms: [running],
+        speakers: { 'running-room': 'Agy' },
+        turnProgress: { 'running-room': { turn: 2, limit: 4 } },
+        roomErrors: { 'running-room': '@Muse：连接超时' }
+      })
+    )
+    expect(run).toMatchObject({ waitingOn: 'running', summary: 'Compare database options' })
   })
 
   it('classifies room failures, quota errors, and approvals and enables retryRoomBrief when a brief exists', () => {

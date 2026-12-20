@@ -126,8 +126,10 @@ export function summarizeMuseAccountQuota(
 
 /**
  * Antigravity reports quota per model rather than per account. Prefer the
- * account's selected model (or default model); if neither carries a fraction,
- * fall back to the highest remaining model and flag the summary approximate.
+ * account's selected model (or default model); if that model exists but omits
+ * `remainingFraction`, report `'unknown'` rather than guessing from another model.
+ * Only when no selected/default model exists do we fall back to the highest
+ * remaining model and flag the summary approximate.
  */
 export function summarizeAntigravityAccountQuota(
   account: BotAccount,

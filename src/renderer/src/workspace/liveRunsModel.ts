@@ -174,6 +174,7 @@ function analyzeBotTranscript(bot: Bot, chatMessages: ChatMessage[]): BotTurnAna
     }
     if (
       !latestFailure &&
+      i === latestUserIndex &&
       (message.delivery === 'failed' || message.delivery === 'no-reply') &&
       !isSupersededFailure(chatMessages, i, bot)
     ) {
@@ -241,11 +242,12 @@ function isBotReplyStalled(
   botId: string,
   input: CollectLiveRunsInput,
   analysis: BotTurnAnalysis,
+  activeFailure: ChatMessage | undefined,
   busy: boolean,
   stalledSet: ReadonlySet<string>
 ): boolean {
   if (stalledSet.has(botId)) return true
-  if (analysis.latestFailure?.delivery === 'no-reply' && analysis.latestFailure.error === REPLY_STALLED_TEXT) {
+  if (activeFailure?.delivery === 'no-reply' && activeFailure.error === REPLY_STALLED_TEXT) {
     return true
   }
   if (input.now === undefined || analysis.hasReplyInTurn) return false
@@ -269,20 +271,22 @@ function buildBotRun(
   const failure = analysis.latestFailure
   const chatError = input.chatActionErrors?.[bot.id]?.trim()
   const approval = pendingApprovals.get(accountId)
-  const awaitingApproval = Boolean(!failure && (approval || account?.status === 'attention'))
-  const isRunning = typing || busy || awaitingApproval
+  const hasActiveTurn = typing || busy
+  const awaitingApproval = Boolean((hasActiveTurn || !failure) && (approval || account?.status === 'attention'))
+  const isRunning = hasActiveTurn || awaitingApproval
+  const activeFailure = isRunning ? undefined : failure
 
-  if (!isRunning && !failure) return undefined
+  if (!isRunning && !activeFailure) return undefined
 
   const quota = input.quotas?.[accountId]
   const quotaExhausted =
     quota?.status === 'exhausted' ||
-    isQuotaExhaustedError(failure?.error) ||
+    isQuotaExhaustedError(activeFailure?.error) ||
     isQuotaExhaustedError(account?.statusDetail) ||
     isQuotaExhaustedError(chatError)
-  const stalled = isBotReplyStalled(bot.id, input, analysis, busy, stalledSet)
+  const stalled = isBotReplyStalled(bot.id, input, analysis, activeFailure, busy, stalledSet)
   const reconnecting = Boolean(
-    (typing || busy) &&
+    hasActiveTurn &&
       (account?.status === 'error' || account?.pending === true || account?.status === 'offline')
   )
 
@@ -291,15 +295,15 @@ function buildBotRun(
   if (awaitingApproval) {
     waitingOn = 'approval'
     waitingDetail = approval?.approval.detail || approval?.approval.reason || approval?.approval.title || account?.statusDetail
-  } else if (quotaExhausted && (isRunning || failure)) {
+  } else if (quotaExhausted && (isRunning || activeFailure)) {
     waitingOn = 'quota'
-    waitingDetail = failure?.error || account?.statusDetail
+    waitingDetail = activeFailure?.error || account?.statusDetail
   } else if (stalled) {
     waitingOn = 'stalled'
-    waitingDetail = failure?.error
-  } else if (failure) {
+    waitingDetail = activeFailure?.error
+  } else if (activeFailure) {
     waitingOn = 'failed'
-    waitingDetail = failure.error
+    waitingDetail = activeFailure.error
   } else if (reconnecting) {
     waitingOn = 'retrying'
     waitingDetail = account?.statusDetail
@@ -322,9 +326,9 @@ function buildBotRun(
 
   const canRetry = Boolean(
     !isRunning &&
-      failure &&
-      failure.accountId === bot.activeAccountId &&
-      !hasLostAttachments(failure)
+      activeFailure &&
+      activeFailure.accountId === bot.activeAccountId &&
+      !hasLostAttachments(activeFailure)
   )
 
   return {
@@ -345,7 +349,7 @@ function buildBotRun(
     isRunning,
     canStop: isRunning,
     canRetry,
-    ...(canRetry && failure ? { retryMessageId: failure.id } : {})
+    ...(canRetry && activeFailure ? { retryMessageId: activeFailure.id } : {})
   }
 }
 
@@ -359,7 +363,10 @@ interface CachedRoomRunMeta {
   briefPreview?: string
   hasUnresolvedNotice: boolean
   latestNoticeText?: string
+  roomErrorResolved: boolean
 }
+
+const NON_TURN_ROOM_ERROR_RE = /^Slack\s*(?:同步失败|sync failed)\s*[：:]/i
 
 const roomRunMetaCache = new WeakMap<CollabRoom, CachedRoomRunMeta>()
 
@@ -401,6 +408,7 @@ function analyzeRoomMeta(room: CollabRoom): CachedRoomRunMeta {
         .slice(noticeIndex + 1)
         .some((message) => isHumanRoomMessage(message) || isRoomFinalDeliverable(room, message))
     : false
+  const endsWithFinal = Boolean(latestMessage && isRoomFinalDeliverable(room, latestMessage))
   const briefText = lastHuman?.text.trim() || room.brief.trim()
 
   const meta: CachedRoomRunMeta = {
@@ -412,7 +420,8 @@ function analyzeRoomMeta(room: CollabRoom): CachedRoomRunMeta {
     timingApproximate,
     ...(briefText ? { briefPreview: truncateSummary(briefText) } : {}),
     hasUnresolvedNotice: Boolean(latestNotice && !resolvedLater),
-    ...(latestNotice ? { latestNoticeText: latestNotice.text } : {})
+    ...(latestNotice ? { latestNoticeText: latestNotice.text } : {}),
+    roomErrorResolved: latestNotice ? resolvedLater : endsWithFinal
   }
   roomRunMetaCache.set(room, meta)
   return meta
@@ -439,8 +448,12 @@ function buildRoomRun(
 ): LiveRunItem | undefined {
   const speaker = input.speakers[room.id]?.trim()
   const liveReply = input.liveReplies[room.id]
-  const roomError = input.roomErrors?.[room.id]?.trim()
+  const rawRoomError = input.roomErrors?.[room.id]?.trim()
   const meta = analyzeRoomMeta(room)
+  const roomError =
+    rawRoomError && !NON_TURN_ROOM_ERROR_RE.test(rawRoomError) && !meta.roomErrorResolved
+      ? rawRoomError
+      : undefined
   const isRunning = Boolean(speaker)
   const hasFailure = Boolean(!isRunning && (roomError || meta.hasUnresolvedNotice))
   if (!isRunning && !hasFailure) return undefined
@@ -458,7 +471,7 @@ function buildRoomRun(
   const account = accountId ? input.accounts[accountId] : undefined
   const approval = accountId ? pendingApprovals.get(accountId) : undefined
   const quota = accountId ? input.quotas?.[accountId] : undefined
-  const errorDetail = roomError || (meta.hasUnresolvedNotice ? meta.latestNoticeText : undefined)
+  const errorDetail = hasFailure ? (roomError || (meta.hasUnresolvedNotice ? meta.latestNoticeText : undefined)) : undefined
 
   let waitingOn: LiveRunWaitingOn = 'running'
   let waitingDetail: string | undefined

@@ -17,7 +17,9 @@ export const SCOPED_EN: Record<string, string> = {
   'liveRuns.waiting.retrying': 'Network retry',
   'liveRuns.waiting.running': 'Running',
   'liveRuns.stop': 'Stop',
+  'liveRuns.stopRun': 'Stop {name}',
   'liveRuns.retry': 'Retry',
+  'liveRuns.retryRun': 'Retry {name}',
   'liveRuns.jump': 'Jump',
   'liveRuns.jumpTo': 'Jump to {name}',
   'liveRuns.turnProgress': 'Turn {turn}/{limit}',
@@ -32,11 +34,12 @@ export const SCOPED_EN: Record<string, string> = {
   'quotaOverview.empty': 'No Muse, Antigravity, or Dot accounts yet.',
   'quotaOverview.refresh': 'Refresh quota',
   'quotaOverview.remaining': '{pct}% left',
+  'quotaOverview.remainingFor': 'Quota remaining for {name}',
   'quotaOverview.unlimited': 'Unlimited',
   'quotaOverview.exhausted': 'Exhausted',
   'quotaOverview.rateLimited': 'Rate limited',
   'quotaOverview.unknown': 'Unknown',
-  'quotaOverview.recommended': 'Recommended: {name} ({quota} left)',
+  'quotaOverview.recommended': 'Recommended: {name} ({quota})',
   'quotaOverview.switch': 'Switch',
   'quotaOverview.switchTo': 'Switch to {name}',
   'quotaOverview.current': 'Current',
@@ -49,7 +52,7 @@ export const SCOPED_EN: Record<string, string> = {
 
 /** Lightweight i18n: English source strings are keys; zh-CN/ja/es/ko dictionaries override. `{name}` placeholders. */
 export function translate(locale: Locale, text: string, vars?: Record<string, string | number>): string {
-  const source = SCOPED_EN[text] ?? text
+  const source = Object.hasOwn(SCOPED_EN, text) ? SCOPED_EN[text]! : text
   const out =
     locale === 'zh'
       ? (ZH[text] ?? ZH[source] ?? source)

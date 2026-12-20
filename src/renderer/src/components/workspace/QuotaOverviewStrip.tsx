@@ -13,7 +13,7 @@ import {
   type AccountQuotaSummary
 } from '@/workspace/quotaOverview'
 import { AccountQuotaHint, QUOTA_DOT_TONE, switchBotsToAccount } from './AccountQuotaHint'
-import { useNormalizedQuotas, useQuotaSnapshots, useQuotaSnapshotStore } from './quotaSnapshotStore'
+import { useNormalizedQuotas, useQuotaSnapshotStore } from './quotaSnapshotStore'
 
 function QuotaTile({
   quota,
@@ -72,6 +72,7 @@ function QuotaTile({
         <div
           className="h-1 overflow-hidden rounded-full bg-sunken"
           role="progressbar"
+          aria-label={t('quotaOverview.remainingFor', { name: quota.label })}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={pct}
@@ -91,7 +92,11 @@ function QuotaTile({
 
 const QUOTA_VISIBLE_LIMIT = 6
 
-export function QuotaOverviewStrip() {
+export interface QuotaOverviewStripProps {
+  quotas?: readonly AccountQuotaSummary[]
+}
+
+export function QuotaOverviewStrip({ quotas: quotasProp }: QuotaOverviewStripProps = {}) {
   const t = useT()
   const [expanded, setExpanded] = useState(false)
   const bots = useBotStore((s) => s.bots)
@@ -100,8 +105,8 @@ export function QuotaOverviewStrip() {
   const refreshAccounts = useQuotaSnapshotStore((s) => s.refreshAccounts)
 
   const accounts = useMemo(() => Object.values(accountsMap), [accountsMap])
-  useQuotaSnapshots(accounts)
-  const { list: quotas } = useNormalizedQuotas()
+  const normalized = useNormalizedQuotas()
+  const quotas = quotasProp ?? normalized.list
 
   const supportedAccounts = useMemo(
     () => accounts.filter((account) => QUOTA_SUPPORTED_PLATFORMS.has(account.platformId)),
@@ -124,7 +129,7 @@ export function QuotaOverviewStrip() {
 
   const lowOrExhaustedActive = useMemo(() => {
     const seen = new Set<string>()
-    const out: Array<{ account: BotAccount; botId?: string; accountIds: readonly string[] }> = []
+    const out: Array<{ account: BotAccount; botId: string }> = []
     for (const bot of bots) {
       if (!QUOTA_SUPPORTED_PLATFORMS.has(bot.platformId) || seen.has(bot.activeAccountId)) continue
       const quota = quotas.find((item) => item.accountId === bot.activeAccountId)
@@ -132,7 +137,7 @@ export function QuotaOverviewStrip() {
       const account = accountsMap[bot.activeAccountId]
       if (!account) continue
       seen.add(bot.activeAccountId)
-      out.push({ account, botId: bot.id, accountIds: bot.accountIds })
+      out.push({ account, botId: bot.id })
     }
     return out
   }, [bots, quotas, accountsMap])
@@ -213,13 +218,12 @@ export function QuotaOverviewStrip() {
 
       {lowOrExhaustedActive.length > 0 && (
         <div className="mt-2.5 flex flex-col gap-1.5">
-          {lowOrExhaustedActive.map(({ account, botId, accountIds }) => (
+          {lowOrExhaustedActive.map(({ account, botId }) => (
             <AccountQuotaHint
               key={account.id}
               platformId={account.platformId}
               currentAccountId={account.id}
               botId={botId}
-              accountIds={accountIds}
             />
           ))}
         </div>

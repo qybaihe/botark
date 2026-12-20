@@ -5,7 +5,13 @@ import { cn } from '@/lib/cn'
 import { useT } from '@/lib/i18n'
 import { useBotStore } from '@/store/botStore'
 import type { BotAccount } from '@/types'
-import { formatQuotaShortText, suggestAccount, type AccountQuotaSummary, type QuotaStatus } from '@/workspace/quotaOverview'
+import {
+  formatQuotaRemainingLabel,
+  formatQuotaShortText,
+  suggestAccount,
+  type AccountQuotaSummary,
+  type QuotaStatus
+} from '@/workspace/quotaOverview'
 import { useNormalizedQuotas } from './quotaSnapshotStore'
 
 export const QUOTA_BADGE_TONE: Record<QuotaStatus, string> = {
@@ -56,14 +62,29 @@ export function switchBotsToAccount(
   botId?: string
 ): void {
   const store = useBotStore.getState()
-  const targets = botId
-    ? bots.filter((bot) => bot.id === botId)
-    : bots.filter((bot) => bot.activeAccountId === currentAccountId && bot.accountIds.includes(nextAccountId))
-  for (const bot of targets) {
-    if (bot.accountIds.includes(nextAccountId) && bot.activeAccountId !== nextAccountId) {
-      store.setActiveAccount(bot.id, nextAccountId)
+  const scopedBot = botId ? bots.find((bot) => bot.id === botId) : undefined
+  if (scopedBot?.accountIds.includes(nextAccountId)) {
+    if (scopedBot.activeAccountId !== nextAccountId) store.setActiveAccount(scopedBot.id, nextAccountId)
+    return
+  }
+  if (!botId) {
+    const attached = bots.filter(
+      (bot) => bot.activeAccountId === currentAccountId && bot.accountIds.includes(nextAccountId)
+    )
+    if (attached.length > 0) {
+      for (const bot of attached) store.setActiveAccount(bot.id, nextAccountId)
+      return
     }
   }
+  // One-bot-per-account workspaces: activate/select the bot that owns nextAccountId.
+  const owner =
+    bots.find((bot) => bot.activeAccountId === nextAccountId) ??
+    bots.find((bot) => bot.accountIds.includes(nextAccountId))
+  if (!owner) return
+  if (owner.accountIds.includes(nextAccountId) && owner.activeAccountId !== nextAccountId) {
+    store.setActiveAccount(owner.id, nextAccountId)
+  }
+  store.selectBot(owner.id)
 }
 
 export interface AccountQuotaHintProps {
@@ -124,7 +145,7 @@ export const AccountQuotaHint = memo(function AccountQuotaHint({
       <span className="min-w-0 flex-1 truncate">
         {t('quotaOverview.recommended', {
           name: suggestion.label,
-          quota: formatQuotaShortText(suggestion, t)
+          quota: formatQuotaRemainingLabel(suggestion, t)
         })}
       </span>
       <button

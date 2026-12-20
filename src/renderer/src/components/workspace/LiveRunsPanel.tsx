@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertCircle,
@@ -31,8 +31,9 @@ import {
   type LiveRunItem,
   type LiveRunWaitingOn
 } from '@/workspace/liveRunsModel'
+import type { AccountQuotaSummary } from '@/workspace/quotaOverview'
 import { AccountQuotaHint, QuotaStatusBadge } from './AccountQuotaHint'
-import { useNormalizedQuotas, useQuotaSnapshots } from './quotaSnapshotStore'
+import { useNormalizedQuotas } from './quotaSnapshotStore'
 
 const selectLiveRuns = memoizeWorkspaceSelector((input: CollectLiveRunsInput) => collectLiveRuns(input))
 
@@ -83,10 +84,15 @@ async function switchBotToRunSession(bot: Bot, sessionId: string): Promise<void>
 export function jumpToLiveRun(run: LiveRunItem): void {
   const store = useBotStore.getState()
   const targetId = run.kind === 'room' ? run.roomId : run.botId
+  // Ensure Jump opens the native conversation before selectBot reads webSessionByBot,
+  // preserving the previous bot's remembered web-session state and avoiding a second refreshBotHistory.
+  useBotStore.setState((s) => ({
+    ...(s.selectedBotId === targetId && s.webSessionOpen
+      ? { webSessionOpen: false, webSessionTargetUrl: null }
+      : {}),
+    webSessionByBot: { ...(s.webSessionByBot ?? {}), [targetId]: false }
+  }))
   store.selectBot(targetId)
-  if (useBotStore.getState().webSessionOpen) {
-    useBotStore.getState().closeWebSession()
-  }
   if (run.kind === 'bot' && run.sessionId) {
     const current = useBotStore.getState().bots.find((b) => b.id === run.botId)
     if (current && current.activeSessionId !== run.sessionId) {
@@ -145,22 +151,28 @@ function WaitingIcon({ waitingOn }: { waitingOn: LiveRunWaitingOn }) {
 interface LiveRunRowProps {
   run: LiveRunItem
   bot?: Bot
-  now: number
+  elapsedLabel: string
+  quota?: AccountQuotaSummary
   busyAction: string | undefined
   onStop: (run: LiveRunItem) => void | Promise<void>
   onRetry: (run: LiveRunItem) => void | Promise<void>
   onJump: (run: LiveRunItem) => void
 }
 
-const LiveRunRow = memo(function LiveRunRow({ run, bot, now, busyAction, onStop, onRetry, onJump }: LiveRunRowProps) {
+const LiveRunRow = memo(function LiveRunRow({
+  run,
+  bot,
+  elapsedLabel,
+  quota,
+  busyAction,
+  onStop,
+  onRetry,
+  onJump
+}: LiveRunRowProps) {
   const t = useT()
-  const locale = useLocale()
   const room = useRooms((s) => (run.kind === 'room' ? s.rooms.find((r) => r.id === run.roomId) : undefined))
-  const { byAccount } = useNormalizedQuotas()
-  const elapsed = formatRunElapsed(run.startedAt, now, locale, run.timingApproximate)
   const waitingLabel = t(`liveRuns.waiting.${run.waitingOn}`)
   const detail = run.waitingDetail ? desktopNotice(run.waitingDetail) : undefined
-  const quota = run.accountId ? byAccount[run.accountId] : undefined
   const showQuotaHint = run.waitingOn === 'quota' && Boolean(run.accountId)
 
   const toolText = run.tool
@@ -208,7 +220,7 @@ const LiveRunRow = memo(function LiveRunRow({ run, bot, now, busyAction, onStop,
               className="shrink-0 text-[11px] text-ink-muted tabular-nums"
               title={run.timingApproximate ? t('liveRuns.approximateTime') : undefined}
             >
-              {elapsed ?? t('liveRuns.elapsedUnknown')}
+              {elapsedLabel}
             </span>
           </div>
 
@@ -253,20 +265,31 @@ const LiveRunRow = memo(function LiveRunRow({ run, bot, now, busyAction, onStop,
               className="mt-2"
               platformId={run.platformId}
               currentAccountId={run.accountId}
-              botId={run.kind === 'bot' ? run.botId : run.botId}
-              accountIds={bot?.accountIds}
+              botId={run.botId}
             />
           )}
 
           <div className="mt-2.5 flex items-center justify-end gap-1.5">
             {run.canStop && (
-              <Button size="sm" variant="ghost" disabled={stopping} onClick={() => void onStop(run)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={stopping}
+                aria-label={t('liveRuns.stopRun', { name: run.title })}
+                onClick={() => void onStop(run)}
+              >
                 <Square className="size-3" aria-hidden />
                 {t('liveRuns.stop')}
               </Button>
             )}
             {run.canRetry && (
-              <Button size="sm" variant="ghost" disabled={retrying} onClick={() => void onRetry(run)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={retrying}
+                aria-label={t('liveRuns.retryRun', { name: run.title })}
+                onClick={() => void onRetry(run)}
+              >
                 <RotateCcw className={cn('size-3', retrying && 'animate-spin')} aria-hidden />
                 {t('liveRuns.retry')}
               </Button>
@@ -289,13 +312,15 @@ const LiveRunRow = memo(function LiveRunRow({ run, bot, now, busyAction, onStop,
 
 export interface LiveRunsPanelProps {
   approvals?: readonly LiveRunApprovalEntry[]
+  quotas?: Readonly<Record<string, AccountQuotaSummary | undefined>>
   onStop?: (run: LiveRunItem) => void | Promise<void>
   onRetry?: (run: LiveRunItem) => void | Promise<void>
   onJump?: (run: LiveRunItem) => void
 }
 
-export function LiveRunsPanel({ approvals, onStop, onRetry, onJump }: LiveRunsPanelProps = {}) {
+export function LiveRunsPanel({ approvals, quotas: quotasProp, onStop, onRetry, onJump }: LiveRunsPanelProps = {}) {
   const t = useT()
+  const locale = useLocale()
   const bots = useBotStore((s) => s.bots)
   const accountsMap = useBotStore((s) => s.accounts)
   const messages = useBotStore((s) => s.messages)
@@ -308,10 +333,10 @@ export function LiveRunsPanel({ approvals, onStop, onRetry, onJump }: LiveRunsPa
   const liveReplies = useRooms((s) => s.liveReplies)
   const roomErrors = useRooms((s) => s.errors)
   const [busyAction, setBusyAction] = useState<string>()
+  const busyRef = useRef<string | undefined>(undefined)
 
-  const accounts = useMemo(() => Object.values(accountsMap), [accountsMap])
-  useQuotaSnapshots(accounts)
-  const { byAccount } = useNormalizedQuotas()
+  const normalized = useNormalizedQuotas()
+  const byAccount = quotasProp ?? normalized.byAccount
 
   const runs = useMemo(
     () =>
@@ -350,21 +375,33 @@ export function LiveRunsPanel({ approvals, onStop, onRetry, onJump }: LiveRunsPa
   const hasActiveRun = useMemo(() => runs.some((run) => run.isRunning), [runs])
   const now = useActiveClock(hasActiveRun)
   const botsById = useMemo(() => new Map(bots.map((bot) => [bot.id, bot])), [bots])
+  const unknownElapsed = t('liveRuns.elapsedUnknown')
 
-  const runAction = async (kind: 'stop' | 'retry', run: LiveRunItem, fn: (r: LiveRunItem) => void | Promise<void>) => {
-    const key = `${kind}:${run.id}`
-    if (busyAction === key) return
-    setBusyAction(key)
-    try {
-      await fn(run)
-    } finally {
-      setBusyAction((current) => (current === key ? undefined : current))
-    }
-  }
+  const runAction = useCallback(
+    async (kind: 'stop' | 'retry', run: LiveRunItem, fn: (r: LiveRunItem) => void | Promise<void>) => {
+      const key = `${kind}:${run.id}`
+      if (busyRef.current === key) return
+      busyRef.current = key
+      setBusyAction(key)
+      try {
+        await fn(run)
+      } finally {
+        if (busyRef.current === key) busyRef.current = undefined
+        setBusyAction((current) => (current === key ? undefined : current))
+      }
+    },
+    []
+  )
 
-  const handleStop = onStop ?? stopLiveRun
-  const handleRetry = onRetry ?? retryLiveRun
-  const handleJump = onJump ?? jumpToLiveRun
+  const handleStop = useCallback(
+    (run: LiveRunItem) => runAction('stop', run, onStop ?? stopLiveRun),
+    [runAction, onStop]
+  )
+  const handleRetry = useCallback(
+    (run: LiveRunItem) => runAction('retry', run, onRetry ?? retryLiveRun),
+    [runAction, onRetry]
+  )
+  const handleJump = useCallback((run: LiveRunItem) => (onJump ?? jumpToLiveRun)(run), [onJump])
 
   return (
     <section aria-label={t('liveRuns.title')} className="flex min-w-0 flex-col gap-2.5">
@@ -392,10 +429,11 @@ export function LiveRunsPanel({ approvals, onStop, onRetry, onJump }: LiveRunsPa
                 key={run.id}
                 run={run}
                 bot={botId ? botsById.get(botId) : undefined}
-                now={now}
+                elapsedLabel={formatRunElapsed(run.startedAt, now, locale, run.timingApproximate) ?? unknownElapsed}
+                quota={run.accountId ? byAccount[run.accountId] : undefined}
                 busyAction={busyAction}
-                onStop={(item) => runAction('stop', item, handleStop)}
-                onRetry={(item) => runAction('retry', item, handleRetry)}
+                onStop={handleStop}
+                onRetry={handleRetry}
                 onJump={handleJump}
               />
             )

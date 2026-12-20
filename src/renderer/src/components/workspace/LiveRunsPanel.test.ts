@@ -9,9 +9,13 @@ import type { CollabRoom, RoomMember } from '@/rooms/model'
 import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { usePrefsStore, type Locale } from '@/store/prefsStore'
 import type { Bot, BotAccount } from '@/types'
-import { LiveRunsPanel } from './LiveRunsPanel'
+import { jumpToLiveRun, LiveRunsPanel } from './LiveRunsPanel'
 import { QuotaOverviewStrip } from './QuotaOverviewStrip'
 import { useQuotaSnapshotStore } from './quotaSnapshotStore'
+
+const { renderCounts } = vi.hoisted(() => ({
+  renderCounts: { rows: new Map<string, number>() }
+}))
 
 vi.hoisted(() => {
   class FakeEvent {
@@ -241,13 +245,19 @@ vi.hoisted(() => {
 })
 
 vi.mock('@/components/ui/Avatar', () => ({
-  BotAvatar: ({ seed }: { seed: string }) => createElement('span', { 'data-bot-avatar': seed }),
+  BotAvatar: ({ seed }: { seed: string }) => {
+    renderCounts.rows.set(seed, (renderCounts.rows.get(seed) ?? 0) + 1)
+    return createElement('span', { 'data-bot-avatar': seed })
+  },
   AccountAvatar: ({ name }: { name: string }) => createElement('span', { 'data-account-avatar': name })
 }))
 
 vi.mock('@/rooms/RoomAvatarCluster', () => ({
-  RoomAvatarCluster: ({ members }: { members: readonly RoomMember[] }) =>
-    createElement('span', { 'data-room-avatar': members.map((m) => m.botId).join(',') })
+  RoomAvatarCluster: ({ members }: { members: readonly RoomMember[] }) => {
+    const key = `room:${members.map((m) => m.botId).join(',')}`
+    renderCounts.rows.set(key, (renderCounts.rows.get(key) ?? 0) + 1)
+    return createElement('span', { 'data-room-avatar': members.map((m) => m.botId).join(',') })
+  }
 }))
 
 type TestNode = {
@@ -278,7 +288,7 @@ function findButton(root: TestNode, predicate: (node: TestNode) => boolean): Tes
 async function click(node: TestNode): Promise<void> {
   await act(async () => {
     node.dispatchEvent(new Event('click', { bubbles: true }))
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await Promise.resolve()
   })
 }
 
@@ -567,9 +577,12 @@ describe('LiveRunsPanel & QuotaOverviewStrip rendering and interactions', () => 
       }
     })
 
+    useQuotaSnapshotStore.setState({
+      muse: { 'acct-low': museSnap(98), 'acct-good': museSnap(30) }
+    })
     await act(async () => {
       root.render(createElement(QuotaOverviewStrip))
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      await Promise.resolve()
     })
 
     await click(findButton(container, (n) => n.attributes['aria-label'] === 'Switch to Good Acct'))
@@ -580,5 +593,154 @@ describe('LiveRunsPanel & QuotaOverviewStrip rendering and interactions', () => 
     expect(refreshQuota).toHaveBeenCalledWith('acct-good')
     expect(agyRpc).toHaveBeenCalledWith({ accountId: 'acct-agy', action: 'models' })
     expect(useQuotaSnapshotStore.getState().antigravity['acct-agy']?.models[0]?.remainingFraction).toBe(0.5)
+  })
+
+  it('recommends and switches to another single-account bot on the same platform (#1)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    const museA = bot('muse-a', { name: 'Muse A', accountIds: ['acct-a'], activeAccountId: 'acct-a' })
+    const museB = bot('muse-b', { name: 'Muse B', accountIds: ['acct-b'], activeAccountId: 'acct-b' })
+    useBotStore.setState({
+      bots: [museA, museB],
+      accounts: {
+        'acct-a': account('acct-a', 'meta-muse', { label: 'Muse A', status: 'busy' }),
+        'acct-b': account('acct-b', 'meta-muse', { label: 'Muse B', status: 'online' })
+      },
+      typing: { 'muse-a': true },
+      messages: {
+        'muse-a': [{ id: 'u1', botId: 'muse-a', accountId: 'acct-a', role: 'user', text: 'Draft report', createdAt: NOW - 30_000, delivery: 'accepted' }]
+      },
+      selectedBotId: 'muse-a',
+      canvasOpen: true
+    })
+    useQuotaSnapshotStore.setState({
+      muse: { 'acct-a': museSnap(100), 'acct-b': museSnap(25) },
+      loadedAt: { 'acct-a': NOW, 'acct-b': NOW }
+    })
+
+    await act(async () => {
+      root.render(createElement('div', null, createElement(LiveRunsPanel), createElement(QuotaOverviewStrip)))
+    })
+
+    const hints = allNodes(container).filter((n) => n.attributes['data-testid'] === 'quota-account-hint')
+    expect(hints.length).toBeGreaterThanOrEqual(2)
+    expect(hints[0]!.textContent).toContain('Recommended: Muse B (75% left)')
+
+    await click(findButton(hints[0]!, (n) => n.attributes['aria-label'] === 'Switch to Muse B'))
+    expect(useBotStore.getState().selectedBotId).toBe('muse-b')
+    expect(useBotStore.getState().canvasOpen).toBe(false)
+  })
+
+  it('renders (Unlimited) without "left" and exposes per-run and progressbar aria-labels (#7)', async () => {
+    const museA = bot('muse-a', { name: 'Muse A', accountIds: ['acct-a'], activeAccountId: 'acct-a' })
+    const museB = bot('muse-b', { name: 'Muse Unlimited', accountIds: ['acct-b'], activeAccountId: 'acct-b' })
+    const unlimited = museSnap(0)
+    unlimited.subscription!.usage.state = 'UNLIMITED'
+    useBotStore.setState({
+      bots: [museA, museB],
+      accounts: {
+        'acct-a': account('acct-a', 'meta-muse', { label: 'Muse A', status: 'busy' }),
+        'acct-b': account('acct-b', 'meta-muse', { label: 'Muse Unlimited', status: 'online' })
+      },
+      typing: { 'muse-a': true },
+      messages: {
+        'muse-a': [{ id: 'u1', botId: 'muse-a', accountId: 'acct-a', role: 'user', text: 'Draft', createdAt: Date.now() - 10_000 }]
+      }
+    })
+    useQuotaSnapshotStore.setState({
+      muse: { 'acct-a': museSnap(100), 'acct-b': unlimited }
+    })
+
+    await act(async () => {
+      root.render(createElement('div', null, createElement(LiveRunsPanel), createElement(QuotaOverviewStrip)))
+    })
+
+    expect(container.textContent).toContain('Recommended: Muse Unlimited (Unlimited)')
+    expect(container.textContent).not.toContain('Unlimited left')
+    expect(findButton(container, (n) => n.attributes['aria-label'] === 'Stop Muse A')).toBeDefined()
+    expect(findByAttr(container, 'aria-label', 'Quota remaining for Muse A')).toBeDefined()
+  })
+
+  it('re-renders only the streaming row across 50 deltas with 15 bots and 5 rooms (#3)', async () => {
+    const bots = Array.from({ length: 15 }, (_, i) => bot(`bot-${i}`))
+    const accounts = Object.fromEntries(bots.map((b) => [b.activeAccountId, account(b.activeAccountId, 'meta-muse', { status: 'busy' })]))
+    const messages = Object.fromEntries(
+      bots.map((b) => [
+        b.id,
+        [{ id: `u-${b.id}`, botId: b.id, accountId: b.activeAccountId, role: 'user' as const, text: `Task ${b.id}`, createdAt: Date.now() - 90_000, delivery: 'sent' as const }]
+      ])
+    )
+    const typing = Object.fromEntries(bots.map((b) => [b.id, true]))
+    const rooms = Array.from({ length: 5 }, (_, i) => ({
+      id: `room-${i}`,
+      title: `Room ${i}`,
+      members: [{ botId: `bot-${i}`, name: `Bot-${i}`, accountId: `acct-bot-${i}`, platform: 'meta-muse' as const, cursor: 0 }],
+      messages: [{ id: `h-${i}`, author: 'User', text: `Brief ${i}`, createdAt: Date.now() - 90_000 }],
+      mode: 'auto' as const,
+      limit: 4,
+      brief: `Brief ${i}`
+    }))
+    useBotStore.setState({ bots, accounts, messages, typing })
+    useRooms.setState({
+      rooms,
+      speakers: Object.fromEntries(rooms.map((r) => [r.id, r.members[0]!.name])),
+      turnProgress: Object.fromEntries(rooms.map((r) => [r.id, { turn: 1, limit: 4 }]))
+    })
+
+    await act(async () => {
+      root.render(createElement(LiveRunsPanel))
+    })
+    renderCounts.rows.clear()
+
+    for (let step = 1; step <= 50; step++) {
+      act(() => {
+        useBotStore.getState().applyMessageDelta('stream-0', 'bot-0', 'acct-bot-0', `Partial reply ${step} ${'x'.repeat(step)}`)
+      })
+    }
+
+    expect(renderCounts.rows.get('bot-0')).toBe(50)
+    // Room 0 speaks as bot-0, whose Bot object gains unread=1 on the first delta; all other 18 rows never re-render.
+    expect(renderCounts.rows.get('room:bot-0') ?? 0).toBeLessThanOrEqual(1)
+    for (const [key, count] of renderCounts.rows.entries()) {
+      if (key !== 'bot-0' && key !== 'room:bot-0') {
+        expect(count, `unexpected re-render of ${key}`).toBe(0)
+      }
+    }
+  })
+
+  it('jumpToLiveRun shows the target conversation without clobbering previous webSessionByBot or double-refreshing (#5)', () => {
+    const refreshSpy = vi.spyOn(useBotStore.getState(), 'refreshBotHistory').mockResolvedValue(undefined)
+    const prevBot = bot('prev')
+    const targetBot = bot('target', { activeSessionId: 'sess-target' })
+    useBotStore.setState({
+      bots: [prevBot, targetBot],
+      accounts: { 'acct-prev': account('acct-prev'), 'acct-target': account('acct-target') },
+      selectedBotId: 'prev',
+      webSessionOpen: true,
+      webSessionByBot: { prev: true, target: true },
+      canvasOpen: true
+    })
+
+    jumpToLiveRun({
+      id: 'bot:target',
+      kind: 'bot',
+      botId: 'target',
+      sessionId: 'sess-target',
+      platformId: 'meta-muse',
+      accountId: 'acct-target',
+      accountLabel: 'Target',
+      title: 'Target',
+      timingApproximate: false,
+      waitingOn: 'running',
+      isRunning: true,
+      canStop: true,
+      canRetry: false
+    })
+
+    const state = useBotStore.getState()
+    expect(state.selectedBotId).toBe('target')
+    expect(state.webSessionOpen).toBe(false)
+    expect(state.webSessionByBot.prev).toBe(true)
+    expect(refreshSpy.mock.calls.filter(([id]) => id === 'target')).toHaveLength(1)
   })
 })
