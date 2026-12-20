@@ -64,6 +64,8 @@ export function Sidebar({ onAddBot }: SidebarProps) {
                     ? 'orca-accounts'
                     : selectedPlatformId === 'today'
                       ? 'today-accounts'
+                      : selectedPlatformId === 'fo'
+                        ? 'fo-accounts'
                       : 'muse-accounts'
 
   // Typing while the sidebar has focus starts a search.

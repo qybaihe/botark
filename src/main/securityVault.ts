@@ -66,7 +66,7 @@ const AUDITED_STORES: ReadonlyArray<{ id: string; label: string; fileName: strin
 ]
 
 const PLATFORM_SECURITY_SPECS: Record<
-  'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'gemini-web' | 'orca' | 'today',
+  'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'gemini-web' | 'orca' | 'today' | 'fo',
   { transportProtocol: string; credentialIsolation: string }
 > = {
   'meta-muse': {
@@ -116,6 +116,10 @@ const PLATFORM_SECURITY_SPECS: Record<
   today: {
     transportProtocol: 'Today REST /v1/messages（Bearer 令牌 · 主进程代理转发）',
     credentialIsolation: 'Today 桌面应用签发的 OAuth 凭据经系统钥匙串保险箱加密保存（仅主进程持有）'
+  },
+  fo: {
+    transportProtocol: 'Fo MCP streamable HTTP (mcp.api.wajo.ai/fo · X-API-Key · main-process proxy)',
+    credentialIsolation: 'Wajo API key encrypted in the system-keychain vault (main process only)'
   }
 }
 

@@ -25,3 +25,4 @@ Technical documentation for the four personal agent platforms supported in BotAr
 | **Meta Muse** (`muse.ai`) | [`docs/museai/protocol.md`](./museai/protocol.md) | `Noise_XX_25519_ChaChaPoly_SHA256` WebSocket gateway, batch OTP sign-in, approvals, schedules, files & cloud VM |
 | **Hark** (`hark.com`) | [`docs/hark/protocol.md`](./hark/protocol.md) | Session auth, NDJSON streaming, home cards, scheduled tasks, cloud browser preview & workspace connectors |
 | **Gemini Web** (`gemini.google.com`) | [`docs/gemini-web/README.md`](./gemini-web/README.md) | Isolated Google partition sign-in, `WIZ_global_data` / `AF_initDataCallback` bootstrap, `batchexecute` `StreamGenerate` streaming, Gems & cloud history sync |
+| **Fo** (`wajo.ai`) | [`docs/fo/protocol.md`](./fo/protocol.md) | Official Wajo MCP server (`mcp.api.wajo.ai/fo`), `wak_…` API key auth (OG Fo plan or higher), `ask_fo` send with `get_fo_reply` polling, conversation continuity |

@@ -84,7 +84,8 @@ export default function App() {
         account.platformId === 'cue' ||
         account.platformId === 'ds-bot' ||
         account.platformId === 'orca' ||
-        account.platformId === 'today'
+        account.platformId === 'today' ||
+        account.platformId === 'fo'
       ) {
         void connectAccount(account.id)
       }

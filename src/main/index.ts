@@ -33,6 +33,7 @@ import { registerOrcaIpc, cancelAllOrcaRuns } from './orca/orcaIpc'
 import { cancelAllDsBotRuns } from './dsbot/dsBotClient'
 import { autoStartMobileSyncServer, registerMobileSyncIpc, stopMobileSyncServer } from './mobileSync/mobileSyncIpc'
 import { registerTodayIpc } from './today/todayIpc'
+import { registerFoIpc } from './fo/foIpc'
 import { todayCancelLogin } from './today/todayClient'
 import { applyAllStoredProxies } from './muse/accountProxy'
 import { closeAllLocalProxyBridges } from './localProxyBridge'
@@ -319,6 +320,7 @@ app.whenReady().then(async () => {
   registerDsBotIpc()
   registerOrcaIpc(() => mainWindow)
   registerTodayIpc(() => mainWindow)
+  registerFoIpc(() => mainWindow)
   registerMobileSyncIpc()
   void autoStartMobileSyncServer()
   registerVaultIpc()

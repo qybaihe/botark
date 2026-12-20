@@ -25,6 +25,7 @@ import {
   HERMES_CHANNELS,
   ORCA_CHANNELS,
   TODAY_CHANNELS,
+  FO_CHANNELS,
   MUSE_CHANNELS,
   UPDATE_CHANNELS,
   VAULT_CHANNELS,
@@ -198,6 +199,16 @@ const bridge: BotHubBridge = {
     rpc: (request) => ipcRenderer.invoke(TODAY_CHANNELS.rpc, request),
     openLogin: (accountId) => ipcRenderer.invoke(TODAY_CHANNELS.openLogin, accountId),
     cancelLogin: (accountId) => ipcRenderer.invoke(TODAY_CHANNELS.cancelLogin, accountId)
+  },
+  fo: {
+    authStatus: (accountId) => ipcRenderer.invoke(FO_CHANNELS.authStatus, accountId),
+    listAccounts: () => ipcRenderer.invoke(FO_CHANNELS.listAccounts),
+    configure: (request) => ipcRenderer.invoke(FO_CHANNELS.configure, request),
+    clearAuth: (accountId) => ipcRenderer.invoke(FO_CHANNELS.clearAuth, accountId),
+    ask: (request) => ipcRenderer.invoke(FO_CHANNELS.ask, request),
+    reply: (request) => ipcRenderer.invoke(FO_CHANNELS.reply, request),
+    listConversations: (accountId) => ipcRenderer.invoke(FO_CHANNELS.listConversations, accountId),
+    getConversation: (request) => ipcRenderer.invoke(FO_CHANNELS.getConversation, request)
   },
   hermes: {
     configure: (request) => ipcRenderer.invoke(HERMES_CHANNELS.configure, request),

@@ -6,6 +6,7 @@ import { GeminiAccountsSettingsPanel } from '@/components/gemini/GeminiAccountsS
 import { HermesAccountsSettingsPanel } from '@/components/hermes/HermesAccountsSettingsPanel'
 import { OrcaAccountsSettingsPanel } from '@/components/orca/OrcaAccountsSettingsPanel'
 import { TodayAccountsSettingsPanel } from '@/components/today/TodayAccountsSettingsPanel'
+import { FoAccountsSettingsPanel } from '@/components/fo/FoAccountsSettingsPanel'
 import { BotAvatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/Menu'
@@ -208,7 +209,8 @@ export function BotConnectionsSection({
                       { value: 'gemini-web', label: `Gemini Web (${botCounts.get('gemini-web') ?? 0})` },
                       { value: 'ds-bot', label: `DS Bot (${botCounts.get('ds-bot') ?? 0})` },
                       { value: 'orca', label: `Orca (${botCounts.get('orca') ?? 0})` },
-                      { value: 'today', label: `${PLATFORM_LABELS.today} (${botCounts.get('today') ?? 0})` }
+                      { value: 'today', label: `${PLATFORM_LABELS.today} (${botCounts.get('today') ?? 0})` },
+                      { value: 'fo', label: `Fo (${botCounts.get('fo') ?? 0})` }
                     ]}
                   />
                   <Select
@@ -507,6 +509,7 @@ export function BotConnectionsSection({
       {tab === 'ds-bot-accounts' && <DsBotAccountsSettingsPanel />}
       {tab === 'orca-accounts' && <OrcaAccountsSettingsPanel />}
       {tab === 'today-accounts' && <TodayAccountsSettingsPanel />}
+      {tab === 'fo-accounts' && <FoAccountsSettingsPanel />}
     </div>
   )
 }
