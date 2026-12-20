@@ -38,6 +38,7 @@ describe('Gemini Web attachment upload protocol', () => {
     expect(buildGeminiWebUploadStartUrl('2')).toBe(`${GEMINI_WEB_UPLOAD_ORIGIN}/upload/?authuser=2`)
 
     expect(isAllowedGeminiWebUploadUrl('https://content-push.googleapis.com/upload/?upload_id=abc&upload_protocol=resumable')).toBe(true)
+    expect(isAllowedGeminiWebUploadUrl('https://content-push.googleapis.com:443/upload/?upload_id=abc')).toBe(true)
     expect(isAllowedGeminiWebUploadUrl('https://shard.content-push.googleapis.com/upload/?upload_id=abc')).toBe(true)
     for (const bad of [
       'http://content-push.googleapis.com/upload/',
@@ -45,6 +46,8 @@ describe('Gemini Web attachment upload protocol', () => {
       'https://content-push.googleapis.com.evil.com/upload/',
       'https://googleapis.com/upload/',
       'https://user:pass@content-push.googleapis.com/upload/',
+      'https://content-push.googleapis.com:8443/upload/?upload_id=abc',
+      'https://content-push.googleapis.com:80/upload/?upload_id=abc',
       'javascript:alert(1)',
       ''
     ]) {
@@ -165,6 +168,40 @@ describe('Gemini Web attachment upload protocol', () => {
     expect(validateGeminiWebAttachments([
       { name: 'lost.png', mimeType: 'image/png', size: 12 }
     ])).toMatchObject({ ok: false, failure: { code: 'MISSING_DATA', status: 400 } })
+  })
+
+  it('accepts MIME line-wrapped base64 for images within the 20 MiB limit', () => {
+    const payload = new Uint8Array(GEMINI_WEB_MAX_IMAGE_BYTES)
+    payload.set(pngBytes, 0)
+    for (let i = pngBytes.length; i < payload.length; i++) payload[i] = i % 251
+    const rawBase64 = Buffer.from(payload).toString('base64')
+    const lines: string[] = []
+    for (let i = 0; i < rawBase64.length; i += 76) lines.push(rawBase64.slice(i, i + 76))
+    const wrapped = lines.join('\r\n') + '\r\n'
+    expect(wrapped.length).toBeGreaterThan(Math.ceil(GEMINI_WEB_MAX_IMAGE_BYTES / 3) * 4 + 8)
+
+    const metadataOnly = validateGeminiWebAttachments([
+      { name: 'wrapped.png', mimeType: 'image/png', size: payload.byteLength, dataBase64: wrapped }
+    ])
+    expect(metadataOnly).toMatchObject({ ok: true, items: [{ name: 'wrapped.png', size: payload.byteLength }] })
+
+    const withBytes = validateGeminiWebAttachments([
+      { name: 'wrapped.png', mimeType: 'image/png', size: payload.byteLength, dataBase64: wrapped }
+    ], [payload])
+    expect(withBytes).toMatchObject({ ok: true, items: [{ name: 'wrapped.png', size: payload.byteLength, mimeType: 'image/png' }] })
+  })
+
+  it('rejects unrecognized bytes even when the claimed MIME type is a supported image', () => {
+    for (const fake of [
+      new TextEncoder().encode('png-bytes-not-a-real-header'),
+      new TextEncoder().encode('{"json": "disguised as jpeg"}'),
+      new Uint8Array([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b])
+    ]) {
+      const result = validateGeminiWebAttachments([
+        { name: 'fake.png', mimeType: 'image/png', size: fake.byteLength, dataBase64: Buffer.from(fake).toString('base64') }
+      ], [fake])
+      expect(result).toMatchObject({ ok: false, failure: { code: 'UNSUPPORTED_TYPE', status: 415 } })
+    }
   })
 
   it('encodes uploaded attachment references into StreamGenerate inner[0][3] without altering text-only payloads', () => {

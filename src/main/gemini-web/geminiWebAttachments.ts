@@ -70,6 +70,7 @@ export function isAllowedGeminiWebUploadUrl(rawUrl: string): boolean {
   try {
     const url = new URL(rawUrl.trim())
     if (url.protocol !== 'https:' || url.username || url.password) return false
+    if (url.port && url.port !== '443') return false
     return matchesHostSuffix(url.hostname.toLowerCase(), 'content-push.googleapis.com')
   } catch {
     return false
@@ -181,8 +182,8 @@ function base64ByteLength(raw: string): number {
 /**
  * Validates outgoing attachments before any network call. Gemini Web MVP supports
  * raster images (`png`, `jpeg`, `webp`, `gif`), up to 10 per turn, 20 MiB each.
- * When decoded bytes are supplied, known non-image / unsupported magic bytes
- * (e.g. PDF, SVG, MP4, AVIF) are rejected even if renamed with an image extension.
+ * When decoded bytes are supplied, a positive PNG/JPEG/WebP/GIF magic header is
+ * required — unrecognized or non-image bytes are rejected even if renamed `.png`.
  */
 export function validateGeminiWebAttachments(
   attachments: ReadonlyArray<GeminiWebOutgoingAttachment>,
@@ -226,7 +227,8 @@ export function validateGeminiWebAttachments(
         failure: { code: 'MISSING_DATA', status: 400, message: `附件「${name}」数据不可用，请重新添加后发送` }
       }
     }
-    if (!bytes && attachment.dataBase64!.length > Math.ceil(GEMINI_WEB_MAX_IMAGE_BYTES / 3) * 4 + 8) {
+    const cleanBase64 = bytes ? '' : attachment.dataBase64!.replace(/\s+/g, '')
+    if (!bytes && cleanBase64.length > Math.ceil(GEMINI_WEB_MAX_IMAGE_BYTES / 3) * 4 + 8) {
       return {
         ok: false,
         failure: {
@@ -236,7 +238,7 @@ export function validateGeminiWebAttachments(
         }
       }
     }
-    const byteLength = bytes ? bytes.byteLength : base64ByteLength(attachment.dataBase64!)
+    const byteLength = bytes ? bytes.byteLength : base64ByteLength(cleanBase64)
     if (byteLength === 0) {
       return {
         ok: false,
@@ -253,33 +255,22 @@ export function validateGeminiWebAttachments(
         }
       }
     }
-    const sniffed = bytes ? sniffMediaMimeFromBytes(bytes) : undefined
-    const declared = normalizeGeminiWebImageMime(attachment.mimeType)
-    if (sniffed) {
-      const sniffedImage = normalizeGeminiWebImageMime(sniffed)
-      if (!sniffedImage) {
-        return {
-          ok: false,
-          failure: {
-            code: 'UNSUPPORTED_TYPE',
-            status: 415,
-            message: `Gemini 网页版目前仅支持发送图片附件（PNG、JPEG、WebP、GIF），暂不支持「${name}」`
-          }
-        }
+    const unsupportedFailure = (): { ok: false; failure: GeminiWebAttachmentValidationFailure } => ({
+      ok: false,
+      failure: {
+        code: 'UNSUPPORTED_TYPE',
+        status: 415,
+        message: `Gemini 网页版目前仅支持发送图片附件（PNG、JPEG、WebP、GIF），暂不支持「${name}」`
       }
+    })
+    if (bytes) {
+      const sniffedImage = normalizeGeminiWebImageMime(sniffMediaMimeFromBytes(bytes))
+      if (!sniffedImage) return unsupportedFailure()
       items.push({ name, mimeType: sniffedImage, size: byteLength, dataBase64: attachment.dataBase64 ?? '' })
       continue
     }
-    if (!declared) {
-      return {
-        ok: false,
-        failure: {
-          code: 'UNSUPPORTED_TYPE',
-          status: 415,
-          message: `Gemini 网页版目前仅支持发送图片附件（PNG、JPEG、WebP、GIF），暂不支持「${name}」`
-        }
-      }
-    }
+    const declared = normalizeGeminiWebImageMime(attachment.mimeType)
+    if (!declared) return unsupportedFailure()
     items.push({ name, mimeType: declared, size: byteLength, dataBase64: attachment.dataBase64 ?? '' })
   }
   return { ok: true, items }

@@ -957,9 +957,10 @@ async function uploadOneGeminiWebImage(
       })
     } catch (error) {
       throwIfGeminiWebUploadAborted(signal)
-      const msg = error instanceof Error && error.name === 'TimeoutError'
-        ? 'Gemini 网页版图片上传超时，请检查网络或账号代理后重试'
-        : error instanceof Error ? error.message : String(error)
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        throw new GeminiWebRpcError(504, 'Gemini 网页版图片上传超时，请检查网络或账号代理后重试', 'NETWORK')
+      }
+      const msg = error instanceof Error ? error.message : String(error)
       throw new GeminiWebRpcError(504, `Gemini 网页版图片上传失败：${msg}`, 'NETWORK')
     }
   }
@@ -994,9 +995,10 @@ async function uploadOneGeminiWebImage(
     rawBody = await withDeadline(finalRes.text(), AbortSignal.any([signal, AbortSignal.timeout(RPC_TIMEOUT_MS)]))
   } catch (error) {
     throwIfGeminiWebUploadAborted(signal)
-    const msg = error instanceof Error && error.name === 'TimeoutError'
-      ? 'Gemini 网页版图片上传超时，请检查网络或账号代理后重试'
-      : error instanceof Error ? error.message : String(error)
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new GeminiWebRpcError(504, 'Gemini 网页版图片上传超时，请检查网络或账号代理后重试', 'NETWORK')
+    }
+    const msg = error instanceof Error ? error.message : String(error)
     throw new GeminiWebRpcError(504, `Gemini 网页版图片上传失败：${msg}`, 'NETWORK')
   }
   throwIfGeminiWebUploadAborted(signal)
@@ -1409,8 +1411,10 @@ async function recoverGeminiWebReplyFromHistory(
     if (attempt > 0) await sleep(1200 * attempt, undefined, { signal })
     const transcript = await fetchGeminiWebConversation(accountId, sessionId)
     signal.throwIfAborted()
-    const promptIdx = transcript.messages.findLastIndex(
-      (m) => m.role === 'user' && m.text.trim() === promptText.trim()
+    const normalizedPrompt = promptText.trim()
+    const promptIdx = transcript.messages.findLastIndex((m) =>
+      m.role === 'user' &&
+      (normalizedPrompt ? m.text.trim() === normalizedPrompt : !m.text.trim() && Boolean(m.media?.length))
     )
     if (promptIdx < 0) continue
     const reply = transcript.messages.slice(promptIdx + 1).find((m) => m.role === 'assistant' && (m.text || m.media?.length))

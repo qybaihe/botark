@@ -1137,7 +1137,11 @@ function extractUserPromptNode(node: unknown): {
   if (partsIdx < 0) return null
   const parts = arr[partsIdx] as unknown[]
   const text = typeof parts[0] === 'string' ? parts[0] : ''
-  if (!text.trim()) return null
+  if (!text.trim()) {
+    const mediaMap = new Map<string, MuseMediaPartView>()
+    collectMediaFromTree(parts.slice(1), mediaMap)
+    if (mediaMap.size === 0) return null
+  }
   const id = reqIdx >= 0 ? (arr[reqIdx] as string) : ''
   const createdAt = arr.map(parseTimestampMs).find((n) => n > 0) ?? 0
   if (!id && createdAt === 0) return null
@@ -1221,11 +1225,11 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
       const rid = asStr(meta[1]) || asStr(meta[0]) || ''
       const ts = parseTimestampMs(arr[1]) || meta.slice(2).map(parseTimestampMs).find((n) => n > 0) || 0
       const userParts = asArr((arr[2] as unknown[])[0])
-      const userText = asStr(userParts?.[0])?.trim()
+      const userText = asStr(userParts?.[0])?.trim() ?? ''
       let userMsg: GeminiWebTranscriptMessage | undefined
-      if (userText) {
-        const mediaMap = new Map<string, MuseMediaPartView>()
-        collectMediaFromTree(arr[2], mediaMap)
+      const mediaMap = new Map<string, MuseMediaPartView>()
+      collectMediaFromTree(arr[2], mediaMap)
+      if (userText || mediaMap.size > 0) {
         userMsg = {
           id: rid || `geminiweb_${conversationId}_u_rpc_${rpcTurns.length}`,
           role: 'user',
@@ -1331,6 +1335,7 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
     lastTurn = { conversationId, responseId: lastUser?.id ?? '', candidateId: '' }
   }
 
-  const title = messages.find((m) => m.role === 'user')?.text.split('\n')[0]?.slice(0, 80)
+  const title = messages.find((m) => m.role === 'user' && m.text.trim())?.text.split('\n')[0]?.slice(0, 80) ||
+    messages.find((m) => m.role === 'user' && m.media?.length)?.media?.[0]?.name
   return { conversationId, title, messages, lastTurn }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { usePrefsStore } from '@/store/prefsStore'
+import { desktopNotice } from '@/lib/desktopCopy'
 import * as attachmentDraftModule from './attachmentDraft'
 
 const { createAttachmentDraft } = attachmentDraftModule
@@ -259,6 +260,41 @@ describe('attachment drafts', () => {
     await draft.revalidate()
     expect(changed.mock.lastCall![0].every((e: { status: string; reason?: string }) => e.status === 'unsupported' && e.reason === 'orca')).toBe(true)
     expect(draft.forSend()).toBeNull()
+  })
+
+  it('marks a non-empty file whose read yields empty base64 as empty without re-reading in a loop', async () => {
+    const changed = vi.fn()
+    const draft = createAttachmentDraft(changed, undefined, [], () => 'gemini-web')
+    const file = new File(['non-empty-metadata'], 'hollow.png', { type: 'image/png' })
+    let reads = 0
+    vi.spyOn(file, 'arrayBuffer').mockImplementation(async () => {
+      reads++
+      if (reads > 1) throw new Error('unexpected re-read after empty read result')
+      return new ArrayBuffer(0)
+    })
+
+    await draft.add([file])
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(reads).toBe(1)
+    expect(changed.mock.lastCall![0]).toMatchObject([{ status: 'empty', file: { name: 'hollow.png' } }])
+    expect(draft.forSend()).toBeNull()
+  })
+
+  it('translates the standalone Gemini Web upload timeout notice in every desktop locale', () => {
+    const originalLocale = usePrefsStore.getState().locale
+    try {
+      const standalone = 'Gemini 网页版图片上传超时，请检查网络或账号代理后重试'
+      for (const locale of ['en', 'ja', 'es', 'ko', 'ca'] as const) {
+        usePrefsStore.setState({ locale })
+        const translated = desktopNotice(standalone)
+        expect(translated).not.toBe(standalone)
+        expect(translated).not.toContain('Gemini 网页版图片上传失败')
+      }
+    } finally {
+      usePrefsStore.setState({ locale: originalLocale })
+    }
   })
 })
 

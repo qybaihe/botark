@@ -146,7 +146,7 @@ export function createAttachmentDraft(
     const unsupportedReason = getUnsupportedReason?.()
     let priorImages = 0
     return list.map((entry) => {
-      if (entry.status === 'read-failed') return entry
+      if (entry.status === 'read-failed' || entry.status === 'empty') return entry
       const hasData = Boolean(entry.file.dataBase64)
       const next = evaluateEntryStatus(entry.file, {
         platformId,
@@ -167,7 +167,7 @@ export function createAttachmentDraft(
     const existing = pendingReads.get(id)
     if (existing) return existing
     const source = sourceFiles.get(id)
-    if (!source || entry.file.dataBase64) return Promise.resolve()
+    if (!source || entry.file.dataBase64 || entry.status === 'empty' || entry.status === 'read-failed') return Promise.resolve()
     const task = readFile(source, entry)
       .then((result) => {
         pendingReads.delete(id)

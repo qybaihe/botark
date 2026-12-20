@@ -195,6 +195,7 @@ Gemini Web's frontend (`BardChatUi`) uses Google's Wiz bootstrap + `batchexecute
     Send disabled), and an image over 20 MiB (expect the 20 MB limit error). Confirm removing the blocked
     chip re-enables Send without losing typed text.
 14. **Stop during upload & expired session**: attach a large image on a slow connection and click Stop
-    while it uploads; confirm no `onAccepted` / duplicate room send occurs and the next message works.
-    Expire/revoke the Google session and send an image; confirm a clear re-login error rather than a
-    silent drop.
+    while it uploads; confirm the turn is not marked accepted (`onAccepted` does not fire) and the next
+    message works. Expire/revoke the Google session and send an image; confirm a clear re-login error
+    rather than a silent drop. (Collaboration rooms currently send text-only prompts for all platforms;
+    the same pre-acceptance semantics keep room turns safe if room attachments are enabled later.)
