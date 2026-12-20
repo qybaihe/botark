@@ -171,7 +171,7 @@ export class MobileSnapshotJsonEncoder {
   }
 
   private encodeRoom(room: MobileSyncedRoom): string {
-    if (!isPlainRecord(room)) return JSON.stringify(room)
+    if (!isPlainRecord(room)) return JSON.stringify(room) ?? 'null'
     const cached = this.roomJson.get(room)
     if (cached !== undefined) return cached
     if (!canFastPathRoom(room)) {

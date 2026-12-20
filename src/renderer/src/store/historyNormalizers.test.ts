@@ -103,6 +103,16 @@ describe('orcaHistoryHash', () => {
     }
     expect(orcaHistoryHash('lru-session', 'assistant', 'turn_0')).toBe(orcaHash('lru-session|assistant|turn_0'))
     expect(orcaHistoryHash('lru-session', 'assistant', 'turn_299')).toBe(orcaHash('lru-session|assistant|turn_299'))
+    for (let i = 0; i < 8; i++) {
+      orcaHistoryHash(`pinned_${i}`, 'user', 'seed')
+    }
+    orcaHistoryHash('pinned_0', 'user', 'seed')
+    for (let i = 8; i < 16; i++) {
+      orcaHistoryHash(`pinned_${i}`, 'user', 'seed')
+    }
+    for (let i = 0; i < 16; i++) {
+      expect(orcaHistoryHash(`pinned_${i}`, 'user', 'seed')).toBe(orcaHash(`pinned_${i}|user|seed`))
+    }
   })
 })
 

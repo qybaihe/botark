@@ -256,5 +256,23 @@ describe('MobileSnapshotJsonEncoder', () => {
     expect(encoder.encodeSnapshotEvent(odd, 4)).toBe(
       JSON.stringify({ type: 'snapshot', snapshot: odd, snapshotRevision: 4 })
     )
+
+    const valid = base.rooms![0]!
+    const undef = undefined as unknown as MobileSyncedRoom
+    const withUndefined = makeSnapshot({ rooms: [undef] })
+    expect(encoder.encodeSnapshotEvent(withUndefined, 5)).toBe(
+      JSON.stringify({ type: 'snapshot', snapshot: withUndefined, snapshotRevision: 5 })
+    )
+    const interleaved = makeSnapshot({ rooms: [valid, undef, valid] })
+    expect(encoder.encodeSnapshotEvent(interleaved, 6)).toBe(
+      JSON.stringify({ type: 'snapshot', snapshot: interleaved, snapshotRevision: 6 })
+    )
+    const sparseRooms = new Array<MobileSyncedRoom>(3)
+    sparseRooms[0] = valid
+    sparseRooms[2] = valid
+    const sparse = makeSnapshot({ rooms: sparseRooms })
+    expect(encoder.encodeSnapshotEvent(sparse, 7)).toBe(
+      JSON.stringify({ type: 'snapshot', snapshot: sparse, snapshotRevision: 7 })
+    )
   })
 })

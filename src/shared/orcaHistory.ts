@@ -41,6 +41,8 @@ export function orcaHistoryHash(
     entry = { state: fnv1aUpdate(FNV_OFFSET, prefix), texts: new Map() }
     prefixCache.set(prefix, entry)
   } else {
+    prefixCache.delete(prefix)
+    prefixCache.set(prefix, entry)
     const cached = entry.texts.get(text)
     if (cached !== undefined) {
       entry.texts.delete(text)
