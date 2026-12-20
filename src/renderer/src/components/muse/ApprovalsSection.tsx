@@ -8,7 +8,6 @@ import { EmptyLine, Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
 import { RefreshButton } from './RefreshButton'
 import { getBridge } from '@/lib/bridge'
-import { isOnlineAccountStatus } from '@/lib/sidebarCompat'
 import { useBotStore } from '@/store/botStore'
 import { t } from '@/lib/i18n'
 
@@ -89,7 +88,12 @@ function AccountApprovalsSection({
   const [busyId, setBusyId] = useState<string>()
   const [editId, setEditId] = useState<string>()
   const [editText, setEditText] = useState('')
-  const connected = useBotStore((s) => isOnlineAccountStatus(s.accounts[accountId]?.status))
+  // Match MuseAdapter.listApprovals and Workspace Canvas: any non-offline account
+  // (including 'error' / 'connecting') may still hold pending Sentinel cards.
+  const active = useBotStore((s) => {
+    const status = s.accounts[accountId]?.status
+    return status !== undefined && status !== 'offline'
+  })
   const request = useRef(0)
   const mounted = useRef(false)
 
@@ -125,10 +129,10 @@ function AccountApprovalsSection({
   }, [accountId, platformId, showHistory])
 
   useEffect(() => {
-    if (connected) void refresh()
+    if (active) void refresh()
     else setLoading(false)
     return () => { request.current++ }
-  }, [refresh, connected])
+  }, [refresh, active])
 
   useEffect(() => {
     const adapter = adapterRegistry.get(platformId)

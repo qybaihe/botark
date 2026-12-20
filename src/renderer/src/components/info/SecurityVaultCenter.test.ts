@@ -4,22 +4,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SecurityVaultStatus } from '@shared/ipc'
 import { clickNode, findButton, type TestNode } from './fakeDom'
 import { usePrefsStore } from '@/store/prefsStore'
-import { SecurityVaultCenter } from './SecurityVaultCard'
+import { codeSigningDetail, SecurityVaultCenter } from './SecurityVaultCard'
 
 vi.hoisted(() => {
   class FakeEvent {
     type: string
     bubbles: boolean
     key: string
+    keyCode: number
+    isComposing: boolean
     defaultPrevented = false
     propagationStopped = false
     target: unknown = null
     currentTarget: unknown = null
 
-    constructor(type: string, init: { bubbles?: boolean; key?: string } = {}) {
+    constructor(type: string, init: { bubbles?: boolean; key?: string; keyCode?: number; isComposing?: boolean } = {}) {
       this.type = type
       this.bubbles = init.bubbles ?? true
       this.key = init.key ?? ""
+      this.keyCode = init.keyCode ?? 0
+      this.isComposing = init.isComposing ?? false
     }
 
     preventDefault() {
@@ -209,6 +213,7 @@ vi.hoisted(() => {
     HTMLElement: FakeNode,
     Node: FakeNode,
     Event: FakeEvent,
+    CompositionEvent: FakeEvent,
     addEventListener() {},
     removeEventListener() {},
     setTimeout: globalThis.setTimeout.bind(globalThis),
@@ -312,5 +317,12 @@ describe('SecurityVaultCenter platform signing copy and hardening feedback', () 
 
     await clickNode(findButton(container, 'Set owner-only permissions')!)
     expect(container.textContent).toMatch(/could not|failed|unavailable|denied/i)
+  })
+
+  it('does not fall back to Apple Hardened Runtime detail when platform is undefined', () => {
+    expect(codeSigningDetail({ codeSigned: true }, undefined)).not.toContain('Hardened Runtime')
+    expect(codeSigningDetail({ codeSigned: false }, undefined)).not.toContain('Hardened Runtime')
+    expect(codeSigningDetail(null, undefined)).not.toContain('Hardened Runtime')
+    expect(codeSigningDetail({ codeSigned: true }, 'darwin')).toContain('Hardened Runtime')
   })
 })

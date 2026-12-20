@@ -63,6 +63,7 @@ export function OverviewSection({
   const [editingBotId, setEditingBotId] = useState<string | null>(null)
   const [editingBotName, setEditingBotName] = useState('')
   const cancelRename = useRef(false)
+  const composingRename = useRef(false)
 
   const filteredBots = useMemo(() => {
     if (!active) return []
@@ -273,6 +274,7 @@ export function OverviewSection({
                             className="inline-flex items-center gap-1"
                             onSubmit={(e) => {
                               e.preventDefault()
+                              if (composingRename.current) return
                               if (!cancelRename.current && editingBotName.trim()) {
                                 renameBot(bot.id, editingBotName.trim())
                               }
@@ -283,7 +285,10 @@ export function OverviewSection({
                               autoFocus
                               value={editingBotName}
                               onChange={(e) => setEditingBotName(e.target.value)}
+                              onCompositionStart={() => { composingRename.current = true }}
+                              onCompositionEnd={() => { composingRename.current = false }}
                               onKeyDown={(e) => {
+                                if (composingRename.current || e.nativeEvent.isComposing || e.keyCode === 229) return
                                 if (e.key === 'Escape') {
                                   e.preventDefault()
                                   cancelRename.current = true
@@ -306,6 +311,7 @@ export function OverviewSection({
                           type="button"
                           onClick={() => {
                             cancelRename.current = false
+                            composingRename.current = false
                             setEditingBotId(bot.id)
                             setEditingBotName(bot.name)
                           }}

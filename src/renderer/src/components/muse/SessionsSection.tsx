@@ -46,6 +46,7 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
   const request = useRef(0)
   const searchRequest = useRef(0)
   const mounted = useRef(false)
+  const composing = useRef(false)
 
   useLayoutEffect(() => {
     mounted.current = true
@@ -176,7 +177,10 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
             setSearchQuery(e.target.value)
             if (!e.target.value.trim()) setSearchHits(null)
           }}
+          onCompositionStart={() => { composing.current = true }}
+          onCompositionEnd={() => { composing.current = false }}
           onKeyDown={(e) => {
+            if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return
             if (e.key === "Enter") void runChatSearch()
           }}
           placeholder={desktopCopy("搜索聊天内容…", "Search for chat content…")}

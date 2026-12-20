@@ -1,10 +1,12 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { changeInput, fireEvent, keyDown, type TestNode } from '@/components/info/fakeDom'
+import { useRef } from 'react'
+import { allNodes, changeInput, clickNode, fireEvent, keyDown, type TestNode } from '@/components/info/fakeDom'
 import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { usePrefsStore } from '@/store/prefsStore'
 import type { Bot, BotAccount } from '@/types'
+import { GeneralSettingsSection } from './GeneralSettingsSection'
 import { OverviewSection } from './OverviewSection'
 
 vi.hoisted(() => {
@@ -12,15 +14,19 @@ vi.hoisted(() => {
     type: string
     bubbles: boolean
     key: string
+    keyCode: number
+    isComposing: boolean
     defaultPrevented = false
     propagationStopped = false
     target: unknown = null
     currentTarget: unknown = null
 
-    constructor(type: string, init: { bubbles?: boolean; key?: string } = {}) {
+    constructor(type: string, init: { bubbles?: boolean; key?: string; keyCode?: number; isComposing?: boolean } = {}) {
       this.type = type
       this.bubbles = init.bubbles ?? true
       this.key = init.key ?? ""
+      this.keyCode = init.keyCode ?? 0
+      this.isComposing = init.isComposing ?? false
     }
 
     preventDefault() {
@@ -210,6 +216,7 @@ vi.hoisted(() => {
     HTMLElement: FakeNode,
     Node: FakeNode,
     Event: FakeEvent,
+    CompositionEvent: FakeEvent,
     addEventListener() {},
     removeEventListener() {},
     setTimeout: globalThis.setTimeout.bind(globalThis),
@@ -266,6 +273,10 @@ function makeAccount(): BotAccount {
 
 describe('OverviewSection inline bot rename', () => {
   const originalLocale = usePrefsStore.getState().locale
+  const originalBots = useBotStore.getState().bots
+  const originalAccounts = useBotStore.getState().accounts
+  const originalSettingsOpen = useBotStore.getState().settingsOpen
+  const originalSettingsTab = useBotStore.getState().settingsTab
   let container: TestNode
   let root: Root
 
@@ -289,6 +300,12 @@ describe('OverviewSection inline bot rename', () => {
     ;(container as unknown as Node).parentNode?.removeChild(container as unknown as Node)
     flushWorkspacePersistence()
     usePrefsStore.setState({ locale: originalLocale })
+    useBotStore.setState({
+      bots: originalBots,
+      accounts: originalAccounts,
+      settingsOpen: originalSettingsOpen,
+      settingsTab: originalSettingsTab
+    })
   })
 
   async function renderAndStartRename(): Promise<TestNode> {
@@ -343,5 +360,46 @@ describe('OverviewSection inline bot rename', () => {
     await fireEvent(input, 'focusout', { bubbles: true })
 
     expect(useBotStore.getState().bots[0]?.name).toBe('Original Bot Name')
+  })
+
+  it('does not cancel inline bot or group rename when Escape dismisses an IME candidate', async () => {
+    const input = await renderAndStartRename()
+    await changeInput(input, 'ボット')
+    await fireEvent(input, 'compositionstart')
+    await keyDown(input, 'Escape', { isComposing: true })
+    await keyDown(input, 'Escape', { keyCode: 229 })
+    expect(allNodes(container).some((n) => n === input)).toBe(true)
+    await fireEvent(input, 'compositionend')
+    await keyDown(input, 'Escape')
+    expect(allNodes(container).some((n) => n === input)).toBe(false)
+
+    // GeneralSettingsSection sidebar group rename must also ignore IME Escape.
+    const group = useBotStore.getState().groups[0]!
+    await act(async () => {
+      root.render(
+        createElement(function GeneralWrapper() {
+          const cleaning = useRef(false)
+          return createElement(GeneralSettingsSection, {
+            active: true,
+            navigationRevision: 0,
+            activity: { busy: false, setBusy: vi.fn(), setHint: vi.fn(), setError: vi.fn() },
+            cleaning,
+            onCleanupStart: vi.fn(),
+            onCleanupSuccess: vi.fn(),
+            onCleanupFinish: vi.fn()
+          })
+        })
+      )
+      await Promise.resolve()
+    })
+    const renameGroupBtn = allNodes(container).find((n) => n.nodeName === 'BUTTON' && n.textContent === 'Rename')!
+    await clickNode(renameGroupBtn)
+    const groupInput = allNodes(container).find((n) => n.nodeName === 'INPUT' && n.value === group.name)!
+    expect(groupInput).toBeDefined()
+    await changeInput(groupInput, 'グループ')
+    await fireEvent(groupInput, 'compositionstart')
+    await keyDown(groupInput, 'Escape', { isComposing: true })
+    await keyDown(groupInput, 'Enter', { keyCode: 229 })
+    expect(allNodes(container).some((n) => n === groupInput)).toBe(true)
   })
 })

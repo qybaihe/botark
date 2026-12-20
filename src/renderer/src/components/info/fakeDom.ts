@@ -3,6 +3,8 @@ import { act } from 'react'
 export interface FakeEventInit {
   bubbles?: boolean
   key?: string
+  keyCode?: number
+  isComposing?: boolean
 }
 
 export interface TestNode {
@@ -63,8 +65,12 @@ export async function fireEvent(node: TestNode, type: string, init: FakeEventIni
   })
 }
 
-export async function keyDown(node: TestNode, key: string): Promise<void> {
-  await fireEvent(node, 'keydown', { bubbles: true, key })
+export async function keyDown(
+  node: TestNode,
+  key: string,
+  init: { keyCode?: number; isComposing?: boolean } = {}
+): Promise<void> {
+  await fireEvent(node, 'keydown', { bubbles: true, key, ...init })
 }
 
 export function deferred<T>(): {

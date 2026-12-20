@@ -2535,5 +2535,6 @@ export const CA: Record<string, string> = {
   "Packaged desktop build": "Compilació d'escriptori empaquetada",
   "Packaged desktop release build": "Compilació de llançament d'escriptori",
   "Could not update vault file permissions. Check file access and try again.": "No s'han pogut actualitzar els permisos dels fitxers de la cambra cuirassada. Comprova l'accés als fitxers i torna-ho a provar.",
-  "Clipboard unavailable": "El porta-retalls no està disponible"
+  "Clipboard unavailable": "El porta-retalls no està disponible",
+  "Invalid proxy host": "L'amfitrió del servidor intermediari no és vàlid"
 }

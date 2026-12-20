@@ -280,10 +280,8 @@ export function codeSigningDetail(
   platform?: string
 ): string {
   if (status?.signingAuthority) return status.signingAuthority
-  if (status?.codeSigned && platform && platform !== 'darwin') {
-    return t("Packaged desktop release build")
-  }
-  return t("Release builds use Hardened Runtime and notarization")
+  if (platform === 'darwin') return t("Release builds use Hardened Runtime and notarization")
+  return status?.codeSigned ? t("Packaged desktop release build") : t("Local development build")
 }
 
 export function SecurityVaultCenter() {

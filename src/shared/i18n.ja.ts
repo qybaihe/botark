@@ -2533,5 +2533,6 @@ export const JA: Record<string, string> = {
   "Packaged desktop build": "パッケージ済みデスクトップビルド",
   "Packaged desktop release build": "デスクトップリリースビルド",
   "Could not update vault file permissions. Check file access and try again.": "Vault ファイルの権限を更新できませんでした。ファイルのアクセス権を確認して再試行してください。",
-  "Clipboard unavailable": "クリップボードを利用できません"
+  "Clipboard unavailable": "クリップボードを利用できません",
+  "Invalid proxy host": "プロキシホストの形式が正しくありません"
 }

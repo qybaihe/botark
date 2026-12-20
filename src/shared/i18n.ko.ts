@@ -2535,5 +2535,6 @@ export const KO: Record<string, string> = {
   "Packaged desktop build": "패키징된 데스크톱 빌드",
   "Packaged desktop release build": "데스크톱 릴리스 빌드",
   "Could not update vault file permissions. Check file access and try again.": "금고 파일 권한을 업데이트하지 못했어요. 파일 접근 권한을 확인한 후 다시 시도하세요.",
-  "Clipboard unavailable": "클립보드를 사용할 수 없어요"
+  "Clipboard unavailable": "클립보드를 사용할 수 없어요",
+  "Invalid proxy host": "프록시 호스트 형식이 올바르지 않아요"
 }

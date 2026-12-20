@@ -18,15 +18,19 @@ vi.hoisted(() => {
     type: string
     bubbles: boolean
     key: string
+    keyCode: number
+    isComposing: boolean
     defaultPrevented = false
     propagationStopped = false
     target: unknown = null
     currentTarget: unknown = null
 
-    constructor(type: string, init: { bubbles?: boolean; key?: string } = {}) {
+    constructor(type: string, init: { bubbles?: boolean; key?: string; keyCode?: number; isComposing?: boolean } = {}) {
       this.type = type
       this.bubbles = init.bubbles ?? true
       this.key = init.key ?? ""
+      this.keyCode = init.keyCode ?? 0
+      this.isComposing = init.isComposing ?? false
     }
 
     preventDefault() {
@@ -216,6 +220,7 @@ vi.hoisted(() => {
     HTMLElement: FakeNode,
     Node: FakeNode,
     Event: FakeEvent,
+    CompositionEvent: FakeEvent,
     addEventListener() {},
     removeEventListener() {},
     setTimeout: globalThis.setTimeout.bind(globalThis),

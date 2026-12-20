@@ -2406,5 +2406,6 @@ export const ES: Record<string, string> = {
   "Packaged desktop build": "Compilación de escritorio empaquetada",
   "Packaged desktop release build": "Compilación de lanzamiento de escritorio",
   "Could not update vault file permissions. Check file access and try again.": "No se pudieron actualizar los permisos de los archivos de la bóveda. Comprueba el acceso a los archivos e inténtalo de nuevo.",
-  "Clipboard unavailable": "Portapapeles no disponible"
+  "Clipboard unavailable": "Portapapeles no disponible",
+  "Invalid proxy host": "El host de proxy no es válido"
 }

@@ -52,6 +52,7 @@ function AccountGoalsSection({ accountId }: { accountId: string }) {
   const [unavailable, setUnavailable] = useState(false)
   const request = useRef(0)
   const mounted = useRef(false)
+  const composing = useRef(false)
 
   useLayoutEffect(() => {
     mounted.current = true
@@ -140,7 +141,10 @@ function AccountGoalsSection({ accountId }: { accountId: string }) {
           <TextInput
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
+            onCompositionStart={() => { composing.current = true }}
+            onCompositionEnd={() => { composing.current = false }}
             onKeyDown={(e) => {
+              if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return
               if (e.key === 'Enter') void submitGoalPrompt()
             }}
             placeholder={desktopCopy("添加长期目标…", "Add a long-term goal…")}

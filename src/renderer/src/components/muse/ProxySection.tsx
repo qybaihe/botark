@@ -35,9 +35,21 @@ function isValidPort(raw: string | undefined): boolean {
 
 export function validateProxyDraft(input: MuseProxyConfigInput): string | undefined {
   if (input.mode === 'direct') return undefined
+  const rawHost = input.host?.trim() ?? ''
   const port = input.port ?? (input.mode === 'https' ? 443 : input.mode === 'http' ? 80 : undefined)
-  if (!input.host?.trim() || !Number.isInteger(port) || (port ?? 0) < 1 || (port ?? 0) > 65535) {
-    return t('Proxy host and port (1–65535) are required')
+  const portError = t('Proxy host and port (1–65535) are required')
+  if (!rawHost) return portError
+  // Reject unparsed proxy URLs or `host:port` strings (e.g. `http://127.0.0.1:70000`)
+  // instead of letting a defaulted port 80/443 carry them to main's generic host error.
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawHost) || rawHost.includes('@') || (rawHost.includes(':') && !/^\[[^\]]+\]$/.test(rawHost))) {
+    if (!parseInlineProxyInput(rawHost, input.mode)) {
+      const authority = rawHost.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^[^@]*@/, '')
+      return /:\d*(?:[/?#]|$)/.test(authority) ? portError : t('Invalid proxy host')
+    }
+  }
+  if (/[\s/@\\?#]/.test(rawHost)) return t('Invalid proxy host')
+  if (!Number.isInteger(port) || (port ?? 0) < 1 || (port ?? 0) > 65535) {
+    return portError
   }
   return undefined
 }
@@ -186,7 +198,9 @@ function AccountProxySection({ accountId }: { accountId: string }) {
   const [testResult, setTestResult] = useState<MuseProxyTestResult | null>(null)
   const [error, setError] = useState<string>()
   const [hint, setHint] = useState<string>()
-  const request = useRef(0)
+  const refreshRequest = useRef(0)
+  const mutationRequest = useRef(0)
+  const mutating = useRef(false)
   const mounted = useRef(false)
 
   useLayoutEffect(() => {
@@ -195,14 +209,14 @@ function AccountProxySection({ accountId }: { accountId: string }) {
   }, [])
 
   const refresh = useCallback(async () => {
-    if (!mounted.current) return
+    if (!mounted.current || mutating.current) return
     const muse = getBridge()?.muse
     if (!muse?.getProxy) {
       setView(null)
       return
     }
-    const version = ++request.current
-    const current = () => mounted.current && request.current === version
+    const version = ++refreshRequest.current
+    const current = () => mounted.current && refreshRequest.current === version && !mutating.current
     setLoading(true)
     setError(undefined)
     setTestResult(null)
@@ -218,13 +232,17 @@ function AccountProxySection({ accountId }: { accountId: string }) {
     } catch (err) {
       if (current()) setError(err instanceof Error ? err.message : String(err))
     } finally {
-      if (current()) setLoading(false)
+      if (mounted.current && refreshRequest.current === version) setLoading(false)
     }
   }, [accountId])
 
   useEffect(() => {
     void refresh()
-    return () => { request.current++ }
+    return () => {
+      refreshRequest.current++
+      mutationRequest.current++
+      mutating.current = false
+    }
   }, [refresh])
 
   const handleHostChange = (rawValue: string) => {
@@ -262,8 +280,9 @@ function AccountProxySection({ accountId }: { accountId: string }) {
       setTestResult(null)
       return
     }
-    const version = ++request.current
-    const current = () => mounted.current && request.current === version
+    const version = ++mutationRequest.current
+    const current = () => mounted.current && mutationRequest.current === version
+    mutating.current = true
     setTesting(true)
     setError(undefined)
     setTestResult(null)
@@ -279,7 +298,8 @@ function AccountProxySection({ accountId }: { accountId: string }) {
         })
       }
     } finally {
-      if (current()) setTesting(false)
+      if (current()) mutating.current = false
+      if (mounted.current) setTesting(false)
     }
   }
 
@@ -293,8 +313,9 @@ function AccountProxySection({ accountId }: { accountId: string }) {
       setHint(undefined)
       return
     }
-    const version = ++request.current
-    const current = () => mounted.current && request.current === version
+    const version = ++mutationRequest.current
+    const current = () => mounted.current && mutationRequest.current === version
+    mutating.current = true
     setSaving(true)
     setError(undefined)
     setHint(undefined)
@@ -315,7 +336,8 @@ function AccountProxySection({ accountId }: { accountId: string }) {
     } catch (err) {
       if (current()) setError(err instanceof Error ? err.message : String(err))
     } finally {
-      if (current()) setSaving(false)
+      if (current()) mutating.current = false
+      if (mounted.current) setSaving(false)
     }
   }
 
@@ -330,7 +352,7 @@ function AccountProxySection({ accountId }: { accountId: string }) {
   return (
     <Section
       title={t('Account proxy')}
-      action={<RefreshButton loading={loading} onClick={() => void refresh()} />}
+      action={<RefreshButton loading={loading} disabled={saving || testing} onClick={() => void refresh()} />}
     >
       {error && <p className="pb-1 text-[12px] text-status-error">{desktopNotice(error)}</p>}
       {hint && <p className="pb-1 text-[12px] text-ink-secondary">{desktopNotice(hint)}</p>}

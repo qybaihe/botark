@@ -2,11 +2,14 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MuseProxyTestResult, MuseProxyView, MuseSchedule } from '@shared/ipc'
+import { adapterRegistry } from '@adapters/registry'
+import type { MuseApproval, PlatformAdapter } from '@adapters/types'
 import {
   allNodes,
   changeInput,
   clickNode,
   deferred,
+  fireEvent,
   findButton,
   findByAriaLabel,
   findInputByPlaceholder,
@@ -16,8 +19,9 @@ import {
 import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { usePrefsStore } from '@/store/prefsStore'
 import type { BotAccount } from '@/types'
+import { ApprovalsSection } from './ApprovalsSection'
 import { GoalsSection } from './GoalsSection'
-import { ProxySection } from './ProxySection'
+import { ProxySection, validateProxyDraft } from './ProxySection'
 import { SchedulesSection } from './SchedulesSection'
 import { SessionsSection } from './SessionsSection'
 import { SkillsSection } from './SkillsSection'
@@ -27,15 +31,19 @@ vi.hoisted(() => {
     type: string
     bubbles: boolean
     key: string
+    keyCode: number
+    isComposing: boolean
     defaultPrevented = false
     propagationStopped = false
     target: unknown = null
     currentTarget: unknown = null
 
-    constructor(type: string, init: { bubbles?: boolean; key?: string } = {}) {
+    constructor(type: string, init: { bubbles?: boolean; key?: string; keyCode?: number; isComposing?: boolean } = {}) {
       this.type = type
       this.bubbles = init.bubbles ?? true
       this.key = init.key ?? ""
+      this.keyCode = init.keyCode ?? 0
+      this.isComposing = init.isComposing ?? false
     }
 
     preventDefault() {
@@ -225,6 +233,7 @@ vi.hoisted(() => {
     HTMLElement: FakeNode,
     Node: FakeNode,
     Event: FakeEvent,
+    CompositionEvent: FakeEvent,
     addEventListener() {},
     removeEventListener() {},
     setTimeout: globalThis.setTimeout.bind(globalThis),
@@ -534,5 +543,135 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
       await pendingB.promise
     })
     expect(findByAriaLabel(container, 'Refresh')).toBeDefined()
+  })
+
+  it('ProxySection does not wedge Save/Test buttons when Refresh is clicked during an in-flight save or test', async () => {
+    const getProxy = vi.fn(async (): Promise<MuseProxyView> => ({ mode: 'http', host: '127.0.0.1', port: 7890, hasPassword: false }))
+    const pendingSave = deferred<MuseProxyView>()
+    const pendingTest = deferred<MuseProxyTestResult>()
+    const setProxy = vi.fn(() => pendingSave.promise)
+    const testProxy = vi.fn(() => pendingTest.promise)
+    Object.assign(window, { electron: { muse: { getProxy, setProxy, testProxy } } })
+
+    await act(async () => {
+      root.render(createElement(ProxySection, { accountId: 'acc_a' }))
+      await Promise.resolve()
+    })
+
+    const refreshBtn = () => findByAriaLabel(container, 'Refresh')!
+    const saveBtn = () => findButton(container, 'Save proxy')!
+    const testBtn = () => allNodes(container).find((n) => n.nodeName === 'BUTTON' && (n.textContent.includes('Test delay') || n.textContent.includes('Testing…')))!
+
+    // Start an in-flight save, then click Refresh before it settles.
+    await act(async () => { saveBtn().click() })
+    expect(saveBtn().disabled).toBe(true)
+    await act(async () => { refreshBtn().click() })
+    await act(async () => {
+      pendingSave.resolve({ mode: 'http', host: '127.0.0.1', port: 7890, hasPassword: false })
+      await pendingSave.promise
+    })
+    expect(saveBtn().disabled).toBe(false)
+    expect(testBtn().disabled).toBe(false)
+
+    // Start an in-flight latency test, then click Refresh before it settles.
+    await act(async () => { testBtn().click() })
+    expect(testBtn().disabled).toBe(true)
+    expect(refreshBtn().disabled).toBe(true)
+    await act(async () => { refreshBtn().click() })
+    await act(async () => {
+      pendingTest.resolve({ ok: true, latencyMs: 12, checkedAt: Date.now() })
+      await pendingTest.promise
+    })
+    expect(testBtn().disabled).toBe(false)
+    expect(saveBtn().disabled).toBe(false)
+  })
+
+  it('ProxySection rejects an unparsed proxy URL with an out-of-range port left in Host instead of falling back to port 80', async () => {
+    expect(validateProxyDraft({ mode: 'http', host: 'http://127.0.0.1:70000' })).toMatch(/1–65535/)
+    expect(validateProxyDraft({ mode: 'socks5', host: '127.0.0.1:70000' })).toMatch(/1–65535/)
+
+    const getProxy = vi.fn(async (): Promise<MuseProxyView> => ({ mode: 'http', host: '127.0.0.1', port: 7890, hasPassword: false }))
+    const setProxy = vi.fn(async (): Promise<MuseProxyView> => ({ mode: 'http', hasPassword: false }))
+    Object.assign(window, { electron: { muse: { getProxy, setProxy } } })
+
+    await act(async () => {
+      root.render(createElement(ProxySection, { accountId: 'acc_a' }))
+      await Promise.resolve()
+    })
+    const hostInput = allNodes(container).find((n) => n.nodeName === 'INPUT' && n.attributes['placeholder']?.includes('paste'))!
+    await changeInput(hostInput, 'http://127.0.0.1:70000')
+    await clickNode(findButton(container, 'Save proxy')!)
+
+    expect(setProxy).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('1–65535')
+  })
+
+  it('GoalsSection and SessionsSection ignore Enter while composing CJK text in an IME', async () => {
+    const listSessions = vi.fn(async () => [])
+    const rpc = vi.fn(async (_req: { accountId: string; method: string; params?: Record<string, unknown> }) => ({ goals: [], results: [] }))
+    Object.assign(window, { electron: { muse: { rpc, listSessions } } })
+
+    await act(async () => {
+      root.render(
+        createElement('div', null,
+          createElement(GoalsSection, { accountId: 'acc_a' }),
+          createElement(SessionsSection, { accountId: 'acc_a' })
+        )
+      )
+      await Promise.resolve()
+    })
+
+    const goalInput = findInputByPlaceholder(container, 'Add a long-term goal…')!
+    const searchInput = findInputByPlaceholder(container, 'Search for chat content…')!
+
+    await changeInput(goalInput, '目標')
+    await fireEvent(goalInput, 'compositionstart')
+    await keyDown(goalInput, 'Enter', { isComposing: true })
+    await keyDown(goalInput, 'Enter', { keyCode: 229 })
+    expect(rpc.mock.calls.filter(([req]) => req.method === 'goal_prompt')).toHaveLength(0)
+    await fireEvent(goalInput, 'compositionend')
+    await keyDown(goalInput, 'Enter')
+    expect(rpc.mock.calls.filter(([req]) => req.method === 'goal_prompt')).toHaveLength(1)
+
+    await changeInput(searchInput, '検索')
+    await keyDown(searchInput, 'Enter', { isComposing: true })
+    await fireEvent(searchInput, 'compositionstart')
+    await keyDown(searchInput, 'Enter', { keyCode: 229 })
+    expect(rpc.mock.calls.filter(([req]) => req.method === 'chat.search')).toHaveLength(0)
+  })
+
+  it('ApprovalsSection fetches pending Sentinel approvals for error and connecting accounts, skipping only offline', async () => {
+    const listApprovals = vi.fn(async (): Promise<MuseApproval[]> => [{
+      id: 'appr_sentinel_1',
+      approvalType: 'network',
+      status: 'pending',
+      title: 'Allow Terminal command?',
+      decisionOptions: ['allow_once', 'deny'],
+      raw: {}
+    }])
+    const getSpy = vi.spyOn(adapterRegistry, 'get').mockReturnValue({
+      listApprovals,
+      subscribe: () => () => {}
+    } as unknown as PlatformAdapter)
+
+    try {
+      await act(async () => {
+        useBotStore.setState({ accounts: { acc_err: makeAccount('acc_err', 'error') } })
+        root.render(createElement(ApprovalsSection, { accountId: 'acc_err' }))
+        await Promise.resolve()
+      })
+      expect(listApprovals).toHaveBeenCalledWith('acc_err')
+      expect(container.textContent).toContain('Allow Terminal command?')
+
+      listApprovals.mockClear()
+      await act(async () => {
+        useBotStore.setState({ accounts: { acc_off: makeAccount('acc_off', 'offline') } })
+        root.render(createElement(ApprovalsSection, { accountId: 'acc_off' }))
+        await Promise.resolve()
+      })
+      expect(listApprovals).not.toHaveBeenCalled()
+    } finally {
+      getSpy.mockRestore()
+    }
   })
 })

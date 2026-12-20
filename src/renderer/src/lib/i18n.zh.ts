@@ -925,5 +925,6 @@ export const ZH: Record<string, string> = {
   "Packaged desktop build": "桌面正式打包版本",
   "Packaged desktop release build": "桌面端发布构建版本",
   "Could not update vault file permissions. Check file access and try again.": "无法更新保险库文件权限，请检查文件访问权限后重试。",
-  "Clipboard unavailable": "剪贴板不可用"
+  "Clipboard unavailable": "剪贴板不可用",
+  "Invalid proxy host": "代理主机格式无效"
 }
