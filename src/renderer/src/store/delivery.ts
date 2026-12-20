@@ -17,6 +17,20 @@ export const SUPERSEDED_SEND_TEXT = "已被后续新消息替代"
 
 const ELECTRON_IPC_ERROR_PREFIX = /^Error invoking remote method '[^']+':\s*(?:[A-Za-z0-9_]*Error:\s*)*/i
 const SUPERSEDED_ERROR_RE = /\bmuse turn superseded\b/i
+const LEGACY_SUPERSEDED_TEXTS = new Set([
+  SUPERSEDED_SEND_TEXT,
+  SUPERSEDED_REPLY_TEXT,
+  "Replaced by a newer message.",
+  "Delivered. A newer message is now being tracked."
+])
+
+/** True when a turn ended only because a newer user message replaced its wait state. */
+export function isSupersededTurnError(error: unknown): boolean {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : ""
+  if (!raw) return false
+  const stripped = raw.replace(ELECTRON_IPC_ERROR_PREFIX, "").replace(/\s+/g, " ").trim()
+  return SUPERSEDED_ERROR_RE.test(stripped) || LEGACY_SUPERSEDED_TEXTS.has(stripped)
+}
 
 /** Strip Electron IPC remote-method wrappers and normalize verbose whitespace for inline UI errors. */
 export function formatDeliveryError(error: unknown, fallback = ""): string {
@@ -30,18 +44,15 @@ export function formatDeliveryError(error: unknown, fallback = ""): string {
 /**
  * Delivery state after `sendMessage` failed. Once the platform accepted the
  * message it is never "failed" (Retry would double-send), only "no-reply".
+ * A turn replaced by a newer message is neutral ("superseded"), not an error.
  */
 export function deliveryAfterError(
   accepted: boolean,
   kind: "no-reply" | "timeout" | "other",
   detail: string
-): { delivery: "failed" | "no-reply"; error: string } {
+): { delivery: "failed" | "no-reply" | "superseded"; error: string | undefined } {
+  if (isSupersededTurnError(detail)) return { delivery: "superseded", error: undefined }
   if (kind === "no-reply") return { delivery: "no-reply", error: formatDeliveryError(detail, detail) }
-  if (SUPERSEDED_ERROR_RE.test(detail)) {
-    return accepted
-      ? { delivery: "no-reply", error: SUPERSEDED_REPLY_TEXT }
-      : { delivery: "failed", error: SUPERSEDED_SEND_TEXT }
-  }
   const cleanDetail = formatDeliveryError(detail, detail)
   if (accepted) return { delivery: "no-reply", error: kind === "timeout" ? ACCEPTED_THEN_FAILED_TEXT : `${ACCEPTED_THEN_FAILED_TEXT}（${cleanDetail}）` }
   return { delivery: "failed", error: cleanDetail }
@@ -139,6 +150,10 @@ export function sanitizePersisted<
     for (const [botId, list] of Object.entries(messages)) {
       if (!Array.isArray(list)) continue
       const fixed = list.map((m) => {
+        if ((m.delivery === "failed" || m.delivery === "no-reply") && m.error && isSupersededTurnError(m.error)) {
+          changed = true
+          return { ...m, delivery: "superseded" as const, error: undefined }
+        }
         if (m.delivery === "accepted") {
           changed = true
           return { ...m, delivery: "no-reply" as const, error: INTERRUPTED_REPLY_TEXT }

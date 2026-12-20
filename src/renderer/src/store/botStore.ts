@@ -18,8 +18,8 @@ import {
 } from './botNaming'
 import {
   ATTACHMENTS_LOST_TEXT, clearNoReplyFlag, createDeliveryAttempts, deliveryAfterError,
-  formatDeliveryError, hasLostAttachments, sanitizePersisted, SEND_HARD_TIMEOUT_MS, SEND_STILL_PENDING_TEXT,
-  SEND_TIMEOUT_TEXT, SendTimeoutError, withTimeout
+  formatDeliveryError, hasLostAttachments, isSupersededTurnError, sanitizePersisted, SEND_HARD_TIMEOUT_MS,
+  SEND_STILL_PENDING_TEXT, SEND_TIMEOUT_TEXT, SendTimeoutError, withTimeout
 } from './delivery'
 import { createShardedWorkspaceStorage } from './workspaceStorage'
 import {
@@ -1006,6 +1006,8 @@ export const useBotStore = create<BotHubState>()(
         updateMessage(botId, messageId, deliveryAfterError(accepted, 'no-reply', error.message || NO_REPLY_TEXT))
       } else if (late && !accepted) {
         updateMessage(botId, messageId, { delivery: 'no-reply', error: SEND_TIMEOUT_TEXT })
+      } else if (isSupersededTurnError(error)) {
+        updateMessage(botId, messageId, { delivery: 'superseded', error: undefined })
       } else {
         updateMessage(botId, messageId, deliveryAfterError(accepted, 'other', errorMessage(error)))
       }

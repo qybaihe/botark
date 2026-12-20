@@ -304,19 +304,36 @@ describe('accepted delivery', () => {
     expect(deliveryAfterError(false, 'no-reply', 'x')).toEqual({ delivery: 'no-reply', error: 'x' })
   })
 
-  it('strips Electron IPC prefixes and maps Muse turn superseded into concise copy', () => {
+  it('strips Electron IPC prefixes and treats Muse turn superseded as neutral rather than an error', () => {
     expect(
       formatDeliveryError(new Error("Error invoking remote method 'bothub:muse:sessions:start': Error: session.start: HTTP 400"))
     ).toBe('session.start: HTTP 400')
     expect(
       deliveryAfterError(true, 'other', "Error invoking remote method 'bothub:muse:rpc': Error: Muse turn superseded")
-    ).toEqual({ delivery: 'no-reply', error: SUPERSEDED_REPLY_TEXT })
+    ).toEqual({ delivery: 'superseded', error: undefined })
     expect(
       deliveryAfterError(false, 'other', "Error invoking remote method 'bothub:muse:rpc': Error: Muse turn superseded")
-    ).toEqual({ delivery: 'failed', error: SUPERSEDED_SEND_TEXT })
+    ).toEqual({ delivery: 'superseded', error: undefined })
     expect(
       deliveryAfterError(true, 'other', "Error invoking remote method 'bothub:muse:rpc': Error: socket closed").error
     ).toContain('（socket closed）')
+  })
+
+  it('normalizes legacy persisted superseded errors into neutral superseded state', () => {
+    const out = sanitizePersisted({
+      messages: {
+        b: [
+          { ...msg('failed'), error: SUPERSEDED_SEND_TEXT },
+          { ...msg('no-reply'), error: SUPERSEDED_REPLY_TEXT },
+          { ...msg('failed'), id: 'm2', error: 'gateway closed (4002 heartbeat timeout)' }
+        ]
+      }
+    })
+    expect(out.messages!.b).toEqual([
+      expect.objectContaining({ delivery: 'superseded', error: undefined }),
+      expect.objectContaining({ delivery: 'superseded', error: undefined }),
+      expect.objectContaining({ id: 'm2', delivery: 'failed', error: 'gateway closed (4002 heartbeat timeout)' })
+    ])
   })
 
   it('lets only one delivery per message run', () => {

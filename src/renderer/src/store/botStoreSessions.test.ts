@@ -5,6 +5,8 @@ import { adapterRegistry } from '@adapters/registry'
 import { orcaHistoryHash } from '@shared/orcaHistory'
 import type { PlatformAdapter, PlatformId, SendReceipt } from '@adapters/types'
 import type { Bot, BotAccount, ChatMediaPart, ChatMessage } from '@/types'
+import { collectNeedsYou } from '@/workspace/canvasModel'
+import { collectLiveRuns } from '@/workspace/liveRunsModel'
 import { disambiguateGrokBotName, grokNamesForOtherAccounts, materializeAccounts, newCueBotName, syncedCueBotName, uniqueGroupName } from './botNaming'
 import { usePrefsStore } from './prefsStore'
 import { cancelPlatformTurn, flushWorkspacePersistence, poolAccountIds, PROXY_POOL_PLATFORMS, proxyPoolArgsForAccounts, uniqueBotName, useBotStore } from './botStore'
@@ -1245,6 +1247,66 @@ describe('session navigation', () => {
       await retrying
       expect(store().messages[bot.id]?.[0]?.delivery).toBe('sent')
     }
+  })
+
+  it.each([false, true])('marks a turn superseded by a newer message as neutral without retry or failure cards (accepted: %s)', async (acceptedFirst) => {
+    const museBot = { ...bot, platformId: 'meta-muse' as const }
+    const account = connected('meta-muse')
+    useBotStore.setState({
+      bots: [museBot],
+      accounts: { [account.id]: account },
+      typing: { [museBot.id]: true }
+    })
+    const first = deferred<SendReceipt>()
+    const second = deferred<SendReceipt>()
+    const sends: Array<Parameters<PlatformAdapter['sendMessage']>[0]> = []
+    const sent = mockHermesSend((message) => {
+      sends.push(message)
+      return sends.length === 1 ? first.promise : second.promise
+    })
+    const workspace = () => ({
+      bots: store().bots,
+      accounts: store().accounts,
+      messages: store().messages,
+      typing: store().typing,
+      activity: store().activity,
+      rooms: [],
+      roomErrors: {},
+      speakers: {},
+      turnProgress: {},
+      liveReplies: {}
+    })
+
+    const firstSend = store().sendMessage(museBot.id, '即时账户那个选项')
+    const secondSend = store().sendMessage(museBot.id, '不保留助记词')
+    const [firstMsg, secondMsg] = store().messages[museBot.id]!
+    if (acceptedFirst) sends[0]!.onAccepted?.()
+    first.reject(new Error("Error invoking remote method 'bothub:muse:rpc': Error: Muse turn superseded"))
+    await firstSend
+
+    expect(store().messages[museBot.id]?.[0]).toMatchObject({ delivery: 'superseded', error: undefined })
+    expect(collectNeedsYou(workspace()).filter((item) => item.kind === 'failed' || item.kind === 'no-reply')).toEqual([])
+    expect(collectLiveRuns(workspace()).filter((run) => run.waitingOn === 'failed')).toEqual([])
+
+    await store().retryMessage(museBot.id, firstMsg!.id)
+    expect(sent).toHaveBeenCalledTimes(2)
+
+    sends[1]!.onAccepted?.()
+    store().receiveMessage({
+      id: 'reply-2', conversationId: museBot.id, accountId: account.id, text: 'Answered follow-up', createdAt: Date.now()
+    })
+    second.resolve({ messageId: secondMsg!.id, acceptedAt: Date.now() })
+    store().finishReply(museBot.id)
+    await secondSend
+
+    expect(store().messages[museBot.id]?.map((m) => [m.delivery, m.error])).toEqual([
+      ['superseded', undefined],
+      ['sent', undefined],
+      [undefined, undefined]
+    ])
+    expect(store().typing[museBot.id]).toBeUndefined()
+    expect(collectNeedsYou(workspace()).filter((item) => item.kind === 'failed' || item.kind === 'no-reply')).toEqual([])
+    expect(collectLiveRuns(workspace()).filter((run) => run.waitingOn === 'failed')).toEqual([])
   })
 
   it('finishes removing a Cue account after its connect settles and discards the refresh already in flight', async () => {

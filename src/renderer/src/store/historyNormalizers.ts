@@ -614,6 +614,7 @@ export function mergeHydratedMessages(
       localMsg.delivery === 'sending' ||
       localMsg.delivery === 'accepted' ||
       localMsg.delivery === 'failed' ||
+      localMsg.delivery === 'superseded' ||
       (localMsg.id.startsWith('orca_') && localMsg.createdAt < earliestHydratedTs) ||
       localMsg.createdAt < earliestHydratedTs - 1000 ||
       localMsg.createdAt > latestHydratedTs + 1000

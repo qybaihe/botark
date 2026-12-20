@@ -353,6 +353,23 @@ describe('collectLiveRuns — 1:1 bot turns', () => {
     expect(run).toMatchObject({ waitingOn: 'running', isRunning: true, canRetry: false, startedAt: NOW - 5_000 })
   })
 
+  it('never classifies a superseded turn as failed with or without a running follow-up', () => {
+    const runs = collectLiveRuns(
+      baseInput({
+        bots: [bot('muse')],
+        accounts: { 'acct-muse': account('acct-muse') },
+        messages: {
+          muse: [
+            msg('old', 'muse', 'user', 'First question', NOW - 60_000, { delivery: 'superseded' }),
+            msg('new', 'muse', 'user', 'Follow-up', NOW - 5_000, { delivery: 'sent' }),
+            msg('reply', 'muse', 'bot', 'Done', NOW - 4_000)
+          ]
+        }
+      })
+    )
+    expect(runs).toEqual([])
+  })
+
   it('classifies reconnecting / errored accounts as retrying only while the turn is still busy', () => {
     const runs = collectLiveRuns(
       baseInput({

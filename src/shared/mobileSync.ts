@@ -71,7 +71,7 @@ export interface MobileSyncedMessage {
   role: 'user' | 'bot'
   text: string
   createdAt: number
-  delivery?: 'sending' | 'accepted' | 'sent' | 'failed' | 'no-reply'
+  delivery?: 'sending' | 'accepted' | 'sent' | 'failed' | 'no-reply' | 'superseded'
   error?: string
   tools?: MuseToolCallView[]
   media?: MuseMediaPartView[]
