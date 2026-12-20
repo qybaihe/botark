@@ -257,10 +257,14 @@ export function WorkspaceCanvas() {
     [bots, accounts, messages, rooms, roomErrors, approvals]
   )
   const decisionItems = useMemo(() => collectWorkspaceDecisionItems(approvals), [approvals])
-  const nonApprovalNeedsYou = useMemo(
-    () => needsYou.filter((item) => item.kind !== 'approval'),
-    [needsYou]
-  )
+  const nonApprovalNeedsYou = useMemo(() => {
+    const handledApprovalKeys = new Set(
+      decisionItems.map((item) => (item.approvalId ? `${item.accountId}:${item.approvalId}` : item.id))
+    )
+    return needsYou.filter(
+      (item) => item.kind !== 'approval' || !handledApprovalKeys.has(`${item.accountId}:${item.approval.id}`)
+    )
+  }, [needsYou, decisionItems])
   const working = useMemo(
     () =>
       selectWorkingNow({

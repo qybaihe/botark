@@ -480,6 +480,59 @@ describe('WorkspaceCanvas Decision Inbox integration', () => {
     })
   })
 
+  it('keeps non-MVP Grok and Cue approvals visible via legacy NeedsYouCard without duplicating Hermes/Muse decision cards', async () => {
+    const grok = controllableAdapter('grok', [{ id: 'req_grok', status: 'pending', title: 'Grok tool confirmation' }])
+    const cue = controllableAdapter('cue', [{ id: 'req_cue', status: 'pending', title: 'Cue action confirmation' }])
+    const adapters: Record<string, PlatformAdapter> = {
+      hermes: hermes.adapter,
+      'meta-muse': muse.adapter,
+      grok: grok.adapter,
+      cue: cue.adapter
+    }
+    vi.spyOn(adapterRegistry, 'has').mockImplementation((id) => id in adapters)
+    vi.spyOn(adapterRegistry, 'list').mockImplementation(() => Object.values(adapters))
+    vi.spyOn(adapterRegistry, 'get').mockImplementation((id) => adapters[id])
+    vi.spyOn(adapterRegistry, 'require').mockImplementation((id) => {
+      const found = adapters[id]
+      if (!found) throw new Error(`Missing adapter ${id}`)
+      return found
+    })
+    useBotStore.setState((s) => ({
+      bots: [...s.bots, makeBot('bot_grok', 'grok'), makeBot('bot_cue', 'cue')],
+      accounts: {
+        ...s.accounts,
+        'acct-bot_grok': makeAccount('acct-bot_grok', 'grok'),
+        'acct-bot_cue': makeAccount('acct-bot_cue', 'cue')
+      },
+      messages: { ...s.messages, bot_grok: [], bot_cue: [] }
+    }))
+
+    await mountCanvas()
+
+    const needsYouSection = findSection(host, 'Needs you')
+    const decisionCards = allNodes(needsYouSection).filter((node) => node.attributes?.['data-decision-id'])
+    expect(decisionCards.map((node) => node.attributes['data-decision-id'])).toEqual([
+      'hermes:acct-bot_hermes:req_h1',
+      'muse-sentinel:acct-bot_muse:appr_m1'
+    ])
+    expect(needsYouSection.textContent).not.toContain("You're all caught up")
+    expect(countOccurrences(needsYouSection.textContent, 'Allow command: git push')).toBe(1)
+    expect(countOccurrences(needsYouSection.textContent, 'Share with github.com?')).toBe(1)
+    expect(countOccurrences(needsYouSection.textContent, 'Grok tool confirmation')).toBe(1)
+    expect(countOccurrences(needsYouSection.textContent, 'Cue action confirmation')).toBe(1)
+
+    // When only non-MVP approvals remain, they still suppress the false caught-up empty state.
+    vi.spyOn(hermes.adapter, 'listApprovals').mockResolvedValue([])
+    vi.spyOn(muse.adapter, 'listApprovals').mockResolvedValue([])
+    await act(async () => root!.unmount())
+    await mountCanvas()
+
+    const grokOnlySection = findSection(host, 'Needs you')
+    expect(grokOnlySection.textContent).not.toContain("You're all caught up")
+    expect(countOccurrences(grokOnlySection.textContent, 'Grok tool confirmation')).toBe(1)
+    expect(countOccurrences(grokOnlySection.textContent, 'Cue action confirmation')).toBe(1)
+  })
+
   it('shows the caught-up empty state only when neither decisions nor other NeedsYou items remain', async () => {
     hermes = controllableAdapter('hermes', [])
     muse = controllableAdapter('meta-muse', [])
