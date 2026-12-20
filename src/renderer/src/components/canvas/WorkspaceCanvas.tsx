@@ -13,6 +13,8 @@ import { ArtifactsGallery } from './ArtifactsGallery'
 import { NeedsYouCard } from './NeedsYouCard'
 import { WorkingNowCard } from './WorkingNowCard'
 import { useWorkspaceApprovals } from './useWorkspaceApprovals'
+import { LiveRunsPanel } from '@/components/workspace/LiveRunsPanel'
+import { QuotaOverviewStrip } from '@/components/workspace/QuotaOverviewStrip'
 import { useBotStore } from '@/store/botStore'
 import { usePrefsStore } from '@/store/prefsStore'
 import { useRooms } from '@/rooms/roomStore'
@@ -379,6 +381,8 @@ export function WorkspaceCanvas() {
               </section>
 
               <div className="flex min-w-0 flex-col gap-5">
+                <LiveRunsPanel approvals={approvals} />
+
                 <section className="flex min-w-0 flex-col gap-2.5">
                   <div className="flex items-center gap-2 px-0.5">
                     <span className="size-2 animate-pulse rounded-full bg-status-busy" />
@@ -409,6 +413,8 @@ export function WorkspaceCanvas() {
                     </div>
                   )}
                 </section>
+
+                <QuotaOverviewStrip />
 
                 <AccountsHealthCard accounts={accounts} workingCount={summary.workingCount} />
               </div>
