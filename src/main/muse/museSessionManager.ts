@@ -1410,6 +1410,7 @@ export class MuseSessionManager {
       session.hookInstall = undefined
       session.approvalRead = undefined
       session.quotaRead = undefined
+      session.quotaReadChunkHead = undefined
       session.status.ready = false
       session.status.phase = 'connecting'
       session.status.phaseDetail = undefined

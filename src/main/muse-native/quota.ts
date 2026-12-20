@@ -326,12 +326,15 @@ function extractPercentUsed(usage: Record<string, unknown>): { percentUsed: numb
   const fraction = num(usage['usageFraction'] ?? usage['usage_fraction'] ?? usage['usedFraction'] ?? usage['used_fraction'])
   if (fraction !== null) return { percentUsed: fraction * 100, metered: true }
 
+  const used = num(usage['used'] ?? usage['usedTokens'] ?? usage['used_tokens'])
+  const limit = num(usage['limit'] ?? usage['total'] ?? usage['quota'] ?? usage['allowance'])
+  if (used !== null && limit !== null && limit > 0) return { percentUsed: (used / limit) * 100, metered: true }
+
   const remainingPct = num(
     usage['percentRemaining'] ??
       usage['percent_remaining'] ??
       usage['remainingPercent'] ??
-      usage['remaining_percent'] ??
-      usage['remaining']
+      usage['remaining_percent']
   )
   if (remainingPct !== null) return { percentUsed: 100 - remainingPct, metered: true }
 
@@ -340,9 +343,12 @@ function extractPercentUsed(usage: Record<string, unknown>): { percentUsed: numb
   )
   if (remainingRatio !== null) return { percentUsed: 100 - remainingRatio * 100, metered: true }
 
-  const used = num(usage['used'] ?? usage['usedTokens'] ?? usage['used_tokens'])
-  const limit = num(usage['limit'] ?? usage['total'] ?? usage['quota'] ?? usage['allowance'])
-  if (used !== null && limit !== null && limit > 0) return { percentUsed: (used / limit) * 100, metered: true }
+  const remaining = num(usage['remaining'])
+  if (remaining !== null) {
+    if (limit !== null && limit > 0) return { percentUsed: ((limit - remaining) / limit) * 100, metered: true }
+    if (remaining > 0 && remaining < 1) return { percentUsed: 100 - remaining * 100, metered: true }
+    if (remaining >= 0 && remaining <= 100) return { percentUsed: 100 - remaining, metered: true }
+  }
 
   return { percentUsed: 0, metered: false }
 }
@@ -358,7 +364,9 @@ export function normalizeSubscription(raw: unknown): MuseSubscription | null {
   const { percentUsed, metered } = extractPercentUsed(usage)
   const state = unlimited || rawState === 'UNLIMITED'
     ? 'UNLIMITED'
-    : rawState || (metered ? 'METERED' : 'UNKNOWN')
+    : metered
+      ? 'METERED'
+      : 'UNKNOWN'
   const resetsAt = normalizeResetSeconds(
     usage['resetsAt'] ??
       usage['resets_at'] ??
@@ -403,11 +411,17 @@ export function normalizeSubscription(raw: unknown): MuseSubscription | null {
 
 const ACTION_NAME_PATTERN =
   '(?:(?:fetch|get|load|read|query)(?:Account|Billing|Plan|User|Viewer)?(?:Subscription|Usage|Quota)(?:Summary|Status|Details|Info)?Action|fetchSubscription|getSubscription)'
+const CANONICAL_ACTION_NAME_PATTERN =
+  '(?:fetchSubscriptionAction|getSubscriptionAction|fetchUsageAction|getUsageAction)'
 const HEX_ID_PATTERN = '(?<![0-9a-fA-F])[0-9a-f]{32,64}(?![0-9a-fA-F])'
 const ACTION_ARG_PATTERN = '(?:[0-9a-f]{32,64}(?![0-9a-fA-F])|[A-Za-z0-9_-]{16,128})'
 const EXACT_ACTION_RE = new RegExp(
   `(?:createServerReference|registerServerReference|\\.\\w+)\\)?\\(\\s*["'](${ACTION_ARG_PATTERN})["'][\\s\\S]{0,320}?["']${ACTION_NAME_PATTERN}["']|["']${ACTION_NAME_PATTERN}["'][\\s\\S]{0,320}?(?:createServerReference|registerServerReference|\\.\\w+)\\)?\\(\\s*["'](${ACTION_ARG_PATTERN})["']`,
   'gi'
+)
+const CANONICAL_EXACT_ACTION_RE = new RegExp(
+  `(?:createServerReference|registerServerReference|\\.\\w+)\\)?\\(\\s*["'](?:${ACTION_ARG_PATTERN})["'][\\s\\S]{0,320}?["']${CANONICAL_ACTION_NAME_PATTERN}["']|["']${CANONICAL_ACTION_NAME_PATTERN}["'][\\s\\S]{0,320}?(?:createServerReference|registerServerReference|\\.\\w+)\\)?\\(\\s*["'](?:${ACTION_ARG_PATTERN})["']`,
+  'i'
 )
 const ACTION_ID_GLOBAL_RE = /\$ACTION_ID_([A-Za-z0-9_-]{16,128})/g
 const LOOSE_FORWARD = new RegExp(`["']${ACTION_NAME_PATTERN}["'][\\s\\S]{0,200}?(${HEX_ID_PATTERN})`, 'gi')
@@ -435,7 +449,7 @@ function normalizeActionId(raw: string | undefined): string | undefined {
   return cleaned || undefined
 }
 
-export function extractActionIdCandidatesFromSource(source: string): string[] {
+function extractActionIdCandidatesByTier(source: string): { exact: string[]; loose: string[]; canonical: boolean } {
   const exact: string[] = []
   const loose: string[] = []
   const pushUnique = (list: string[], id: string | undefined) => {
@@ -446,7 +460,17 @@ export function extractActionIdCandidatesFromSource(source: string): string[] {
   for (const m of source.matchAll(ACTION_ID_GLOBAL_RE)) pushUnique(exact, m[1])
   for (const m of source.matchAll(LOOSE_FORWARD)) pushUnique(loose, m[1])
   for (const m of source.matchAll(LOOSE_REVERSE)) pushUnique(loose, m[1])
-  return [...exact, ...loose.filter((id) => !exact.includes(id))]
+  const exactSet = new Set(exact)
+  return {
+    exact,
+    loose: loose.filter((id) => !exactSet.has(id)),
+    canonical: CANONICAL_EXACT_ACTION_RE.test(source)
+  }
+}
+
+export function extractActionIdCandidatesFromSource(source: string): string[] {
+  const { exact, loose } = extractActionIdCandidatesByTier(source)
+  return [...exact, ...loose]
 }
 
 export function extractActionIdFromSource(source: string): string | null {
@@ -659,8 +683,9 @@ async function discoverSubscriptionContext(
   const seenScripts = new Set<string>()
   const scriptQueue: string[] = []
   const priorityQueue: string[] = []
-  const candidates: string[] = []
-  let hasExactCandidate = false
+  const exactCandidates: string[] = []
+  const looseCandidates: string[] = []
+  let hasCanonicalCandidate = false
   let inlineSubscription: MuseSubscription | null = null
   let deploymentId: string | undefined
   let authRejected = false
@@ -672,11 +697,19 @@ async function discoverSubscriptionContext(
   let challengeStatus = 0
   const deadline = Math.min(Date.now() + DISCOVERY_BUDGET_MS, opts.deadline ?? Infinity)
 
-  const addCandidates = (ids: readonly string[]) => {
-    for (const id of ids) {
-      if (!candidates.includes(id)) candidates.push(id)
+  const addCandidatesFromSource = (source: string): boolean => {
+    const tiered = extractActionIdCandidatesByTier(source)
+    for (const id of tiered.exact) {
+      if (!exactCandidates.includes(id)) exactCandidates.push(id)
+      const looseIdx = looseCandidates.indexOf(id)
+      if (looseIdx >= 0) looseCandidates.splice(looseIdx, 1)
     }
+    for (const id of tiered.loose) {
+      if (!exactCandidates.includes(id) && !looseCandidates.includes(id)) looseCandidates.push(id)
+    }
+    return tiered.canonical
   }
+  const orderedCandidates = (): string[] => [...exactCandidates, ...looseCandidates]
 
   const enqueueObserved = (urls: readonly string[]) => {
     for (const raw of urls) {
@@ -690,7 +723,7 @@ async function discoverSubscriptionContext(
   enqueueObserved(opts.extraChunkUrls ?? [])
 
   for (let i = 0; i < DISCOVERY_PAGE_PATHS.length; i++) {
-    if (i >= 2 && (inlineSubscription || hasExactCandidate || (authRejected && !sawAuthenticatedPage))) break
+    if (i >= 2 && (inlineSubscription || hasCanonicalCandidate || (authRejected && !sawAuthenticatedPage))) break
     signal?.throwIfAborted()
     if (Date.now() > deadline) break
     const pagePath = DISCOVERY_PAGE_PATHS[i]!
@@ -728,13 +761,9 @@ async function discoverSubscriptionContext(
       pagesOk++
       deploymentId ??= extractDeploymentId(text)
       if (!inlineSubscription) inlineSubscription = extractSubscriptionFromHtml(text)
-      addCandidates(extractActionIdCandidatesFromSource(text))
+      if (addCandidatesFromSource(text)) hasCanonicalCandidate = true
       const flight = decodeNextFlightPayload(text)
-      if (flight) addCandidates(extractActionIdCandidatesFromSource(flight))
-      EXACT_ACTION_RE.lastIndex = 0
-      if (EXACT_ACTION_RE.test(text) || (flight && (EXACT_ACTION_RE.lastIndex = 0, EXACT_ACTION_RE.test(flight)))) {
-        hasExactCandidate = true
-      }
+      if (flight && addCandidatesFromSource(flight)) hasCanonicalCandidate = true
       if (!inlineSubscription) collectChunkUrlsFromHtml(text, seenScripts, scriptQueue)
     } catch (error) {
       signal?.throwIfAborted()
@@ -744,7 +773,7 @@ async function discoverSubscriptionContext(
 
   if (authRejected && !sawAuthenticatedPage) {
     return {
-      candidates,
+      candidates: orderedCandidates(),
       deploymentId,
       inlineSubscription,
       authenticated: false,
@@ -800,16 +829,10 @@ async function discoverSubscriptionContext(
         }
       })
     )
-    let foundExact = false
+    let foundCanonical = false
     for (const item of results) {
       if (!item.js) continue
-      const ids = extractActionIdCandidatesFromSource(item.js)
-      if (ids.length > 0) {
-        EXACT_ACTION_RE.lastIndex = 0
-        const hasExact = EXACT_ACTION_RE.test(item.js)
-        addCandidates(ids)
-        if (hasExact) foundExact = true
-      }
+      if (addCandidatesFromSource(item.js)) foundCanonical = true
       if (SUBSCRIPTION_HINT_RE.test(item.js)) {
         const nested: string[] = []
         collectNestedChunkUrls(item.js, seenScripts, nested)
@@ -818,10 +841,10 @@ async function discoverSubscriptionContext(
         collectNestedChunkUrls(item.js, seenScripts, scriptQueue)
       }
     }
-    if (foundExact) break
+    if (foundCanonical) break
   }
   return {
-    candidates,
+    candidates: orderedCandidates(),
     deploymentId,
     inlineSubscription,
     authenticated: sawAuthenticatedPage,
@@ -859,6 +882,7 @@ async function tryRscPageSubscription(
       })
       if (!res.ok) continue
       const text = await readResponseText(res, signal)
+      if (isLoggedOutLanding(res, text)) continue
       if (!looksLikeSubscription(text)) continue
       const parsed = parseSubscriptionActionBody(text)
       if (parsed.subscription) {
@@ -961,13 +985,13 @@ async function postAction(
       const contentType = res.headers.get('content-type')?.toLowerCase() ?? ''
       lastStatus = res.status
       lastText = text
-      if (res.status >= 200 && res.status < 300 && looksLikeSubscription(text)) {
-        return { ok: true, text, status: res.status, authRejected: false, challenge: false, actionNotFound: false }
-      }
-      if (res.status >= 200 && res.status < 300 && isHtmlResponse(contentType, text) && isLoggedOutLanding(res, text)) {
+      if (res.status >= 200 && res.status < 300 && isLoggedOutLanding(res, text)) {
         authRejected = true
         authStatus ||= 401
         continue
+      }
+      if (res.status >= 200 && res.status < 300 && looksLikeSubscription(text)) {
+        return { ok: true, text, status: res.status, authRejected: false, challenge: false, actionNotFound: false }
       }
       if (res.status === 401 || res.status === 403) {
         if (isHtmlResponse(contentType, text)) {

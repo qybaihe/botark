@@ -475,3 +475,159 @@ describe('Muse quota resilience regressions (Issue #221)', () => {
     expect(postSawSignal).toBe(true)
   })
 })
+
+describe('Muse quota PR #225 review regressions', () => {
+  it('orders used/limit before remaining and disambiguates bare remaining ratios vs token counts', () => {
+    const tokenCounts = normalizeSubscription({
+      tier: { tierId: 'pro' },
+      usage: { used: 120000000, limit: 160000000, remaining: 40000000 }
+    })
+    expect(tokenCounts?.usage.percentUsed).toBe(75)
+    expect(tokenCounts?.usage.state).toBe('METERED')
+
+    const fromLimitRemaining = normalizeSubscription({
+      tier: { tierId: 'pro' },
+      usage: { limit: 160000000, remaining: 40000000 }
+    })
+    expect(fromLimitRemaining?.usage.percentUsed).toBe(75)
+    expect(fromLimitRemaining?.usage.state).toBe('METERED')
+
+    const fractionalRemaining = normalizeSubscription({
+      tier: { tierId: 'pro' },
+      usage: { remaining: 0.25 }
+    })
+    expect(fractionalRemaining?.usage.percentUsed).toBe(75)
+    expect(fractionalRemaining?.usage.state).toBe('METERED')
+
+    const rawTokensOnly = normalizeSubscription({
+      tier: { tierId: 'pro' },
+      usage: { remaining: 5000000 }
+    })
+    expect(rawTokensOnly?.usage.state).toBe('UNKNOWN')
+    expect(rawTokensOnly?.usage.percentUsed).toBe(0)
+
+    expect(
+      normalizeSubscription({ tier: { tierId: 'pro' }, usage: { percentUsed: 10, used: 120, limit: 160 } })?.usage.percentUsed
+    ).toBe(10)
+    expect(
+      normalizeSubscription({ tier: { tierId: 'pro' }, usage: { remainingPercent: 20, remainingRatio: 0.5 } })?.usage.percentUsed
+    ).toBe(80)
+    expect(normalizeSubscription({ tier: { tierId: 'pro' }, usage: { remainingRatio: 0.25 } })?.usage.percentUsed).toBe(75)
+  })
+
+  it('does not stop page or chunk discovery early on non-canonical getSubscriptionStatusAction matches', async () => {
+    const statusOnlyId = '5'.repeat(42)
+    const liveId = 'e7'.repeat(21)
+    const requested: string[] = []
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        const id = new Headers(init.headers).get('Next-Action')
+        return id === liveId ? new Response(subscription) : new Response('', { status: 404 })
+      }
+      requested.push(url)
+      if (url === 'https://muse.ai/settings') {
+        return new Response(
+          `<html><script>(0,e.createServerReference)("${statusOnlyId}",e.callServer,void 0,e.findSourceMapURL,"getSubscriptionStatusAction")</script><script src="/_next/static/immutable/chunks/settings-shell.js"></script></html>`,
+          { headers: { 'content-type': 'text/html' } }
+        )
+      }
+      if (url === 'https://muse.ai/') {
+        return new Response('<html><body>app shell</body></html>', { headers: { 'content-type': 'text/html' } })
+      }
+      if (url === 'https://muse.ai/settings/usage') {
+        return new Response('<html><script src="/_next/static/immutable/chunks/settings-usage.js"></script></html>', {
+          headers: { 'content-type': 'text/html' }
+        })
+      }
+      if (url === 'https://muse.ai/_next/static/immutable/chunks/settings-shell.js') {
+        return new Response(
+          `const lazy = "static/immutable/chunks/settings-usage.js"; (0,e.createServerReference)("${statusOnlyId}",e.callServer,void 0,e.findSourceMapURL,"getSubscriptionStatusAction");`
+        )
+      }
+      if (url === 'https://muse.ai/_next/static/immutable/chunks/settings-usage.js') {
+        return new Response(
+          `(0,s.createServerReference)("${liveId}",s.callServer,void 0,s.findSourceMapURL,"fetchSubscriptionAction")`
+        )
+      }
+      return new Response('', { status: 404 })
+    })
+
+    const snap = await fetchSubscription(fetch, { accountId: 'noncanonical-early-stop' })
+    expect(snap.success).toBe(true)
+    expect(snap.subscription?.tier.tierId).toBe('free')
+    expect(requested).toContain('https://muse.ai/_next/static/immutable/chunks/settings-usage.js')
+  })
+
+  it('probes exact createServerReference IDs from lazy chunks before loose HTML hex hashes within the probe cap', async () => {
+    const liveId = 'f8'.repeat(21)
+    const looseHashes = Array.from({ length: 18 }, (_, i) => (i + 1).toString(16).padStart(2, '0').repeat(20))
+    const probed: string[] = []
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        const id = new Headers(init.headers).get('Next-Action') ?? ''
+        probed.push(id)
+        return id === liveId ? new Response(subscription) : new Response('', { status: 404 })
+      }
+      if (url === 'https://muse.ai/') {
+        const noise = looseHashes.map((hash) => `/* "fetchSubscriptionAction" -> "${hash}" */`).join('\n')
+        return new Response(
+          `<html>${noise}<script src="/_next/static/immutable/chunks/app.js"></script></html>`,
+          { headers: { 'content-type': 'text/html' } }
+        )
+      }
+      if (url === 'https://muse.ai/_next/static/immutable/chunks/app.js') {
+        return new Response('/* settings_usage */ const lazy = "static/immutable/chunks/usage-lazy.js";')
+      }
+      if (url === 'https://muse.ai/_next/static/immutable/chunks/usage-lazy.js') {
+        return new Response(
+          `(0,s.createServerReference)("${liveId}",s.callServer,void 0,s.findSourceMapURL,"getAccountUsageAction")`
+        )
+      }
+      return new Response('', { status: 404 })
+    })
+
+    const snap = await fetchSubscription(fetch, { accountId: 'exact-before-loose-cap' })
+    expect(snap.success).toBe(true)
+    const uniqueProbed = [...new Set(probed)]
+    expect(uniqueProbed[1]).toBe(liveId)
+    expect(uniqueProbed.length).toBeLessThanOrEqual(17)
+  })
+
+  it('normalizes non-canonical usage state/type to METERED when numeric usage is present and UNKNOWN otherwise', () => {
+    expect(
+      normalizeSubscription({ tier: { tierId: 'pro' }, usage: { state: 'ACTIVE', percentUsed: 42 } })?.usage.state
+    ).toBe('METERED')
+    expect(
+      normalizeSubscription({ tier: { tierId: 'pro' }, usage: { type: 'credits', used: 30, limit: 100 } })?.usage.state
+    ).toBe('METERED')
+    expect(normalizeSubscription({ tier: { tierId: 'free' }, usage: { state: 'ACTIVE' } })?.usage.state).toBe('UNKNOWN')
+    expect(normalizeSubscription({ tier: { tierId: 'pro' }, usage: { state: 'UNLIMITED' } })?.usage.state).toBe('UNLIMITED')
+  })
+
+  it('checks logged-out landing pages before subscription-looking payloads in postAction and RSC fallback', async () => {
+    const loggedOutWithSubscriptionText = (body: string) =>
+      new Response(
+        `<!DOCTYPE html><html><body><div aria-label="Muse landing page"></div><script>\n${body}\n</script></body></html>`,
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'x-matched-path': '/oidc/logged-out' } }
+      )
+    const marketingRow = '1:{"success":true,"subscription":{"tier":{"tierId":"marketing","name":"Preview"},"usage":{"state":"METERED","percentUsed":3}}}'
+
+    const postFetch = vi.fn(async () => loggedOutWithSubscriptionText(marketingRow))
+    await expect(fetchSubscription(postFetch, { accountId: 'post-landing-precedence', rediscover: false })).rejects.toMatchObject({
+      code: 'signed_out'
+    })
+
+    const rscFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return new Response('', { status: 404 })
+      const headers = new Headers(init?.headers)
+      if (headers.get('RSC') === '1') return loggedOutWithSubscriptionText(marketingRow)
+      if (_url === 'https://muse.ai/') {
+        return new Response('<html><body>app shell</body></html>', { headers: { 'content-type': 'text/html' } })
+      }
+      return new Response('', { status: 404 })
+    })
+    await expect(fetchSubscription(rscFetch, { accountId: 'rsc-landing-precedence' })).rejects.toMatchObject({
+      code: 'action_not_found'
+    })
+  })
+})
