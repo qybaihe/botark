@@ -24,7 +24,7 @@ import {
   mergeGeminiWebCookies,
   parseGeminiWebConversation,
   parseGeminiWebConversations,
-  parseJsLiteral
+  parseJsLiteral,
 } from './geminiWebProtocol'
 
 function encodeBatchexecuteChunk(rows: unknown[]): string {
@@ -604,3 +604,4 @@ describe('candidate timestamp plausibility', () => {
     expect(assistant?.createdAt).toBe(1700000002000)
   })
 })
+

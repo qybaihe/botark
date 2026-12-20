@@ -2385,5 +2385,19 @@ export const ES: Record<string, string> = {
   "This folder remembers: always publish": "Esta carpeta recuerda: publicar siempre",
   "This folder remembers: always don’t publish": "Esta carpeta recuerda: no publicar nunca",
   "Forgot the saved portal choice; you will be asked again": "Se olvidó la elección guardada del portal; se volverá a preguntar",
-  "Reset": "Restablecer"
+  "Reset": "Restablecer",
+  "Gemini Web supports up to 10 images per message": "Gemini Web admite hasta 10 imágenes por mensaje",
+  "Image attachment \"{0}\" is empty and cannot be uploaded": "La imagen adjunta «{0}» está vacía y no se puede subir",
+  "Image \"{0}\" exceeds the Gemini Web 20 MB upload limit": "La imagen «{0}» supera el límite de subida de 20 MB de Gemini Web",
+  "Image exceeds the Gemini Web 20 MB upload limit": "La imagen supera el límite de subida de 20 MB de Gemini Web",
+  "Gemini Web currently supports image attachments only (PNG, JPEG, WebP, GIF); \"{0}\" is not supported": "Gemini Web solo admite imágenes adjuntas (PNG, JPEG, WebP, GIF); «{0}» no es compatible",
+  "Gemini Web currently supports image attachments only (PNG, JPEG, WebP, GIF)": "Gemini Web solo admite imágenes adjuntas (PNG, JPEG, WebP, GIF)",
+  "Gemini Web rejected the image upload (HTTP {0}). Sign in again.": "Gemini Web rechazó la subida de la imagen (HTTP {0}). Inicia sesión de nuevo.",
+  "Gemini Web is rate limiting image uploads (HTTP 429). Try again shortly.": "Gemini Web está limitando las subidas de imágenes (HTTP 429). Inténtalo de nuevo en unos instantes.",
+  "Gemini Web image upload failed (HTTP {0})": "Error al subir la imagen a Gemini Web (HTTP {0})",
+  "Gemini Web image upload timed out. Check your network or account proxy and try again.": "La subida de la imagen a Gemini Web agotó el tiempo de espera. Revisa la red o el proxy de la cuenta e inténtalo de nuevo.",
+  "Gemini Web image upload failed: {0}": "Error al subir la imagen a Gemini Web: {0}",
+  "Gemini Web image upload did not return a valid file reference": "La subida de la imagen a Gemini Web no devolvió una referencia de archivo válida",
+  "Gemini Web image upload returned a disallowed upload URL": "La subida de la imagen a Gemini Web devolvió una URL de subida no permitida",
+  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web solo admite imágenes PNG, JPEG, WebP y GIF"
 }

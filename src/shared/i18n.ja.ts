@@ -2512,5 +2512,19 @@ export const JA: Record<string, string> = {
   "This folder remembers: always publish": "このフォルダは「常に公開」と記憶しています",
   "This folder remembers: always don’t publish": "このフォルダは「常に公開しない」と記憶しています",
   "Forgot the saved portal choice; you will be asked again": "保存されたポータルの選択を消去しました。次回は再び確認します",
-  "Reset": "リセット"
+  "Reset": "リセット",
+  "Gemini Web supports up to 10 images per message": "Gemini Web では 1 件のメッセージにつき画像は 10 枚までです",
+  "Image attachment \"{0}\" is empty and cannot be uploaded": "画像添付「{0}」が空のためアップロードできません",
+  "Image \"{0}\" exceeds the Gemini Web 20 MB upload limit": "画像「{0}」は Gemini Web のアップロード上限（20 MB）を超えています",
+  "Image exceeds the Gemini Web 20 MB upload limit": "画像が Gemini Web のアップロード上限（20 MB）を超えています",
+  "Gemini Web currently supports image attachments only (PNG, JPEG, WebP, GIF); \"{0}\" is not supported": "Gemini Web は現在画像添付（PNG、JPEG、WebP、GIF）のみ対応しており、「{0}」は利用できません",
+  "Gemini Web currently supports image attachments only (PNG, JPEG, WebP, GIF)": "Gemini Web は現在画像添付（PNG、JPEG、WebP、GIF）のみ対応しています",
+  "Gemini Web rejected the image upload (HTTP {0}). Sign in again.": "Gemini Web が画像のアップロードを拒否しました（HTTP {0}）。再度ログインしてください。",
+  "Gemini Web is rate limiting image uploads (HTTP 429). Try again shortly.": "Gemini Web で画像アップロードが制限されています（HTTP 429）。しばらくしてから再試行してください。",
+  "Gemini Web image upload failed (HTTP {0})": "Gemini Web の画像アップロードに失敗しました（HTTP {0}）",
+  "Gemini Web image upload timed out. Check your network or account proxy and try again.": "Gemini Web の画像アップロードがタイムアウトしました。ネットワークまたはアカウントのプロキシを確認して再試行してください。",
+  "Gemini Web image upload failed: {0}": "Gemini Web の画像アップロードに失敗しました：{0}",
+  "Gemini Web image upload did not return a valid file reference": "Gemini Web の画像アップロードから有効なファイル参照が返されませんでした",
+  "Gemini Web image upload returned a disallowed upload URL": "Gemini Web の画像アップロードが許可されていないアップロード URL を返しました",
+  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web で送信できるのは PNG、JPEG、WebP、GIF 画像のみです"
 }

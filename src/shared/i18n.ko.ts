@@ -2514,5 +2514,19 @@ export const KO: Record<string, string> = {
   "This folder remembers: always publish": "이 폴더는 항상 게시로 기억돼요",
   "This folder remembers: always don’t publish": "이 폴더는 항상 게시 안 함으로 기억돼요",
   "Forgot the saved portal choice; you will be asked again": "저장된 포털 선택을 지웠어요. 다음에는 다시 물어봐요",
-  "Reset": "재설정"
+  "Reset": "재설정",
+  "Gemini Web supports up to 10 images per message": "Gemini Web은 메시지당 이미지를 최대 10장까지 볼 수 있어요",
+  "Image attachment \"{0}\" is empty and cannot be uploaded": "이미지 첨부 파일 \"{0}\"이(가) 비어 있어 업로드할 수 없어요",
+  "Image \"{0}\" exceeds the Gemini Web 20 MB upload limit": "이미지 \"{0}\"이(가) Gemini Web 업로드 한도(20 MB)를 초과해요",
+  "Image exceeds the Gemini Web 20 MB upload limit": "이미지가 Gemini Web 업로드 한도(20 MB)를 초과해요",
+  "Gemini Web currently supports image attachments only (PNG, JPEG, WebP, GIF); \"{0}\" is not supported": "Gemini Web은 현재 이미지 첨부(PNG, JPEG, WebP, GIF)만 지원하며 \"{0}\"은(는) 지원하지 않아요",
+  "Gemini Web currently supports image attachments only (PNG, JPEG, WebP, GIF)": "Gemini Web은 현재 이미지 첨부(PNG, JPEG, WebP, GIF)만 지원해요",
+  "Gemini Web rejected the image upload (HTTP {0}). Sign in again.": "Gemini Web이 이미지 업로드를 거부했어요(HTTP {0}). 다시 로그인해 주세요.",
+  "Gemini Web is rate limiting image uploads (HTTP 429). Try again shortly.": "Gemini Web 이미지 업로드 요청이 너무 많아요(HTTP 429). 잠시 후 다시 시도해 주세요.",
+  "Gemini Web image upload failed (HTTP {0})": "Gemini Web 이미지 업로드에 실패했어요(HTTP {0})",
+  "Gemini Web image upload timed out. Check your network or account proxy and try again.": "Gemini Web 이미지 업로드 시간이 초과됐어요. 네트워크나 계정 프록시를 확인한 후 다시 시도해 주세요.",
+  "Gemini Web image upload failed: {0}": "Gemini Web 이미지 업로드에 실패했어요: {0}",
+  "Gemini Web image upload did not return a valid file reference": "Gemini Web 이미지 업로드가 유효한 파일 참조를 반환하지 않았어요",
+  "Gemini Web image upload returned a disallowed upload URL": "Gemini Web 이미지 업로드가 허용되지 않은 업로드 URL을 반환했어요",
+  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web은 PNG, JPEG, WebP, GIF 이미지만 지원해요"
 }

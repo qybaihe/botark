@@ -163,6 +163,103 @@ describe('attachment drafts', () => {
     await draft.add([new File(['b'], 'next.txt')])
     expect(draft.forSend()).toMatchObject([{ name: 'slow.txt', dataBase64: 'YQ==' }, { name: 'next.txt', dataBase64: 'Yg==' }])
   })
+
+  it('accepts PNG, JPEG, WebP, and GIF images on Gemini Web', async () => {
+    const draft = createAttachmentDraft(() => undefined, undefined, [], () => 'gemini-web')
+    await draft.add([
+      new File(['png'], 'a.png', { type: 'image/png' }),
+      new File(['jpg'], 'b.jpg', { type: 'image/jpeg' }),
+      new File(['webp'], 'c.webp', { type: 'image/webp' }),
+      new File(['gif'], 'd.gif', { type: 'image/gif' })
+    ])
+    expect(draft.forSend()).toMatchObject([
+      { name: 'a.png', mimeType: 'image/png', dataBase64: 'cG5n' },
+      { name: 'b.jpg', mimeType: 'image/jpeg', dataBase64: 'anBn' },
+      { name: 'c.webp', mimeType: 'image/webp', dataBase64: 'd2VicA==' },
+      { name: 'd.gif', mimeType: 'image/gif', dataBase64: 'Z2lm' }
+    ])
+  })
+
+  it('rejects non-image files on Gemini Web without reading bytes and localizes the chip reason', async () => {
+    const originalLocale = usePrefsStore.getState().locale
+    usePrefsStore.setState({ locale: 'en' })
+    try {
+      const changed = vi.fn()
+      const draft = createAttachmentDraft(changed, undefined, [], () => 'gemini-web')
+      const pdf = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' })
+      const txt = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+      const svg = new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' })
+      const spies = [pdf, txt, svg].map((f) => vi.spyOn(f, 'arrayBuffer'))
+
+      await draft.add([pdf, txt, svg])
+
+      expect(spies.every((spy) => !spy.mock.calls.length)).toBe(true)
+      const entries = changed.mock.lastCall![0]
+      expect(entries.map((e: { status: string; reason?: string }) => [e.status, e.reason])).toEqual([
+        ['unsupported', 'gemini-web-type'],
+        ['unsupported', 'gemini-web-type'],
+        ['unsupported', 'gemini-web-type']
+      ])
+      expect(draft.forSend()).toBeNull()
+      expect(attachmentDraftModule.formatUnsupportedAttachmentReason('gemini-web-type')).toBe(
+        'Gemini Web supports PNG, JPEG, WebP, and GIF images only'
+      )
+      usePrefsStore.setState({ locale: 'zh' })
+      expect(attachmentDraftModule.formatUnsupportedAttachmentReason('gemini-web-type')).toBe(
+        'Gemini 网页版仅支持 PNG、JPEG、WebP、GIF 图片'
+      )
+    } finally {
+      usePrefsStore.setState({ locale: originalLocale })
+    }
+  })
+
+  it('enforces Gemini Web 20 MB image size limit and 10-image count limit, promoting queued images on removal', async () => {
+    const changed = vi.fn()
+    const draft = createAttachmentDraft(changed, undefined, [], () => 'gemini-web')
+    const huge = new File(['x'], 'huge.png', { type: 'image/png' })
+    vi.spyOn(huge, 'size', 'get').mockReturnValue(20 * 1024 * 1024 + 1)
+    const images = Array.from({ length: 11 }, (_, i) => new File(['img'], `img-${i}.png`, { type: 'image/png' }))
+
+    await draft.add([huge, ...images])
+
+    const entries = changed.mock.lastCall![0]
+    expect(entries[0]).toMatchObject({ status: 'too-large' })
+    expect(entries.slice(1, 11).every((e: { status: string }) => e.status === 'ready')).toBe(true)
+    expect(entries[11]).toMatchObject({ status: 'unsupported', reason: 'gemini-web-count' })
+    expect(draft.forSend()).toBeNull()
+
+    draft.remove(entries[0].file.id)
+    draft.remove(entries[1].file.id)
+    await draft.revalidate()
+    expect(draft.forSend()).toHaveLength(10)
+    expect(draft.forSend()?.at(-1)?.name).toBe('img-10.png')
+  })
+
+  it('revalidates staged attachments when the platform changes while keeping Orca unsupported', async () => {
+    let platform: 'meta-muse' | 'gemini-web' | 'orca' = 'meta-muse'
+    const changed = vi.fn()
+    const draft = createAttachmentDraft(
+      changed,
+      () => (platform === 'orca' ? 'orca' : undefined),
+      [],
+      () => platform
+    )
+    await draft.add([
+      new File(['pdf'], 'spec.pdf', { type: 'application/pdf' }),
+      new File(['png'], 'pic.png', { type: 'image/png' })
+    ])
+    expect(draft.forSend()).toHaveLength(2)
+
+    platform = 'gemini-web'
+    await draft.revalidate()
+    expect(changed.mock.lastCall![0][0]).toMatchObject({ status: 'unsupported', reason: 'gemini-web-type' })
+    expect(draft.forSend()).toBeNull()
+
+    platform = 'orca'
+    await draft.revalidate()
+    expect(changed.mock.lastCall![0].every((e: { status: string; reason?: string }) => e.status === 'unsupported' && e.reason === 'orca')).toBe(true)
+    expect(draft.forSend()).toBeNull()
+  })
 })
 
 describe('Markdown inline parsing', () => {

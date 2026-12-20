@@ -2514,5 +2514,19 @@ export const CA: Record<string, string> = {
   "• You must confirm each write.\n": "• Has de confirmar cada escriptura.\n",
   "• {0}: {1}": "• {0}: {1}",
   "• “Always publish / Always don’t publish” is remembered only for this folder; reset it in Workspace Tools. It is cleared when the folder is changed or unbound.\n": "• «Publicar sempre / No publicar mai» es recorda només per a aquesta carpeta; restableix-ho en Eines de l'espai de treball. S'esborra en canviar de carpeta o desvincular-la.\n",
-  "⚠️ **Grok Bot stopped ({0})**: {1}": "⚠️ ***Grok Bot detingut ({0})**: {1}"
+  "⚠️ **Grok Bot stopped ({0})**: {1}": "⚠️ ***Grok Bot detingut ({0})**: {1}",
+  "Gemini Web supports up to 10 images per message": "Gemini Web admet fins a 10 imatges per missatge",
+  "Image attachment \"{0}\" is empty and cannot be uploaded": "La imatge adjunta «{0}» és buida i no es pot pujar",
+  "Image \"{0}\" exceeds the Gemini Web 20 MB upload limit": "La imatge «{0}» supera el límit de pujada de 20 MB de Gemini Web",
+  "Image exceeds the Gemini Web 20 MB upload limit": "La imatge supera el límit de pujada de 20 MB de Gemini Web",
+  "Gemini Web currently supports image attachments only (PNG, JPEG, WebP, GIF); \"{0}\" is not supported": "Gemini Web actualment només admet imatges adjuntes (PNG, JPEG, WebP, GIF); «{0}» no és compatible",
+  "Gemini Web currently supports image attachments only (PNG, JPEG, WebP, GIF)": "Gemini Web actualment només admet imatges adjuntes (PNG, JPEG, WebP, GIF)",
+  "Gemini Web rejected the image upload (HTTP {0}). Sign in again.": "Gemini Web ha rebutjat la pujada de la imatge (HTTP {0}). Inicia la sessió de nou.",
+  "Gemini Web is rate limiting image uploads (HTTP 429). Try again shortly.": "Gemini Web està limitant les pujades d'imatges (HTTP 429). Torna-ho a provar d'aquí a una estona.",
+  "Gemini Web image upload failed (HTTP {0})": "Ha fallat la pujada de la imatge a Gemini Web (HTTP {0})",
+  "Gemini Web image upload timed out. Check your network or account proxy and try again.": "La pujada de la imatge a Gemini Web ha esgotat el temps d'espera. Comprova la xarxa o el servidor intermediari del compte i torna-ho a provar.",
+  "Gemini Web image upload failed: {0}": "Ha fallat la pujada de la imatge a Gemini Web: {0}",
+  "Gemini Web image upload did not return a valid file reference": "La pujada de la imatge a Gemini Web no ha retornat cap referència de fitxer vàlida",
+  "Gemini Web image upload returned a disallowed upload URL": "La pujada de la imatge a Gemini Web ha retornat un URL de pujada no permès",
+  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web només admet imatges PNG, JPEG, WebP i GIF"
 }

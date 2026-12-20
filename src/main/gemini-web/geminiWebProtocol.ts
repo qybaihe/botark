@@ -18,13 +18,15 @@ import {
   googleAuthUserFromUrl,
   mergeGoogleCookies
 } from '../googleFirstPartyAuth'
+import { buildGeminiWebAttachmentTuple, type GeminiWebAttachmentRef } from './geminiWebAttachments'
+
+export * from './geminiWebAttachments'
 
 export const GEMINI_WEB_ORIGIN = 'https://gemini.google.com'
 export const GEMINI_WEB_APP_PATH = '/app'
 export const GEMINI_WEB_APP_URL = `${GEMINI_WEB_ORIGIN}${GEMINI_WEB_APP_PATH}`
 export const GEMINI_WEB_BATCH_EXECUTE_PATH = '/_/BardChatUi/data/batchexecute'
 export const GEMINI_WEB_STREAM_GENERATE_PATH = '/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate'
-
 export const GEMINI_WEB_COOKIE_ORIGINS = [
   'https://accounts.google.com',
   'https://www.google.com',
@@ -578,6 +580,7 @@ export function buildStreamGenerateBody(
 
 export function buildStreamGeneratePayload(opts: {
   text: string
+  attachments?: ReadonlyArray<Pick<GeminiWebAttachmentRef, 'fileId'>>
   conversationId?: string
   responseId?: string
   candidateId?: string
@@ -586,7 +589,7 @@ export function buildStreamGeneratePayload(opts: {
   clientTurnId?: string
 }): unknown[] {
   const inner: unknown[] = new Array(69).fill(null)
-  inner[0] = [opts.text, 0, null, null, null, null, 0]
+  inner[0] = [opts.text, 0, null, buildGeminiWebAttachmentTuple(opts.attachments), null, null, 0]
   inner[1] = [opts.language || 'en']
   inner[2] = [
     opts.conversationId || '',
