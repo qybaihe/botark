@@ -174,6 +174,8 @@ export interface MobileSyncedDecisionOption {
   decision?: string
   scope?: string
   opensUrl?: string
+  labelVariant?: string
+  serviceName?: string
 }
 
 export interface MobileSyncedDecision {

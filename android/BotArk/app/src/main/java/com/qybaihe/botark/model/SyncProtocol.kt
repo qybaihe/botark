@@ -208,7 +208,9 @@ data class SyncedDecisionOption(
     val style: String? = null,
     val decision: String? = null,
     val scope: String? = null,
-    val opensUrl: String? = null
+    val opensUrl: String? = null,
+    val labelVariant: String? = null,
+    val serviceName: String? = null
 ) {
     val displayLabel: String
         get() {
@@ -217,9 +219,12 @@ data class SyncedDecisionOption(
                 "allow_once", "approve" -> if (label != "Allow once") label else "允许一次"
                 "allow_session" -> if (label != "Allow for this task") label else "本次任务允许"
                 "allow_always" -> when {
-                    scope == "entity" && label == "Always allow for this item" -> "始终允许此项目"
-                    scope == "connector_all_actions" && label == "Always allow all connector actions" -> "始终允许所有连接器操作"
-                    scope == "destination_domain" && label == "Always allow this site" -> "始终允许此网站"
+                    labelVariant == "uploads" || label == "Always allow uploads to this site" -> "始终允许上传到此网站"
+                    labelVariant == "site" || (scope == "destination_domain" && label == "Always allow this site") -> "始终允许此网站"
+                    labelVariant == "item" || (scope == "entity" && label == "Always allow for this item") -> "始终允许此项目"
+                    labelVariant == "connector_service" && !serviceName.isNullOrBlank() -> "始终允许所有 $serviceName 操作"
+                    labelVariant == "connector_all" || (scope == "connector_all_actions" && label == "Always allow all connector actions") -> "始终允许所有连接器操作"
+                    labelVariant == "always" -> "始终允许"
                     label != "Always allow" -> label
                     else -> "始终允许"
                 }

@@ -5,10 +5,16 @@ import { usePrefsStore, type Locale } from '@/store/prefsStore'
 import {
   buildDecisionInboxRows,
   EMPTY_DECISION_INBOX_STATE,
+  mapMuseSentinelApprovalToDecision,
   reduceDecisionInboxState,
   type DecisionItem
 } from '@/workspace/decisionsModel'
-import { DecisionInbox, DecisionOptionButtons, handleDecisionOptionListKeyDown } from './DecisionInbox'
+import {
+  DecisionInbox,
+  DecisionOptionButtons,
+  handleDecisionOptionListKeyDown,
+  WorkspaceDecisionInbox
+} from './DecisionInbox'
 
 const originalLocale = usePrefsStore.getState().locale
 const NOW = 1_800_000_060_000
@@ -196,5 +202,98 @@ describe('DecisionInbox harness', () => {
     const html = renderToStaticMarkup(submittingTree)
     expect(html).toContain('Sending…')
     expect(html.match(/disabled=""/g)?.length).toBe(3)
+  })
+
+  it('localizes upload-site, connector-service, recipient, and destination allow_always variants', () => {
+    const uploadItem = mapMuseSentinelApprovalToDecision(
+      { accountId: 'acc_m1', platformId: 'meta-muse' },
+      {
+        id: 'appr_upload',
+        status: 'pending',
+        title: 'Upload file?',
+        approvalType: 'outgoing_media',
+        host: 'github.com',
+        decisionOptionDetails: [{ kind: 'allow_always', scope: 'destination_domain' }, { kind: 'deny' }]
+      },
+      NOW
+    )!
+    const serviceItem = mapMuseSentinelApprovalToDecision(
+      { accountId: 'acc_m1', platformId: 'meta-muse' },
+      {
+        id: 'appr_connector',
+        status: 'pending',
+        title: 'Use GitHub?',
+        approvalType: 'connector',
+        decisionOptionDetails: [
+          { kind: 'allow_always', scope: 'connector_all_actions' },
+          { kind: 'allow_always', scope: 'recipient' },
+          { kind: 'allow_always', scope: 'destination' }
+        ],
+        raw: { display: { display_name: 'GitHub' } }
+      },
+      NOW
+    )!
+    expect(uploadItem.options[0]?.label).toBe('Always allow uploads to this site')
+    expect(serviceItem.options[0]?.label).toBe('Always allow all GitHub actions')
+
+    usePrefsStore.setState({ locale: 'zh' })
+    const zhUpload = renderToStaticMarkup(
+      createElement(DecisionInbox, {
+        items: [uploadItem],
+        onDecide: async () => ({ ok: true as const, status: 'resolved' as const, optionId: 'x' }),
+        now: NOW
+      })
+    )
+    expect(zhUpload).toContain('始终允许上传到此网站')
+    expect(zhUpload).not.toContain('Always allow uploads to this site')
+
+    const zhService = renderToStaticMarkup(
+      createElement(DecisionInbox, {
+        items: [serviceItem],
+        onDecide: async () => ({ ok: true as const, status: 'resolved' as const, optionId: 'x' }),
+        now: NOW
+      })
+    )
+    expect(zhService).toContain('始终允许所有 GitHub 操作')
+    expect(zhService).toContain('始终允许此接收者')
+    expect(zhService).toContain('始终允许此目标')
+
+    usePrefsStore.setState({ locale: 'ja' })
+    const jaUpload = renderToStaticMarkup(
+      createElement(DecisionInbox, {
+        items: [uploadItem],
+        onDecide: async () => ({ ok: true as const, status: 'resolved' as const, optionId: 'x' }),
+        now: NOW
+      })
+    )
+    expect(jaUpload).toContain('このサイトへのアップロードを常に許可')
+  })
+
+  it('renders pre-loaded approvals and decisions passed to WorkspaceDecisionInbox without polling adapters', () => {
+    usePrefsStore.setState({ locale: 'en' })
+    const fromApprovals = renderToStaticMarkup(
+      createElement(WorkspaceDecisionInbox, {
+        approvals: [
+          {
+            accountId: 'acc_h1',
+            platformId: 'hermes',
+            botId: 'bot_h1',
+            approval: { id: 'req_1', status: 'pending', title: 'Allow command: ls', decisionOptions: ['allow_once', 'deny'] }
+          }
+        ],
+        hideWhenEmpty: false
+      })
+    )
+    expect(fromApprovals).toContain('Allow command: ls')
+    expect(fromApprovals).toContain('data-decision-option="allow_once"')
+
+    const fromDecisions = renderToStaticMarkup(
+      createElement(WorkspaceDecisionInbox, {
+        decisions: [sentinelDecision],
+        hideWhenEmpty: false
+      })
+    )
+    expect(fromDecisions).toContain('Allow Muse to share information with github.com?')
+    expect(fromDecisions).toContain('data-decision-option="allow_always:destination_domain"')
   })
 })

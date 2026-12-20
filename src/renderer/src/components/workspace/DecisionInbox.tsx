@@ -11,7 +11,7 @@ import {
 import { ArrowRight, Check, Clock3, Inbox, Loader2 } from 'lucide-react'
 import { adapterRegistry } from '@adapters/registry'
 import { openCanvasSource } from '@/components/canvas/canvasNavigation'
-import { formatRelativeTime } from '@/components/canvas/canvasView'
+import { formatRelativeTime, type WorkspaceApprovalEntry } from '@/components/canvas/canvasView'
 import { useWorkspaceApprovals } from '@/components/canvas/useWorkspaceApprovals'
 import { ArkRelayOrbSvg, ArkShieldVaultSvg } from '@/components/ui/ArkGlyphs'
 import { Button } from '@/components/ui/Button'
@@ -51,6 +51,28 @@ export interface DecisionInboxProps {
 
 function localizeOptionLabel(item: DecisionItem, option: DecisionOption): string {
   const route = item.optionRoutes?.[option.id]
+  if (route?.labelVariant) {
+    switch (route.labelVariant) {
+      case 'uploads':
+        return decisionCopy('decisions.option.allowAlwaysUploads')
+      case 'site':
+        return decisionCopy('decisions.option.allowAlwaysSite')
+      case 'item':
+        return decisionCopy('decisions.option.allowAlwaysItem')
+      case 'recipient':
+        return decisionCopy('decisions.option.allowAlwaysRecipient')
+      case 'destination':
+        return decisionCopy('decisions.option.allowAlwaysDestination')
+      case 'connector_service':
+        return route.serviceName
+          ? decisionCopy('decisions.option.allowAlwaysService {0}', [route.serviceName])
+          : decisionCopy('decisions.option.allowAlwaysConnector')
+      case 'connector_all':
+        return decisionCopy('decisions.option.allowAlwaysConnector')
+      case 'always':
+        return decisionCopy('decisions.option.allowAlways')
+    }
+  }
   const kind = route?.decision ?? option.id
   const scope = route?.scope
   const englishDefault = defaultDecisionOptionLabel(kind, { scope })
@@ -64,6 +86,8 @@ function localizeOptionLabel(item: DecisionItem, option: DecisionOption): string
       return decisionCopy('decisions.option.allowSession')
     case 'allow_always':
       if (scope === 'entity') return decisionCopy('decisions.option.allowAlwaysItem')
+      if (scope === 'recipient') return decisionCopy('decisions.option.allowAlwaysRecipient')
+      if (scope === 'destination') return decisionCopy('decisions.option.allowAlwaysDestination')
       if (scope === 'connector_all_actions') return decisionCopy('decisions.option.allowAlwaysConnector')
       if (scope === 'destination_domain') return decisionCopy('decisions.option.allowAlwaysSite')
       return decisionCopy('decisions.option.allowAlways')
@@ -437,25 +461,43 @@ export function DecisionInbox({
   )
 }
 
-/**
- * Drop-in Workspace Canvas wrapper: subscribes to Hermes + Muse Sentinel
- * approvals (plus any registered `DecisionSource`s), routes decisions through
- * the platform adapters, and jumps to the originating bot or room.
- */
-export function WorkspaceDecisionInbox({
-  extraSources = [],
-  hideWhenEmpty = true,
-  showHeader = true
-}: {
+export interface WorkspaceDecisionInboxProps {
+  /**
+   * Pass the parent Workspace's existing `useWorkspaceApprovals(true).approvals`
+   * (or pre-mapped `decisions`) so mounting does not start a second 5s Muse poll.
+   */
+  approvals?: readonly WorkspaceApprovalEntry[]
+  decisions?: readonly DecisionItem[]
+  onDecide?: (item: DecisionItem, optionId: string) => Promise<DecisionDecideOutcome>
+  onOpen?: (item: DecisionItem) => void
   extraSources?: readonly DecisionSource[]
   hideWhenEmpty?: boolean
   showHeader?: boolean
-}) {
-  const { approvals } = useWorkspaceApprovals(true)
+}
+
+/**
+ * Drop-in Workspace Canvas wrapper: subscribes to Hermes + Muse Sentinel
+ * approvals (unless `approvals` / `decisions` are passed from the parent),
+ * routes decisions through the platform adapters, and jumps to the bot or room.
+ * Mount above the `needsYou.length === 0` empty-state conditional.
+ */
+export function WorkspaceDecisionInbox({
+  approvals: approvalsProp,
+  decisions: decisionsProp,
+  onDecide: onDecideProp,
+  onOpen: onOpenProp,
+  extraSources = [],
+  hideWhenEmpty = true,
+  showHeader = true
+}: WorkspaceDecisionInboxProps) {
+  const hasProvidedData = approvalsProp !== undefined || decisionsProp !== undefined
+  const { approvals: polledApprovals } = useWorkspaceApprovals(!hasProvidedData)
+  const approvals = approvalsProp ?? (hasProvidedData ? [] : polledApprovals)
   const bots = useBotStore((s) => s.bots)
   const rooms = useRooms((s) => s.rooms)
   const trackerRef = useRef(createDecisionTimestampTracker())
   const [externalItems, setExternalItems] = useState<DecisionItem[]>([])
+  const shouldPullExternal = extraSources.length > 0 && decisionsProp === undefined
 
   const registry = useMemo(
     () =>
@@ -467,6 +509,7 @@ export function WorkspaceDecisionInbox({
   )
 
   useEffect(() => {
+    if (!shouldPullExternal) return
     let cancelled = false
     const pull = () => {
       void registry.list().then((items) => {
@@ -474,12 +517,12 @@ export function WorkspaceDecisionInbox({
       })
     }
     pull()
-    const timer = extraSources.length > 0 ? setInterval(pull, 5_000) : undefined
+    const timer = setInterval(pull, 5_000)
     return () => {
       cancelled = true
-      if (timer) clearInterval(timer)
+      clearInterval(timer)
     }
-  }, [registry, extraSources.length])
+  }, [registry, shouldPullExternal])
 
   const items = useMemo(() => {
     const targets = approvals.map((entry) => ({
@@ -493,25 +536,25 @@ export function WorkspaceDecisionInbox({
     }
     const mapped = collectApprovalDecisions(byAccount, targets, Date.now(), trackerRef.current)
     const byId = new Map<string, DecisionItem>()
-    for (const item of [...mapped, ...externalItems]) {
+    for (const item of [...mapped, ...(decisionsProp ?? []), ...(shouldPullExternal ? externalItems : [])]) {
       if (!byId.has(item.id)) byId.set(item.id, item)
     }
     return [...byId.values()]
-  }, [approvals, externalItems])
+  }, [approvals, decisionsProp, externalItems, shouldPullExternal])
 
-  const handleDecide = useCallback(
+  const defaultDecide = useCallback(
     async (item: DecisionItem, optionId: string) => {
       const outcome = await registry.decide(item, optionId)
-      if (outcome.ok && item.source === 'internal') {
+      if (outcome.ok && item.source === 'internal' && shouldPullExternal) {
         const remaining = await registry.list()
         setExternalItems(remaining)
       }
       return outcome
     },
-    [registry]
+    [registry, shouldPullExternal]
   )
 
-  const handleOpen = useCallback((item: DecisionItem) => {
+  const defaultOpen = useCallback((item: DecisionItem) => {
     openCanvasSource({
       ...(item.botId ? { botId: item.botId } : {}),
       ...(item.roomId ? { roomId: item.roomId } : {})
@@ -530,8 +573,8 @@ export function WorkspaceDecisionInbox({
   return (
     <DecisionInbox
       items={items}
-      onDecide={handleDecide}
-      onOpen={handleOpen}
+      onDecide={onDecideProp ?? defaultDecide}
+      onOpen={onOpenProp ?? defaultOpen}
       sourceName={resolveSourceName}
       hideWhenEmpty={hideWhenEmpty}
       showHeader={showHeader}

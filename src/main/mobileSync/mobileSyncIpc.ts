@@ -33,7 +33,66 @@ let syncServer: MobileSyncServer | null = null
 let registered = false
 const pendingSends = new Map<string, { contents: WebContents; finish: (result: MobileSendResult) => void }>()
 const pendingRoomCreates = new Map<string, { contents: WebContents; finish: (result: MobileRoomCreateResult) => void }>()
-const pendingDecisionDecides = new Map<string, { contents: WebContents; finish: (result: MobileDecisionDecideResult) => void }>()
+const pendingDecisionDecides = new Map<
+  string,
+  { contents: WebContents; decisionId: string; optionId: string; finish: (result: MobileDecisionDecideResult) => void }
+>()
+
+const ALLOWED_DECISION_ERROR_STATUSES = new Set([400, 401, 404, 409, 410, 503])
+const ALLOWED_DECISION_ERROR_CODES = new Set([
+  'invalid_request',
+  'invalid_option',
+  'unknown_decision',
+  'already_resolved',
+  'decision_expired',
+  'duplicate_request',
+  'unavailable',
+  'failed'
+])
+
+export function validateDecisionDecideCommandResult(
+  raw: unknown,
+  expected: { decisionId: string; optionId: string }
+): MobileDecisionDecideResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  if (typeof rec['ok'] !== 'boolean') return null
+  if (rec['ok'] === true) {
+    if (
+      rec['decisionId'] !== expected.decisionId ||
+      rec['optionId'] !== expected.optionId ||
+      rec['status'] !== 'resolved' ||
+      (rec['alreadyResolved'] !== undefined && typeof rec['alreadyResolved'] !== 'boolean')
+    ) {
+      return null
+    }
+    return {
+      ok: true,
+      decisionId: expected.decisionId,
+      optionId: expected.optionId,
+      status: 'resolved',
+      ...(rec['alreadyResolved'] === true ? { alreadyResolved: true } : {})
+    }
+  }
+  const status = rec['status']
+  const code = rec['code']
+  const message = rec['message']
+  if (
+    typeof status !== 'number' ||
+    !ALLOWED_DECISION_ERROR_STATUSES.has(status) ||
+    typeof code !== 'string' ||
+    !ALLOWED_DECISION_ERROR_CODES.has(code) ||
+    typeof message !== 'string'
+  ) {
+    return null
+  }
+  return {
+    ok: false,
+    status: status as 400 | 401 | 404 | 409 | 410 | 503,
+    code: code as Extract<MobileDecisionDecideResult, { ok: false }>['code'],
+    message
+  }
+}
 const pendingSnapshots = new Map<WebContents, { id: string; promise: Promise<void>; finish: () => void }>()
 
 function broadcastState(state: MobileSyncStateView): void {
@@ -133,7 +192,12 @@ function dispatchDecideDecisionToRenderer(command: MobileDecisionDecideCommand):
       contents.removeListener('destroyed', onDestroyed)
       resolve(result)
     }
-    pendingDecisionDecides.set(id, { contents, finish })
+    pendingDecisionDecides.set(id, {
+      contents,
+      decisionId: command.decisionId,
+      optionId: command.optionId,
+      finish
+    })
     contents.once('destroyed', onDestroyed)
     try {
       contents.send(MOBILE_SYNC_CHANNELS.decideDecisionCommand, id, command)
@@ -263,9 +327,15 @@ export function registerMobileSyncIpc(): void {
     if (pending?.contents === event.sender) pending.finish(result)
   })
 
-  ipcMain.on(MOBILE_SYNC_CHANNELS.decideDecisionCommandResult, (event, requestId: string, result: MobileDecisionDecideResult) => {
+  ipcMain.on(MOBILE_SYNC_CHANNELS.decideDecisionCommandResult, (event, requestId: string, result: unknown) => {
+    if (typeof requestId !== 'string') return
     const pending = pendingDecisionDecides.get(requestId)
-    if (pending?.contents === event.sender) pending.finish(result)
+    if (pending?.contents !== event.sender) return
+    const validated = validateDecisionDecideCommandResult(result, {
+      decisionId: pending.decisionId,
+      optionId: pending.optionId
+    })
+    pending.finish(validated ?? MOBILE_DECISION_DECIDE_UNCONFIRMED)
   })
 
   ipcMain.handle(MOBILE_SYNC_CHANNELS.getState, () => ensureServer().getState())

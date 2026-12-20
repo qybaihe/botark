@@ -28,10 +28,12 @@ async function invokeHermesRpc(request: HermesRpcRequest & { requestId?: string 
   const res = (await bridge.rpc(request)) as HermesRpcResponse
   if (!res.ok) {
     if (res.code === 'aborted') throw new DOMException(res.message, 'AbortError')
-    throw new AdapterError(
+    const error = new AdapterError(
       res.status === 401 || res.status === 403 ? 'not-connected' : 'network',
       res.message || `Hermes RPC failed (${res.status})`
     )
+    // Preserve upstream HTTP status and error code (e.g. 409 approval_in_progress) for decision routing.
+    throw Object.assign(error, { status: res.status, upstreamCode: res.code })
   }
   return res.data
 }

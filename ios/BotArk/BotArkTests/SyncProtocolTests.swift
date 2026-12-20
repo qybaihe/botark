@@ -603,6 +603,80 @@ final class SyncProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testDecisionLocalNotificationsOnlyFireOncePerPendingDecisionAndUseStableIdentifier() throws {
+        let store = BotArkStore()
+        store.wipeAllLocalData()
+        store.connectionState = .connected(hostName: "Mac", activeHost: "127.0.0.1")
+        store.desktopCapabilities = ["decisions-v1"]
+        let d1 = SyncedDecision(
+            id: "hermes:acc_h:1", source: "hermes", accountId: "acc_h", platformId: "hermes",
+            title: "Run ls", createdAt: 10, status: "pending",
+            options: [SyncedDecisionOption(id: "allow_once", label: "Allow once")]
+        )
+        let d2 = SyncedDecision(
+            id: "muse-sentinel:acc_m:2", source: "muse-sentinel", accountId: "acc_m", platformId: "meta-muse",
+            title: "Share file", createdAt: 20, status: "pending",
+            options: [SyncedDecisionOption(id: "allow_once", label: "Allow once")]
+        )
+        let makeEnvelope: ([SyncedDecision]) -> MobileWsEnvelope = { decisions in
+            let data = try! JSONEncoder().encode(["decisions": decisions])
+            let obj = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+            var dict: [String: Any] = ["type": "decisions"]
+            dict["decisions"] = obj["decisions"]
+            let raw = try! JSONSerialization.data(withJSONObject: dict)
+            return try! JSONDecoder().decode(MobileWsEnvelope.self, from: raw)
+        }
+
+        store.handleWsEnvelope(makeEnvelope([d1]))
+        store.handleWsEnvelope(makeEnvelope([d1]))
+        store.handleWsEnvelope(makeEnvelope([d1, d2]))
+        store.handleWsEnvelope(makeEnvelope([d1, d2]))
+
+        XCTAssertEqual(store.postedNotifications.map(\.id), ["decision:hermes:acc_h:1", "decision:muse-sentinel:acc_m:2"])
+
+        // Once d1 is resolved/expired and later reappears as pending, it may notify again.
+        var resolvedD1 = d1
+        resolvedD1 = SyncedDecision(
+            id: d1.id, source: d1.source, accountId: d1.accountId, platformId: d1.platformId,
+            title: d1.title, createdAt: d1.createdAt, status: "resolved", options: d1.options
+        )
+        store.handleWsEnvelope(makeEnvelope([resolvedD1, d2]))
+        store.handleWsEnvelope(makeEnvelope([d1, d2]))
+        XCTAssertEqual(store.postedNotifications.map(\.id), [
+            "decision:hermes:acc_h:1", "decision:muse-sentinel:acc_m:2", "decision:hermes:acc_h:1"
+        ])
+        store.wipeAllLocalData()
+    }
+
+    @MainActor
+    func testStandaloneApprovalsExcludeDesktopDecisionsWhenDirectCredentialsSynced() {
+        let store = BotArkStore()
+        store.wipeAllLocalData()
+        store.directHermesCredentials = [
+            DirectHermesCredential(accountId: "acc_desktop_hermes", baseUrl: "http://127.0.0.1:8642"),
+            DirectHermesCredential(accountId: "acc_ios_hermes_local", baseUrl: "http://127.0.0.1:8643")
+        ]
+        store.snapshot.approvals = [
+            "acc_desktop_hermes": [SyncedApproval(id: "req_shared", status: "pending", title: "Shared desktop approval")],
+            "acc_ios_hermes_local": [SyncedApproval(id: "req_local", status: "pending", title: "Phone-local approval")]
+        ]
+        store.snapshot.decisions = [
+            SyncedDecision(
+                id: "hermes:acc_desktop_hermes:req_shared", source: "hermes",
+                accountId: "acc_desktop_hermes", platformId: "hermes", approvalId: "req_shared",
+                title: "Shared desktop approval", createdAt: 1, status: "pending",
+                options: [SyncedDecisionOption(id: "allow_once", label: "Allow once")]
+            )
+        ]
+        store.connectionState = .connected(hostName: "Mac", activeHost: "127.0.0.1")
+        store.desktopCapabilities = ["decisions-v1"]
+        XCTAssertEqual(store.pendingDecisions.map(\.id), ["hermes:acc_desktop_hermes:req_shared"])
+        XCTAssertEqual(store.standalonePendingApprovals.map(\.id), ["acc_ios_hermes_local::req_local"])
+        XCTAssertEqual(store.inboxBadgeCount, 2)
+        store.wipeAllLocalData()
+    }
+
+    @MainActor
     func testStoreDecisionInboxCapabilityGateAndDoubleTapGuard() async {
         let store = BotArkStore()
         store.wipeAllLocalData()

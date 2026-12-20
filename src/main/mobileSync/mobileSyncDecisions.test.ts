@@ -414,6 +414,88 @@ describe('decisions-v1 authenticated idempotent decide endpoint', () => {
     }
   })
 
+  it('coalesces concurrent two-device submissions per decision and rejects conflicting options immediately with 409', async () => {
+    const gates: Array<() => void> = []
+    const calls: MobileDecisionDecideCommand[] = []
+    const server = new MobileSyncServer({
+      defaultPort: 0,
+      onDecideDecision: (cmd) =>
+        new Promise<MobileDecisionDecideResult>((resolve) => {
+          calls.push(cmd)
+          gates.push(() => resolve({ ok: true, decisionId: cmd.decisionId, optionId: cmd.optionId, status: 'resolved' }))
+        })
+    })
+    try {
+      await server.start()
+      server.updateSnapshot(makeSnapshot(), true, { epoch: 'ep-inflight', revision: 1 })
+      const ios = await pairDevice(server, 'orca-platform-v1,decisions-v1')
+      const android = await pairDevice(server, 'orca-platform-v1,decisions-v1')
+
+      let expectedCalls = 0
+      for (const [decisionId, optionId] of [
+        ['hermes:acc_h1:req_1', 'allow_once'],
+        ['muse-sentinel:acc_m1:appr_1', 'allow_always:destination_domain']
+      ] as const) {
+        const post = (token: string, option: string, reqId: string) =>
+          fetch(`${ios.base}/api/mobile/v1/decisions/${encodeURIComponent(decisionId)}/decide`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ optionId: option, clientRequestId: reqId })
+          })
+
+        const slug = decisionId.replace(/[^A-Za-z0-9_-]/g, '_')
+        const first = post(ios.deviceToken, optionId, `ios_${slug}_1`)
+        await vi.waitFor(() => expect(calls.length).toBe(expectedCalls + 1))
+        expectedCalls = calls.length
+
+        // Conflicting option from another device while in flight must fail fast with 409.
+        const conflicting = await post(android.deviceToken, 'deny', `and_${slug}_conflict`)
+        expect(conflicting.status).toBe(409)
+
+        // Same option from another device with a different requestId coalesces onto the in-flight dispatch.
+        const secondSame = post(android.deviceToken, optionId, `and_${slug}_same`)
+        const settled = await Promise.race([
+          secondSame.then(() => 'settled'),
+          new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 40))
+        ])
+        expect(settled).toBe('pending')
+        expect(calls).toHaveLength(expectedCalls)
+
+        while (gates.length > 0) gates.shift()!()
+        const [resA, resB] = await Promise.all([first, secondSame])
+        expect(resA.status).toBe(200)
+        expect(resB.status).toBe(200)
+        expect(calls).toHaveLength(expectedCalls)
+      }
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('delivers empty decisions clearing frames to decisions-v1 clients without orca-platform-v1', async () => {
+    const server = new MobileSyncServer({ defaultPort: 0 })
+    const sockets: WebSocket[] = []
+    try {
+      await server.start()
+      server.updateSnapshot(makeSnapshot(), true, { epoch: 'ep-empty', revision: 1 })
+      const device = await pairDevice(server, 'decisions-v1')
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${server.getState().port}/api/mobile/v1/ws?token=${device.deviceToken}&caps=decisions-v1`
+      )
+      sockets.push(ws)
+      const frames: Array<{ type: string; decisions?: MobileSyncedDecision[] }> = []
+      ws.on('message', (raw) => frames.push(JSON.parse(String(raw))))
+      await vi.waitFor(() => expect(frames.some((f) => f.type === 'snapshot')).toBe(true))
+
+      server.broadcastLiveEvent({ type: 'decisions', decisions: [] })
+      await vi.waitFor(() => expect(frames.some((f) => f.type === 'decisions')).toBe(true))
+      expect(frames.find((f) => f.type === 'decisions')?.decisions).toEqual([])
+    } finally {
+      for (const ws of sockets) ws.terminate()
+      await server.stop()
+    }
+  })
+
   it('upgrades a connected socket to decisions-v1 via hello and strips decisions from legacy patches', async () => {
     const server = new MobileSyncServer({ defaultPort: 0 })
     const sockets: WebSocket[] = []

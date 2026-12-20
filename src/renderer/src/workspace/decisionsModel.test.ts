@@ -128,7 +128,11 @@ describe('decisionsModel: Muse Sentinel mapping', () => {
     )
     expect(decision?.options.map((o) => o.id)).toEqual(['allow_always:entity', 'deny_always:entity'])
     expect(decision?.options[0]?.label).toBe('Always allow for this item')
-    expect(decision?.optionRoutes?.['allow_always:entity']).toEqual({ decision: 'allow_always', scope: 'entity' })
+    expect(decision?.optionRoutes?.['allow_always:entity']).toEqual({
+      decision: 'allow_always',
+      scope: 'entity',
+      labelVariant: 'item'
+    })
   })
 
   it('marks timed-out or past-expiry approvals as expired and orders pending FIFO', () => {
@@ -189,7 +193,8 @@ describe('decisionsModel: mobile wire conversion', () => {
       label: 'Always allow this site',
       style: 'primary',
       decision: 'allow_always',
-      scope: 'destination_domain'
+      scope: 'destination_domain',
+      labelVariant: 'site'
     })
     expect(wire.expiresAt).toBe(NOW + 60_000)
 
@@ -256,6 +261,29 @@ describe('decisionsModel: DecisionSource registry', () => {
       opensUrl: 'https://muse.ai/x'
     })
     expect(onResolved).toHaveBeenCalledWith('acc_m1', 'appr_1')
+  })
+
+  it('maps Hermes approval_in_progress (HTTP 409) to already_resolved instead of unavailable/failed', async () => {
+    const { HermesAdapter } = await import('@adapters/hermes/HermesAdapter')
+    vi.stubGlobal('window', {
+      electron: {
+        hermes: {
+          onEvent: () => () => undefined,
+          rpc: async () => ({ ok: false, status: 409, code: 'approval_in_progress', message: 'Hermes 审批正在处理' })
+        }
+      }
+    })
+    try {
+      const hermesAdapter = new HermesAdapter()
+      const registry = createDecisionSourceRegistry([
+        createAdapterApprovalDecisionSource((id) => (id === 'hermes' ? hermesAdapter : undefined))
+      ])
+      const outcome = await registry.decide(hermesItem, 'allow_once', NOW)
+      expect(outcome).toMatchObject({ ok: false, code: 'already_resolved' })
+      expect(toMobileDecisionDecideResult(hermesItem.id, outcome)).toMatchObject({ ok: false, status: 409, code: 'already_resolved' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('validates options, expiry, and unsupported sources with structured outcomes', async () => {

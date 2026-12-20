@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -128,6 +129,7 @@ fun ApprovalsScreen(
                             decision = decision,
                             botName = state.botName(decision),
                             isBusy = decision.id in state.decidingDecisionIds,
+                            submittingOptionId = state.decidingOptionByDecisionId[decision.id],
                             feedback = state.decisionFeedback[decision.id],
                             palette = palette,
                             onChoose = { option -> onDecideDecision(decision, option) }
@@ -154,6 +156,7 @@ private fun DecisionCard(
     decision: SyncedDecision,
     botName: String,
     isBusy: Boolean,
+    submittingOptionId: String?,
     feedback: DecisionCardFeedback?,
     palette: ArkPalette,
     onChoose: (SyncedDecisionOption) -> Unit
@@ -219,17 +222,20 @@ private fun DecisionCard(
         }
 
         if (decision.options.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 decision.options.forEach { option ->
                     DecisionOptionPill(
                         option = option,
                         enabled = !isBusy,
-                        showSpinner = isBusy && (option.style ?: "default") == "primary",
+                        showSpinner = isBusy && submittingOptionId == option.id,
                         palette = palette,
                         onClick = { if (!isBusy) onChoose(option) }
                     )
                 }
-                Spacer(Modifier.weight(1f))
             }
         }
     }
@@ -275,8 +281,8 @@ private fun DecisionOptionPill(
             fontSize = 11.5.sp,
             fontFamily = ArkSansFamily,
             fontWeight = FontWeight.SemiBold,
-            color = fg.copy(alpha = if (enabled) 1f else 0.55f),
-            maxLines = 1
+            color = fg.copy(alpha = if (!enabled && !showSpinner) 0.55f else 1f),
+            maxLines = 2
         )
     }
 }

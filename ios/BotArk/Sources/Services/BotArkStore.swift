@@ -41,7 +41,9 @@ public final class BotArkStore {
     public var lastError: String?
     public var pairingBusy = false
     public var decidingDecisionIds: Set<String> = []
+    public var decidingOptionByDecisionId: [String: String] = [:]
     public var decisionFeedback: [String: DecisionCardFeedback] = [:]
+    internal private(set) var postedNotifications: [(id: String, title: String, body: String)] = []
 
     private let bridge = DesktopBridgeClient()
     private let directHermes = DirectHermesClient()
@@ -50,6 +52,7 @@ public final class BotArkStore {
     private var activeDirectTasks: [String: Task<Void, Never>] = [:]
     private var decisionRequestTracker = DecisionRequestTracker()
     private var decisionFeedbackTasks: [String: Task<Void, Never>] = [:]
+    private var notifiedPendingDecisionIds: Set<String> = []
 
     private static var cacheUrl: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -98,10 +101,17 @@ public final class BotArkStore {
             }
     }
 
-    /// Phone-local standalone Hermes approvals (not routed through the desktop bridge).
+    /// Phone-local standalone Hermes approvals (not already represented in desktop decisions).
     public var standalonePendingApprovals: [PendingApprovalItem] {
-        pendingApprovals.filter { item in
-            item.accountId.hasPrefix("acc_ios_") ||
+        let desktopDecisionKeys = Set(
+            (snapshot.decisions ?? []).compactMap { decision -> String? in
+                guard let approvalId = decision.approvalId, !approvalId.isEmpty else { return nil }
+                return "\(decision.accountId):\(approvalId)"
+            }
+        )
+        return pendingApprovals.filter { item in
+            guard !desktopDecisionKeys.contains("\(item.accountId):\(item.approval.id)") else { return false }
+            return item.accountId.hasPrefix("acc_ios_") ||
             directHermesCredentials.contains { $0.accountId == item.accountId }
         }
     }
@@ -239,9 +249,11 @@ public final class BotArkStore {
         pairedDesktop = nil
         desktopCapabilities = []
         decidingDecisionIds = []
+        decidingOptionByDecisionId = [:]
         decisionFeedback = [:]
         decisionFeedbackTasks.values.forEach { $0.cancel() }
         decisionFeedbackTasks = [:]
+        notifiedPendingDecisionIds = []
         connectionState = .unpaired
     }
 
@@ -252,6 +264,7 @@ public final class BotArkStore {
         snapshot = .empty
         typingByBotId = [:]
         desktopCapabilities = []
+        postedNotifications = []
         try? FileManager.default.removeItem(at: Self.cacheUrl)
     }
 
@@ -749,10 +762,14 @@ public final class BotArkStore {
             return
         }
         decidingDecisionIds.insert(decision.id)
+        decidingOptionByDecisionId[decision.id] = option.id
         if case .failed = decisionFeedback[decision.id] {
             decisionFeedback.removeValue(forKey: decision.id)
         }
-        defer { decidingDecisionIds.remove(decision.id) }
+        defer {
+            decidingDecisionIds.remove(decision.id)
+            decidingOptionByDecisionId.removeValue(forKey: decision.id)
+        }
 
         let requestId = decisionRequestTracker.clientRequestId(decisionId: decision.id, optionId: option.id)
         do {
@@ -836,7 +853,7 @@ public final class BotArkStore {
         }
     }
 
-    private func handleWsEnvelope(_ env: MobileWsEnvelope) {
+    internal func handleWsEnvelope(_ env: MobileWsEnvelope) {
         switch env.type {
         case "snapshot":
             if let capabilities = env.capabilities {
@@ -892,15 +909,32 @@ public final class BotArkStore {
         case "decisions":
             if let decisions = env.decisions {
                 snapshot.decisions = decisions
-                if supportsDecisionInbox, let first = decisions.first(where: { $0.isPending() }) {
-                    postLocalNotification(
-                        title: String.localizedStringWithFormat(String(localized: "%@ Needs Your Decision"), botName(for: first)),
-                        body: first.title
-                    )
-                }
+                notifyForNewPendingDecisions(decisions)
             }
         default:
             break
+        }
+    }
+
+    private func notifyForNewPendingDecisions(_ decisions: [SyncedDecision]) {
+        guard supportsDecisionInbox else { return }
+        let now = Date().timeIntervalSince1970 * 1000
+        let pending = decisions.filter { $0.isPending(nowMs: now) }
+        let pendingIds = Set(pending.map(\.id))
+        let clearedIds = notifiedPendingDecisionIds.subtracting(pendingIds)
+        if !clearedIds.isEmpty {
+            notifiedPendingDecisionIds.subtract(clearedIds)
+            let identifiers = clearedIds.map { "decision:\($0)" }
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
+        }
+        for decision in pending where !notifiedPendingDecisionIds.contains(decision.id) {
+            notifiedPendingDecisionIds.insert(decision.id)
+            postLocalNotification(
+                title: String.localizedStringWithFormat(String(localized: "%@ Needs Your Decision"), botName(for: decision)),
+                body: decision.title,
+                identifier: "decision:\(decision.id)"
+            )
         }
     }
 
@@ -976,12 +1010,13 @@ public final class BotArkStore {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
-    private func postLocalNotification(title: String, body: String) {
+    private func postLocalNotification(title: String, body: String, identifier: String = UUID().uuidString) {
+        postedNotifications.append((id: identifier, title: title, body: body))
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        let req = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
     }
 }

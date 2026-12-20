@@ -115,7 +115,10 @@ export type DecisionCopyKey =
   | 'decisions.option.allowAlwaysSite'
   | 'decisions.option.allowAlwaysUploads'
   | 'decisions.option.allowAlwaysItem'
+  | 'decisions.option.allowAlwaysRecipient'
+  | 'decisions.option.allowAlwaysDestination'
   | 'decisions.option.allowAlwaysConnector'
+  | 'decisions.option.allowAlwaysService {0}'
   | 'decisions.option.deny'
   | 'decisions.option.denyAlways'
   | 'decisions.option.confirm'
@@ -141,7 +144,10 @@ const DECISION_EN: Record<DecisionCopyKey, string> = {
   'decisions.option.allowAlwaysSite': 'Always allow this site',
   'decisions.option.allowAlwaysUploads': 'Always allow uploads to this site',
   'decisions.option.allowAlwaysItem': 'Always allow for this item',
+  'decisions.option.allowAlwaysRecipient': 'Always allow this recipient',
+  'decisions.option.allowAlwaysDestination': 'Always allow this destination',
   'decisions.option.allowAlwaysConnector': 'Always allow all connector actions',
+  'decisions.option.allowAlwaysService {0}': 'Always allow all {0} actions',
   'decisions.option.deny': 'Deny',
   'decisions.option.denyAlways': 'Always deny',
   'decisions.option.confirm': 'Confirm',

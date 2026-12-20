@@ -259,6 +259,33 @@ describe('mobile snapshots', () => {
     ])
   })
 
+  it('updates synced decisions when botId or expiresAt changes without changing title or status', async () => {
+    onAdapterEvent({ type: 'approvals', accountId, pending: [approval] })
+    await vi.advanceTimersByTimeAsync(750)
+    const initial = snapshots.mock.lastCall?.[0].decisions?.find((d: { id: string }) => d.id === `hermes:${accountId}:${approval.id}`)
+    expect(initial?.botId).toBeUndefined()
+    expect(initial?.expiresAt).toBeUndefined()
+
+    useBotStore.setState({
+      bots: [
+        {
+          id: 'bot_bound', name: 'Bound Hermes', emoji: '', description: '', platformId: 'hermes', groupId: 'group',
+          accountIds: [accountId], activeAccountId: accountId, memory: [], notes: '', createdAt: 1, unread: 0
+        }
+      ]
+    })
+    onAdapterEvent({
+      type: 'approvals',
+      accountId,
+      pending: [{ ...approval, raw: { expires_at_ms: 1_900_000_000_000 } }]
+    })
+    await vi.advanceTimersByTimeAsync(750)
+
+    const updated = snapshots.mock.lastCall?.[0].decisions?.find((d: { id: string }) => d.id === `hermes:${accountId}:${approval.id}`)
+    expect(updated?.botId).toBe('bot_bound')
+    expect(updated?.expiresAt).toBe(1_900_000_000_000)
+  })
+
   it('resolves Muse workspace image paths into inline data URLs for paired mobile clients', async () => {
     stop?.()
     const previewWorkspaceFile = vi.fn().mockResolvedValue({

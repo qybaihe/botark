@@ -256,6 +256,10 @@ export class MobileSyncServer {
   private readonly sends = new Map<string, PendingSend>()
   private readonly roomCreates = new Map<string, PendingRoomCreate>()
   private readonly decisionRequests = new Map<string, PendingDecision>()
+  private readonly inFlightDecisions = new Map<
+    string,
+    { optionId: string; promise: Promise<MobileDecisionDecideResult> }
+  >()
   private readonly resolvedDecisions = new Map<string, { optionId: string; expiresAt: number }>()
   private readonly knownDecisionIds = new Map<string, number>()
   private readonly options: MobileSyncServerOptions
@@ -790,38 +794,72 @@ export class MobileSyncServer {
       optionId,
       ...(clientRequestId !== undefined ? { clientRequestId } : {})
     }
-    if (!key) {
-      try {
-        const result = await dispatch(command)
-        if (result.ok) this.rememberResolvedDecision(decisionId, optionId)
-        return result
-      } catch {
-        return MOBILE_DECISION_DECIDE_UNCONFIRMED
+
+    const settleKeyedEntry = (entry: PendingDecision, entryKey: string, result: MobileDecisionDecideResult) => {
+      if (result.ok || result === MOBILE_DECISION_DECIDE_UNCONFIRMED || result.status === 409 || result.status === 410) {
+        entry.result = result
+        entry.expiresAt = Date.now() + SEND_RETRY_TTL_MS
+      } else {
+        this.decisionRequests.delete(entryKey)
       }
+      for (const waiter of entry.waiters) waiter(result)
     }
 
-    if (this.decisionRequests.size >= MAX_DECISION_RECORDS) {
-      const oldest = this.decisionRequests.keys().next().value
-      if (oldest !== undefined) this.decisionRequests.delete(oldest)
+    const ensureKeyedEntry = (entryKey: string): PendingDecision => {
+      const existing = this.decisionRequests.get(entryKey)
+      if (existing) return existing
+      if (this.decisionRequests.size >= MAX_DECISION_RECORDS) {
+        const oldest = this.decisionRequests.keys().next().value
+        if (oldest !== undefined) this.decisionRequests.delete(oldest)
+      }
+      const created: PendingDecision = { fingerprint, waiters: new Set(), expiresAt: Infinity }
+      this.decisionRequests.set(entryKey, created)
+      return created
     }
-    const entry: PendingDecision = { fingerprint, waiters: new Set(), expiresAt: Infinity }
-    this.decisionRequests.set(key, entry)
-    void Promise.resolve()
-      .then(() => dispatch(command))
-      .catch(() => MOBILE_DECISION_DECIDE_UNCONFIRMED as MobileDecisionDecideResult)
-      .then((result) => {
-        if (result.ok) {
-          this.rememberResolvedDecision(decisionId, optionId)
-          entry.result = result
-          entry.expiresAt = Date.now() + SEND_RETRY_TTL_MS
-        } else if (result === MOBILE_DECISION_DECIDE_UNCONFIRMED || result.status === 409 || result.status === 410) {
-          entry.result = result
-          entry.expiresAt = Date.now() + SEND_RETRY_TTL_MS
-        } else {
-          this.decisionRequests.delete(key)
+
+    // Per-decision lock across devices and requestIds: coalesce same-option submissions
+    // onto the active dispatch, and reject conflicting options immediately with 409.
+    const inFlight = this.inFlightDecisions.get(decisionId)
+    if (inFlight) {
+      if (inFlight.optionId !== optionId) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'already_resolved',
+          message: 'Decision is already being resolved with another option'
         }
-        for (const waiter of entry.waiters) waiter(result)
-      })
+      }
+      if (!key) return inFlight.promise
+      const entry = ensureKeyedEntry(key)
+      if (entry.result || entry.waiters.size > 0) return this.waitForDecisionAcknowledgment(entry)
+      void inFlight.promise.then((result) => settleKeyedEntry(entry, key, result))
+      return this.waitForDecisionAcknowledgment(entry)
+    }
+
+    const startDispatch = (): Promise<MobileDecisionDecideResult> => {
+      const promise = Promise.resolve()
+        .then(() => dispatch(command))
+        .catch((): MobileDecisionDecideResult => MOBILE_DECISION_DECIDE_UNCONFIRMED)
+        .then((result) => {
+          if (result.ok) this.rememberResolvedDecision(decisionId, optionId)
+          return result
+        })
+      this.inFlightDecisions.set(decisionId, { optionId, promise })
+      const cleanup = () => {
+        if (this.inFlightDecisions.get(decisionId)?.promise === promise) {
+          this.inFlightDecisions.delete(decisionId)
+        }
+      }
+      void promise.then(cleanup, cleanup)
+      return promise
+    }
+
+    if (!key) {
+      return startDispatch()
+    }
+
+    const entry = ensureKeyedEntry(key)
+    void startDispatch().then((result) => settleKeyedEntry(entry, key, result))
     return this.waitForDecisionAcknowledgment(entry)
   }
 
@@ -921,6 +959,7 @@ export class MobileSyncServer {
         accountIds.push(event.accountId)
         break
       case 'decisions':
+        if (event.decisions.length === 0) return false
         return event.decisions.every((decision) => {
           if (decision.source === 'internal' && !decision.accountId && !decision.botId) return false
           return (

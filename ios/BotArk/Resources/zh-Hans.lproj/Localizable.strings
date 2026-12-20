@@ -209,3 +209,5 @@
 "%@ Needs Your Decision" = "%@ 需要你的决策";
 "Connect to the desktop app to respond to decisions." = "请连接电脑端以处理决策。";
 "Decision failed (HTTP %lld)" = "决策提交失败（HTTP %lld）";
+"Always allow uploads to this site" = "始终允许上传到此网站";
+"Always allow all %@ actions" = "始终允许所有 %@ 操作";

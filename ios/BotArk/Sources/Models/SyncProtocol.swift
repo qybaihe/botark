@@ -372,6 +372,8 @@ public struct SyncedDecisionOption: Codable, Identifiable, Equatable, Sendable {
     public let decision: String?
     public let scope: String?
     public let opensUrl: String?
+    public let labelVariant: String?
+    public let serviceName: String?
 
     public init(
         id: String,
@@ -379,7 +381,9 @@ public struct SyncedDecisionOption: Codable, Identifiable, Equatable, Sendable {
         style: String? = nil,
         decision: String? = nil,
         scope: String? = nil,
-        opensUrl: String? = nil
+        opensUrl: String? = nil,
+        labelVariant: String? = nil,
+        serviceName: String? = nil
     ) {
         self.id = id
         self.label = label
@@ -387,6 +391,8 @@ public struct SyncedDecisionOption: Codable, Identifiable, Equatable, Sendable {
         self.decision = decision
         self.scope = scope
         self.opensUrl = opensUrl
+        self.labelVariant = labelVariant
+        self.serviceName = serviceName
     }
 
     /// Localizes known canonical kinds while preserving server-supplied custom labels verbatim.
@@ -400,14 +406,23 @@ public struct SyncedDecisionOption: Codable, Identifiable, Equatable, Sendable {
             if label != "Allow for this task" { return label }
             return String(localized: "Allow for this task")
         case "allow_always":
-            if scope == "entity" && label == "Always allow for this item" {
+            if labelVariant == "uploads" || label == "Always allow uploads to this site" {
+                return String(localized: "Always allow uploads to this site")
+            }
+            if labelVariant == "site" || (scope == "destination_domain" && label == "Always allow this site") {
+                return String(localized: "Always allow this site")
+            }
+            if labelVariant == "item" || (scope == "entity" && label == "Always allow for this item") {
                 return String(localized: "Always allow for this item")
             }
-            if scope == "connector_all_actions" && label == "Always allow all connector actions" {
+            if labelVariant == "connector_service", let serviceName, !serviceName.isEmpty {
+                return String.localizedStringWithFormat(String(localized: "Always allow all %@ actions"), serviceName)
+            }
+            if labelVariant == "connector_all" || (scope == "connector_all_actions" && label == "Always allow all connector actions") {
                 return String(localized: "Always allow all connector actions")
             }
-            if scope == "destination_domain" && label == "Always allow this site" {
-                return String(localized: "Always allow this site")
+            if labelVariant == "always" {
+                return String(localized: "Always allow")
             }
             if label != "Always allow" { return label }
             return String(localized: "Always allow")

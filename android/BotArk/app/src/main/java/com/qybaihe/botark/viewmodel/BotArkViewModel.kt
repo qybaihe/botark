@@ -56,6 +56,7 @@ data class BotArkUiState(
     val pairingBusy: Boolean = false,
     val creatingRoom: Boolean = false,
     val decidingDecisionIds: Set<String> = emptySet(),
+    val decidingOptionByDecisionId: Map<String, String> = emptyMap(),
     val decisionFeedback: Map<String, DecisionCardFeedback> = emptyMap(),
     val lastError: String? = null
 ) {
@@ -83,9 +84,17 @@ data class BotArkUiState(
             .sortedWith(compareBy<SyncedDecision> { it.createdAt }.thenBy { it.id })
 
     val standalonePendingApprovals: List<PendingApprovalItem>
-        get() = pendingApprovals.filter { item ->
-            item.accountId.startsWith("acc_and_") ||
-                directHermesCredentials.any { cred -> cred.accountId == item.accountId }
+        get() {
+            val desktopDecisionKeys = snapshot.decisions.orEmpty()
+                .mapNotNull { decision ->
+                    decision.approvalId?.takeIf { it.isNotEmpty() }?.let { "${decision.accountId}:$it" }
+                }
+                .toSet()
+            return pendingApprovals.filter { item ->
+                "${item.accountId}:${item.approval.id}" !in desktopDecisionKeys &&
+                    (item.accountId.startsWith("acc_and_") ||
+                        directHermesCredentials.any { cred -> cred.accountId == item.accountId })
+            }
         }
 
     val inboxBadgeCount: Int
@@ -309,6 +318,7 @@ class BotArkViewModel(application: Application) : AndroidViewModel(application) 
                 connectionState = BridgeConnectionState.Unpaired,
                 desktopCapabilities = emptySet(),
                 decidingDecisionIds = emptySet(),
+                decidingOptionByDecisionId = emptyMap(),
                 decisionFeedback = emptyMap()
             )
         }
@@ -792,6 +802,7 @@ class BotArkViewModel(application: Application) : AndroidViewModel(application) 
             }
             st.copy(
                 decidingDecisionIds = st.decidingDecisionIds + decision.id,
+                decidingOptionByDecisionId = st.decidingOptionByDecisionId + (decision.id to option.id),
                 decisionFeedback = clearedFeedback
             )
         }
@@ -825,7 +836,12 @@ class BotArkViewModel(application: Application) : AndroidViewModel(application) 
                 commandErrorChannel.send(message)
             } finally {
                 pendingDecisionIds.remove(decision.id)
-                _uiState.update { it.copy(decidingDecisionIds = it.decidingDecisionIds - decision.id) }
+                _uiState.update {
+                    it.copy(
+                        decidingDecisionIds = it.decidingDecisionIds - decision.id,
+                        decidingOptionByDecisionId = it.decidingOptionByDecisionId - decision.id
+                    )
+                }
             }
         }
     }

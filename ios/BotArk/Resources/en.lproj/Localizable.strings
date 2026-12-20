@@ -209,3 +209,5 @@
 "%@ Needs Your Decision" = "%@ Needs Your Decision";
 "Connect to the desktop app to respond to decisions." = "Connect to the desktop app to respond to decisions.";
 "Decision failed (HTTP %lld)" = "Decision failed (HTTP %lld)";
+"Always allow uploads to this site" = "Always allow uploads to this site";
+"Always allow all %@ actions" = "Always allow all %@ actions";

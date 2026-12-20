@@ -123,12 +123,17 @@ struct ApprovalsView: View {
             }
 
             if !decision.options.isEmpty {
-                HStack(spacing: 7) {
+                DecisionFlowLayout(spacing: 7) {
                     ForEach(decision.options) { option in
-                        decisionOptionButton(decision: decision, option: option, isBusy: isBusy)
+                        decisionOptionButton(
+                            decision: decision,
+                            option: option,
+                            isBusy: isBusy,
+                            submittingOptionId: store.decidingOptionByDecisionId[decision.id]
+                        )
                     }
-                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(14)
@@ -140,10 +145,16 @@ struct ApprovalsView: View {
         .shadow(color: ArkTheme.cardShadow, radius: 10, y: 4)
     }
 
-    private func decisionOptionButton(decision: SyncedDecision, option: SyncedDecisionOption, isBusy: Bool) -> some View {
+    private func decisionOptionButton(
+        decision: SyncedDecision,
+        option: SyncedDecisionOption,
+        isBusy: Bool,
+        submittingOptionId: String?
+    ) -> some View {
         let style = option.style ?? "default"
         let fill: Color = style == "primary" ? ArkTheme.ink : style == "danger" ? ArkTheme.rose.opacity(0.10) : ArkTheme.subtleFill
         let fg: Color = style == "primary" ? ArkTheme.onInk : style == "danger" ? ArkTheme.rose : .primary
+        let isSubmittingThis = isBusy && submittingOptionId == option.id
 
         return Button {
             guard !isBusy else { return }
@@ -151,13 +162,14 @@ struct ApprovalsView: View {
             Task { await store.decideDecision(decision, option: option) }
         } label: {
             HStack(spacing: 5) {
-                if isBusy && style == "primary" {
+                if isSubmittingThis {
                     ProgressView()
                         .controlSize(.mini)
                 }
                 Text(option.displayLabel)
                     .font(ArkFont.semibold(11.5))
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
             }
             .foregroundStyle(fg)
             .padding(.horizontal, 11)
@@ -166,7 +178,7 @@ struct ApprovalsView: View {
         }
         .buttonStyle(.plain)
         .disabled(isBusy)
-        .opacity(isBusy ? 0.55 : 1)
+        .opacity(isBusy && !isSubmittingThis ? 0.55 : 1)
     }
 
     @ViewBuilder
@@ -277,5 +289,57 @@ struct ApprovalsView: View {
     private func decide(_ item: PendingApprovalItem, decision: String) {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         Task { await store.decideApproval(item: item, decision: decision) }
+    }
+}
+
+
+/// Left-to-right wrapping layout so 4+ or long quick-reply buttons wrap onto multiple rows.
+private struct DecisionFlowLayout: Layout {
+    var spacing: CGFloat = 7
+
+    private func measuredSize(for subview: Subviews.Element, maxWidth: CGFloat) -> CGSize {
+        let natural = subview.sizeThatFits(.unspecified)
+        guard natural.width > maxWidth else { return natural }
+        return subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var maxUsedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = measuredSize(for: subview, maxWidth: maxWidth)
+            if x > 0, x + size.width > maxWidth {
+                maxUsedWidth = max(maxUsedWidth, x - spacing)
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        maxUsedWidth = max(maxUsedWidth, max(0, x - spacing))
+        return CGSize(width: proposal.width ?? maxUsedWidth, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = measuredSize(for: subview, maxWidth: bounds.width)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }

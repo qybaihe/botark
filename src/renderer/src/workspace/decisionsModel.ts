@@ -20,12 +20,25 @@ export interface DecisionOption {
   style?: DecisionOptionStyle
 }
 
+export type DecisionOptionLabelVariant =
+  | 'uploads'
+  | 'site'
+  | 'item'
+  | 'recipient'
+  | 'destination'
+  | 'connector_service'
+  | 'connector_all'
+  | 'always'
+
 /** Adapter routing payload for one option (kept out of the mobile wire unless needed). */
 export interface DecisionOptionRoute {
   decision: string
   scope?: string
   opensUrl?: string
   value?: unknown
+  /** Set when the label was generated from a canonical allow_always variant (not a custom server label). */
+  labelVariant?: DecisionOptionLabelVariant
+  serviceName?: string
 }
 
 export interface DecisionItem {
@@ -250,6 +263,28 @@ function formatDecisionTitle(approval: MuseApproval): string {
   return `Allow Muse to share information with ${approval.host}?`
 }
 
+function allowAlwaysLabelVariant(opts?: {
+  scope?: string
+  serviceName?: string
+  host?: string
+  isUpload?: boolean
+}): DecisionOptionLabelVariant {
+  switch (opts?.scope) {
+    case 'connector_all_actions':
+      return opts.serviceName ? 'connector_service' : 'connector_all'
+    case 'entity':
+      return 'item'
+    case 'recipient':
+      return 'recipient'
+    case 'destination':
+      return 'destination'
+    case 'destination_domain':
+      return opts.isUpload ? 'uploads' : 'site'
+    default:
+      return opts?.host ? (opts.isUpload ? 'uploads' : 'site') : 'always'
+  }
+}
+
 function buildOptions(
   options: readonly MuseApprovalOption[],
   context?: { serviceName?: string; host?: string; isUpload?: boolean }
@@ -266,10 +301,15 @@ function buildOptions(
       label: opt.label || defaultDecisionOptionLabel(opt.kind, { ...context, scope: opt.scope }),
       style: decisionOptionStyle(opt.kind, out.length)
     })
+    const variant = !opt.label && opt.kind === 'allow_always'
+      ? allowAlwaysLabelVariant({ ...context, scope: opt.scope })
+      : undefined
     routes[id] = {
       decision: opt.kind,
       ...(opt.scope ? { scope: opt.scope } : {}),
-      ...(opt.opensUrl ? { opensUrl: opt.opensUrl } : {})
+      ...(opt.opensUrl ? { opensUrl: opt.opensUrl } : {}),
+      ...(variant ? { labelVariant: variant } : {}),
+      ...(variant === 'connector_service' && context?.serviceName ? { serviceName: context.serviceName } : {})
     }
   })
   return { options: out, routes }
@@ -444,7 +484,9 @@ export function toMobileSyncedDecision(item: DecisionItem): MobileSyncedDecision
       ...(opt.style ? { style: opt.style } : {}),
       ...(route?.decision ? { decision: route.decision } : {}),
       ...(route?.scope ? { scope: route.scope } : {}),
-      ...(route?.opensUrl ? { opensUrl: route.opensUrl } : {})
+      ...(route?.opensUrl ? { opensUrl: route.opensUrl } : {}),
+      ...(route?.labelVariant ? { labelVariant: route.labelVariant } : {}),
+      ...(route?.serviceName ? { serviceName: route.serviceName } : {})
     }
   })
   return {
@@ -471,7 +513,9 @@ export function fromMobileSyncedDecision(item: MobileSyncedDecision): DecisionIt
     optionRoutes[opt.id] = {
       decision: opt.decision ?? opt.id,
       ...(opt.scope ? { scope: opt.scope } : {}),
-      ...(opt.opensUrl ? { opensUrl: opt.opensUrl } : {})
+      ...(opt.opensUrl ? { opensUrl: opt.opensUrl } : {}),
+      ...(opt.labelVariant ? { labelVariant: opt.labelVariant as DecisionOptionLabelVariant } : {}),
+      ...(opt.serviceName ? { serviceName: opt.serviceName } : {})
     }
   }
   return {
@@ -528,11 +572,24 @@ export function createAdapterApprovalDecisionSource(
         return { ok: true, status: 'resolved', optionId }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        const code = /approval_in_progress|already|resolved/i.test(message)
-          ? 'already_resolved'
-          : /expired|timed.?out/i.test(message)
-            ? 'decision_expired'
-            : 'failed'
+        const meta = error && typeof error === 'object'
+          ? (error as { status?: unknown; upstreamCode?: unknown; code?: unknown })
+          : undefined
+        const status = typeof meta?.status === 'number' ? meta.status : undefined
+        const upstreamCode =
+          typeof meta?.upstreamCode === 'string'
+            ? meta.upstreamCode
+            : typeof meta?.code === 'string' && meta.code.includes('_')
+              ? meta.code
+              : undefined
+        const code =
+          upstreamCode === 'approval_in_progress' ||
+          status === 409 ||
+          /approval_in_progress|already|resolved|正在处理/i.test(message)
+            ? 'already_resolved'
+            : status === 410 || /expired|timed.?out/i.test(message)
+              ? 'decision_expired'
+              : 'failed'
         return { ok: false, code, message }
       }
     }

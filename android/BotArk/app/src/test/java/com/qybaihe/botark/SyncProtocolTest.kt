@@ -467,6 +467,36 @@ class SyncProtocolTest {
         assertEquals(1, decisionsState.inboxBadgeCount)
     }
 
+    @Test
+    fun standalonePendingApprovalsExcludeDesktopDecisionsWhenDirectCredentialsSynced() {
+        val snapshot = WorkspaceSnapshot(
+            approvals = mapOf(
+                "acc_desktop_hermes" to listOf(SyncedApproval(id = "req_shared", status = "pending", title = "Shared desktop approval")),
+                "acc_and_hermes_local" to listOf(SyncedApproval(id = "req_local", status = "pending", title = "Phone-local approval"))
+            ),
+            decisions = listOf(
+                SyncedDecision(
+                    id = "hermes:acc_desktop_hermes:req_shared", source = "hermes",
+                    accountId = "acc_desktop_hermes", platformId = "hermes", approvalId = "req_shared",
+                    title = "Shared desktop approval", createdAt = 1.0, status = "pending",
+                    options = listOf(SyncedDecisionOption(id = "allow_once", label = "Allow once"))
+                )
+            )
+        )
+        val state = BotArkUiState(
+            snapshot = snapshot,
+            directHermesCredentials = listOf(
+                DirectHermesCredential(accountId = "acc_desktop_hermes", baseUrl = "http://127.0.0.1:8642"),
+                DirectHermesCredential(accountId = "acc_and_hermes_local", baseUrl = "http://127.0.0.1:8643")
+            ),
+            connectionState = BridgeConnectionState.Connected("Mac", "127.0.0.1"),
+            desktopCapabilities = setOf(MOBILE_CAP_DECISIONS)
+        )
+        assertEquals(listOf("hermes:acc_desktop_hermes:req_shared"), state.pendingDecisions.map { it.id })
+        assertEquals(listOf("acc_and_hermes_local::req_local"), state.standalonePendingApprovals.map { it.id })
+        assertEquals(2, state.inboxBadgeCount)
+    }
+
     private fun jsonError(code: String): DecideDecisionApiResponse =
         Json { ignoreUnknownKeys = true }.decodeFromString("""{"ok":false,"code":"$code","message":"err"}""")
 }

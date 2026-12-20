@@ -100,10 +100,20 @@ function recomputeDecisions(extra: readonly DecisionItem[] = []): MobileSyncedDe
         prev.title === item.title &&
         prev.detail === item.detail &&
         prev.createdAt === item.createdAt &&
+        prev.expiresAt === item.expiresAt &&
+        prev.botId === item.botId &&
+        prev.roomId === item.roomId &&
         prev.options.length === item.options.length &&
         prev.options.every((opt, i) => {
           const p = item.options[i]
-          return p?.id === opt.id && p?.label === opt.label && p?.style === opt.style && p?.scope === opt.scope && p?.decision === opt.decision
+          return (
+            p?.id === opt.id &&
+            p?.label === opt.label &&
+            p?.style === opt.style &&
+            p?.scope === opt.scope &&
+            p?.decision === opt.decision &&
+            p?.opensUrl === opt.opensUrl
+          )
         })
       )
     })
