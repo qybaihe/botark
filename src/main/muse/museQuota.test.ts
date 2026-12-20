@@ -535,4 +535,42 @@ describe('MuseSessionManager quota refresh across isolated partitions', () => {
     expect(snap.success).toBe(true)
     expect(snap.subscription?.usage.percentUsed).toBe(27)
   })
+
+  it('times out a stalled response body after headers instead of wedging session.quotaRead forever', async () => {
+    vi.useFakeTimers()
+    try {
+      const acc = 'acc_stalled_body'
+      const ses = h.getSession(partitionForAccount(acc))
+      h.state.backends.set('stalled-secret', backend({ percentUsed: 63 }))
+      await ses.cookies.set(hatch('stalled-secret'))
+
+      const originalFetch = ses.fetch.getMockImplementation()!
+      let stall = true
+      ses.fetch.mockImplementation(((url: string, init?: RequestInit) => {
+        if (stall && init?.method === 'POST') {
+          return Promise.resolve(
+            new Response(new ReadableStream<Uint8Array>({ start() {} }), {
+              status: 200,
+              headers: { 'content-type': 'text/x-component' }
+            })
+          )
+        }
+        return originalFetch(url, init)
+      }) as typeof ses.fetch)
+
+      const pending = manager.refreshQuota(acc)
+      for (let i = 0; i < 20; i++) await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(30_000)
+      const timedOut = await pending
+      expect(timedOut.success).toBe(false)
+      expect(timedOut.errorCode).toBe('timeout')
+
+      stall = false
+      const recovered = await manager.refreshQuota(acc)
+      expect(recovered.success).toBe(true)
+      expect(recovered.subscription?.usage.percentUsed).toBe(63)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

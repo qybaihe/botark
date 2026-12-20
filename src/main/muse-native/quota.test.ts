@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  decodeNextFlightPayload,
   extractActionIdCandidatesFromSource,
   extractActionIdFromSource,
   extractSubscriptionFromHtml,
   fetchSubscription,
+  normalizeSubscription,
   parseSubscriptionActionBody,
   sanitizeMuseQuotaErrorText
 } from './quota'
@@ -293,5 +295,183 @@ describe('Muse quota Server Action regression coverage', () => {
     expect(clean).not.toContain('super-secret-cookie')
     expect(clean).not.toContain('abc.def.ghi')
     expect(clean).not.toContain('eyJhbGciOiJIUzI1NiJ9')
+  })
+})
+
+describe('Muse quota resilience regressions (Issue #221)', () => {
+  it('resolves React Flight $-references across split subscription/tier/usage rows and $n bigints', async () => {
+    const flightBody = [
+      '0:{"a":"$@1","q":"","i":false}',
+      '1:{"success":true,"subscription":"$2"}',
+      '2:{"tier":"$3","usage":"$4","statusSubtitle":"Weekly limit resets on Dec 27","topupBalance":"$n160000000","topupTotal":160000000}',
+      '3:{"tierId":"hatch_pro","name":"Muse Pro","tierCode":"HATCH_PRO","isPaid":true,"rank":1}',
+      '4:{"state":"METERED","percentUsed":42,"resetsAt":1798233600,"quotaStatus":"SUFFICIENT"}'
+    ].join('\n')
+
+    const parsed = parseSubscriptionActionBody(flightBody)
+    expect(parsed.success).toBe(true)
+    expect(parsed.subscription?.tier.name).toBe('Muse Pro')
+    expect(parsed.subscription?.usage.percentUsed).toBe(42)
+    expect(parsed.subscription?.usage.resetsAt).toBe(1798233600)
+    expect(parsed.subscription?.topupBalance).toBe(160000000)
+
+    const liveId = 'a1'.repeat(21)
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        const id = new Headers(init.headers).get('Next-Action')
+        return id === liveId
+          ? new Response(flightBody, { headers: { 'content-type': 'text/x-component' } })
+          : new Response('', { status: 404 })
+      }
+      return new Response(`(0,e.createServerReference)("${liveId}",e.callServer,void 0,e.findSourceMapURL,"fetchSubscriptionAction")`, {
+        headers: { 'content-type': 'text/html' }
+      })
+    })
+    const snap = await fetchSubscription(fetch, { accountId: 'flight-refs' })
+    expect(snap.success).toBe(true)
+    expect(snap.subscription?.tier.name).toBe('Muse Pro')
+    expect(snap.subscription?.usage.percentUsed).toBe(42)
+  })
+
+  it('decodes (self.__next_f=self.__next_f||[]).push bootstrap chunks and $-referenced inline subscriptions', () => {
+    const flight = '1:{"success":true,"subscription":"$2"}\n2:{"tier":{"tierId":"hatch_free","name":"Muse Free"},"usage":{"state":"METERED","percentUsed":19}}'
+    const html = `<script>(self.__next_f=self.__next_f||[]).push([0])</script><script>(self.__next_f=self.__next_f||[]).push([1,${JSON.stringify(flight)}])</script>`
+    expect(decodeNextFlightPayload(html)).toContain('"subscription":"$2"')
+    const sub = extractSubscriptionFromHtml(html)
+    expect(sub?.tier.name).toBe('Muse Free')
+    expect(sub?.usage.percentUsed).toBe(19)
+  })
+
+  it('normalizes renamed usage fields (usagePercent, remaining, unlimited, ISO/ms resetsAt, plan alias)', async () => {
+    const plus = normalizeSubscription({
+      plan: { id: 'hatch_plus', name: 'Muse Plus', code: 'HATCH_PLUS', paid: true },
+      usage: { usagePercent: '37.4', resetAt: '2026-12-27T00:00:00.000Z' }
+    })
+    expect(plus?.tier.tierId).toBe('hatch_plus')
+    expect(plus?.tier.tierCode).toBe('HATCH_PLUS')
+    expect(plus?.tier.isPaid).toBe(true)
+    expect(plus?.usage.state).toBe('METERED')
+    expect(plus?.usage.percentUsed).toBe(37)
+    expect(plus?.usage.resetsAt).toBe(Math.floor(Date.parse('2026-12-27T00:00:00.000Z') / 1000))
+
+    const unlimited = normalizeSubscription({ tier: { name: 'Muse Pro' }, usage: { unlimited: true } })
+    expect(unlimited?.usage.state).toBe('UNLIMITED')
+
+    const remaining = normalizeSubscription({ tier: { name: 'Muse Free' }, usage: { remaining: 25, resetsAt: 1798233600000 } })
+    expect(remaining?.usage.state).toBe('METERED')
+    expect(remaining?.usage.percentUsed).toBe(75)
+    expect(remaining?.usage.resetsAt).toBe(1798233600)
+
+    const liveId = 'b2'.repeat(21)
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        const id = new Headers(init.headers).get('Next-Action')
+        return id === liveId
+          ? new Response('1:{"success":true,"subscription":{"usage":{"usagePercent":37}}}', {
+              headers: { 'content-type': 'text/x-component' }
+            })
+          : new Response('', { status: 404 })
+      }
+      return new Response(`(0,e.createServerReference)("${liveId}",e.callServer,void 0,e.findSourceMapURL,"fetchSubscriptionAction")`)
+    })
+    const snap = await fetchSubscription(fetch, { accountId: 'renamed-usage' })
+    expect(snap.success).toBe(true)
+    expect(snap.subscription?.usage.percentUsed).toBe(37)
+  })
+
+  it('discovers $ACTION_ID_ references, shorter non-40-hex action IDs, and broader quota action names', () => {
+    const actionId = '7f00aa11bb22cc33dd44ee55ff6600112233aabbcc'
+    expect(extractActionIdCandidatesFromSource(`["$F0","$ACTION_ID_${actionId}"]`)).toContain(actionId)
+
+    const shortId = '7f00aa11bb22cc33dd44ee55ff66001122'
+    expect(
+      extractActionIdCandidatesFromSource(
+        `(0,e.createServerReference)("${shortId}",e.callServer,void 0,e.findSourceMapURL,"getAccountUsageAction")`
+      )
+    ).toContain(shortId)
+
+    const longHex = 'f'.repeat(72)
+    expect(extractActionIdCandidatesFromSource(`/* "fetchSubscriptionAction" */ "${longHex}"`)).not.toContain('f'.repeat(64))
+  })
+
+  it('discovers quota actions when Muse moves Settings Usage to /settings/usage with renamed action', async () => {
+    const liveId = 'c3'.repeat(21)
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        const id = new Headers(init.headers).get('Next-Action')
+        return id === liveId ? new Response(subscription) : new Response('', { status: 404 })
+      }
+      if (url === 'https://muse.ai/') {
+        return new Response('<html data-dpl-id="dpl_Moved"><body>app shell</body></html>', { headers: { 'content-type': 'text/html' } })
+      }
+      if (url === 'https://muse.ai/settings/usage') {
+        return new Response('<html><script src="/_next/static/immutable/chunks/usage-page.js"></script></html>', {
+          headers: { 'content-type': 'text/html' }
+        })
+      }
+      if (url.startsWith('https://muse.ai/_next/static/immutable/chunks/usage-page.js')) {
+        return new Response(`(0,s.createServerReference)("${liveId}",s.callServer,void 0,s.findSourceMapURL,"getAccountUsageAction")`)
+      }
+      return new Response('', { status: 404 })
+    })
+
+    const snap = await fetchSubscription(fetch, { accountId: 'moved-settings-usage' })
+    expect(snap.success).toBe(true)
+    expect(snap.subscription?.tier.tierId).toBe('free')
+  })
+
+  it('expands Webpack dynamic chunk maps during discovery', async () => {
+    const liveId = 'd4'.repeat(21)
+    const fetchedUrls: string[] = []
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        const id = new Headers(init.headers).get('Next-Action')
+        return id === liveId ? new Response(subscription) : new Response('', { status: 404 })
+      }
+      fetchedUrls.push(url)
+      if (url === 'https://muse.ai/') {
+        return new Response('<html><script src="/_next/static/chunks/webpack.js"></script></html>', {
+          headers: { 'content-type': 'text/html' }
+        })
+      }
+      if (url.startsWith('https://muse.ai/_next/static/chunks/webpack.js')) {
+        return new Response('e.u=e=>"static/chunks/"+e+"."+{901:"a1b2c3d4"}[e]+".js"; e.e(901);')
+      }
+      if (url.startsWith('https://muse.ai/_next/static/chunks/901.a1b2c3d4.js')) {
+        return new Response(`(0,s.createServerReference)("${liveId}",s.callServer,void 0,s.findSourceMapURL,"fetchSubscriptionAction")`)
+      }
+      return new Response('', { status: 404 })
+    })
+
+    const snap = await fetchSubscription(fetch, { accountId: 'webpack-chunk-map' })
+    expect(snap.success).toBe(true)
+    expect(fetchedUrls.some((u) => u.startsWith('https://muse.ai/_next/static/chunks/901.a1b2c3d4.js'))).toBe(true)
+  })
+
+  it('classifies a 200 logged-out landing response on POST as signed_out rather than action_not_found', async () => {
+    const fetch = vi.fn(async () =>
+      new Response('<!DOCTYPE html><html><body><div aria-label="Muse landing page"></div></body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'x-matched-path': '/oidc/logged-out' }
+      })
+    )
+    await expect(fetchSubscription(fetch, { accountId: 'post-logged-out', rediscover: false })).rejects.toMatchObject({
+      code: 'signed_out'
+    })
+  })
+
+  it('forwards caller AbortSignal to Server Action POSTs and REST fallback requests', async () => {
+    const controller = new AbortController()
+    let postSawSignal = false
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        postSawSignal = Boolean(init?.signal)
+        controller.abort()
+        init?.signal?.throwIfAborted()
+      }
+      return new Response('', { status: 404 })
+    })
+    await expect(fetchSubscription(fetch, { accountId: 'abort-signal', signal: controller.signal })).rejects.toThrow()
+    expect(postSawSignal).toBe(true)
   })
 })

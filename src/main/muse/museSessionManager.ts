@@ -221,6 +221,7 @@ interface AccountSession {
   quota?: MuseQuotaSnapshot
   quotaTimer?: ReturnType<typeof setInterval>
   quotaRead?: Promise<MuseQuotaSnapshot>
+  quotaReadChunkHead?: string
   subscriptions: Map<InspectorSubscription, InspectorWatch>
   approvalSnapshots: MuseApprovalSnapshots
   approvalVersion: number
@@ -1769,11 +1770,18 @@ export class MuseSessionManager {
 
   async refreshQuota(accountId: string): Promise<MuseQuotaSnapshot> {
     const session = this.sessions.get(accountId)
-    if (session?.quotaRead) return session.quotaRead
+    const chunkHead = this.recentChunks.get(accountId)?.[0]
+    if (session?.quotaRead && session.quotaReadChunkHead === chunkHead) return session.quotaRead
     const request = this.runQuotaRefresh(accountId).finally(() => {
-      if (session?.quotaRead === request) session.quotaRead = undefined
+      if (session?.quotaRead === request) {
+        session.quotaRead = undefined
+        session.quotaReadChunkHead = undefined
+      }
     })
-    if (session) session.quotaRead = request
+    if (session) {
+      session.quotaRead = request
+      session.quotaReadChunkHead = chunkHead
+    }
     return request
   }
 
