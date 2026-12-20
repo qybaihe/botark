@@ -22,6 +22,13 @@ public struct PendingApprovalItem: Identifiable, Equatable {
     public let approval: SyncedApproval
 }
 
+public enum DecisionCardFeedback: Equatable, Sendable {
+    case resolved(optionLabel: String)
+    case alreadyResolved
+    case expired
+    case failed(String)
+}
+
 @Observable
 @MainActor
 public final class BotArkStore {
@@ -33,12 +40,16 @@ public final class BotArkStore {
     public var desktopCapabilities: Set<String> = []
     public var lastError: String?
     public var pairingBusy = false
+    public var decidingDecisionIds: Set<String> = []
+    public var decisionFeedback: [String: DecisionCardFeedback] = [:]
 
     private let bridge = DesktopBridgeClient()
     private let directHermes = DirectHermesClient()
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempt: Int = 0
     private var activeDirectTasks: [String: Task<Void, Never>] = [:]
+    private var decisionRequestTracker = DecisionRequestTracker()
+    private var decisionFeedbackTasks: [String: Task<Void, Never>] = [:]
 
     private static var cacheUrl: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -71,6 +82,45 @@ public final class BotArkStore {
             }
         }
         return list
+    }
+
+    /// True only when the paired desktop negotiated `decisions-v1`; older desktops use legacy approvals.
+    public var supportsDecisionInbox: Bool {
+        connectionState.isBridgeConnected && desktopCapabilities.contains(DesktopBridgeClient.decisionsCapability)
+    }
+
+    public var pendingDecisions: [SyncedDecision] {
+        let now = Date().timeIntervalSince1970 * 1000
+        return (snapshot.decisions ?? [])
+            .filter { $0.isPending(nowMs: now) }
+            .sorted { lhs, rhs in
+                lhs.createdAt == rhs.createdAt ? lhs.id < rhs.id : lhs.createdAt < rhs.createdAt
+            }
+    }
+
+    /// Phone-local standalone Hermes approvals (not routed through the desktop bridge).
+    public var standalonePendingApprovals: [PendingApprovalItem] {
+        pendingApprovals.filter { item in
+            item.accountId.hasPrefix("acc_ios_") ||
+            directHermesCredentials.contains { $0.accountId == item.accountId }
+        }
+    }
+
+    public var inboxBadgeCount: Int {
+        supportsDecisionInbox ? pendingDecisions.count + standalonePendingApprovals.count : pendingApprovals.count
+    }
+
+    public func botName(for decision: SyncedDecision) -> String {
+        if let botId = decision.botId, let bot = snapshot.bots.first(where: { $0.id == botId }) {
+            return bot.name
+        }
+        if let bot = snapshot.bots.first(where: { $0.activeAccountId == decision.accountId }) {
+            return bot.name
+        }
+        if let acc = snapshot.accounts[decision.accountId], !acc.displayName.isEmpty {
+            return acc.displayName
+        }
+        return decision.platform?.displayName ?? decision.sourceBadge
     }
 
     public func status(for bot: SyncedBot) -> ConnectionStatus {
@@ -188,6 +238,10 @@ public final class BotArkStore {
         KeychainStore.clearPairedDesktop()
         pairedDesktop = nil
         desktopCapabilities = []
+        decidingDecisionIds = []
+        decisionFeedback = [:]
+        decisionFeedbackTasks.values.forEach { $0.cancel() }
+        decisionFeedbackTasks = [:]
         connectionState = .unpaired
     }
 
@@ -687,6 +741,67 @@ public final class BotArkStore {
         }
     }
 
+    public func decideDecision(_ decision: SyncedDecision, option: SyncedDecisionOption) async {
+        // Double-tap guard: ignore taps while a decision for this card is already in flight.
+        guard !decidingDecisionIds.contains(decision.id) else { return }
+        guard let desktop = pairedDesktop, connectionState.isBridgeConnected else {
+            decisionFeedback[decision.id] = .failed(String(localized: "Connect to the desktop app to respond to decisions."))
+            return
+        }
+        decidingDecisionIds.insert(decision.id)
+        if case .failed = decisionFeedback[decision.id] {
+            decisionFeedback.removeValue(forKey: decision.id)
+        }
+        defer { decidingDecisionIds.remove(decision.id) }
+
+        let requestId = decisionRequestTracker.clientRequestId(decisionId: decision.id, optionId: option.id)
+        do {
+            _ = try await bridge.decideDecision(
+                desktop: desktop,
+                decisionId: decision.id,
+                optionId: option.id,
+                clientRequestId: requestId
+            )
+            decisionRequestTracker.clear(decisionId: decision.id)
+            if var decisions = snapshot.decisions {
+                decisions.removeAll { $0.id == decision.id }
+                snapshot.decisions = decisions
+                saveCacheToDisk()
+            }
+            setTemporaryDecisionFeedback(.resolved(optionLabel: option.displayLabel), for: decision.id)
+        } catch {
+            let message = error.localizedDescription
+            let lowered = message.lowercased()
+            if lowered.contains("expired") {
+                if var decisions = snapshot.decisions {
+                    decisions.removeAll { $0.id == decision.id }
+                    snapshot.decisions = decisions
+                }
+                setTemporaryDecisionFeedback(.expired, for: decision.id)
+            } else if lowered.contains("already") || lowered.contains("no longer pending") {
+                if var decisions = snapshot.decisions {
+                    decisions.removeAll { $0.id == decision.id }
+                    snapshot.decisions = decisions
+                }
+                setTemporaryDecisionFeedback(.alreadyResolved, for: decision.id)
+            } else {
+                decisionFeedback[decision.id] = .failed(message)
+            }
+            lastError = message
+        }
+    }
+
+    private func setTemporaryDecisionFeedback(_ feedback: DecisionCardFeedback, for decisionId: String) {
+        decisionFeedbackTasks[decisionId]?.cancel()
+        decisionFeedback[decisionId] = feedback
+        decisionFeedbackTasks[decisionId] = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.decisionFeedback.removeValue(forKey: decisionId)
+            self?.decisionFeedbackTasks.removeValue(forKey: decisionId)
+        }
+    }
+
     // MARK: - Live WebSocket Handling
 
     private func openLiveSocket(for desktop: PairedDesktopInfo) {
@@ -769,9 +884,19 @@ public final class BotArkStore {
         case "approvals":
             if let accountId = env.accountId, let pending = env.pending {
                 snapshot.approvals[accountId] = pending
-                if let first = pending.first {
+                if !supportsDecisionInbox, let first = pending.first {
                     let botName = snapshot.bots.first { $0.activeAccountId == accountId }?.name ?? "BotArk"
                     postLocalNotification(title: String.localizedStringWithFormat(String(localized: "%@ Needs Security Approval"), botName), body: first.title)
+                }
+            }
+        case "decisions":
+            if let decisions = env.decisions {
+                snapshot.decisions = decisions
+                if supportsDecisionInbox, let first = decisions.first(where: { $0.isPending() }) {
+                    postLocalNotification(
+                        title: String.localizedStringWithFormat(String(localized: "%@ Needs Your Decision"), botName(for: first)),
+                        body: first.title
+                    )
                 }
             }
         default:
