@@ -9,8 +9,8 @@ import {
   type ReactNode
 } from 'react'
 import { ArrowRight, Check, Clock3, Inbox, Loader2 } from 'lucide-react'
+import type { MuseApproval } from '@adapters/types'
 import { adapterRegistry } from '@adapters/registry'
-import { openCanvasSource } from '@/components/canvas/canvasNavigation'
 import { formatRelativeTime, type WorkspaceApprovalEntry } from '@/components/canvas/canvasView'
 import { useWorkspaceApprovals } from '@/components/canvas/useWorkspaceApprovals'
 import { ArkRelayOrbSvg, ArkShieldVaultSvg } from '@/components/ui/ArkGlyphs'
@@ -475,6 +475,43 @@ export interface WorkspaceDecisionInboxProps {
   showHeader?: boolean
 }
 
+const defaultDecisionTimestampTracker = createDecisionTimestampTracker()
+
+export function collectWorkspaceDecisionItems(
+  approvals: readonly WorkspaceApprovalEntry[],
+  tracker = defaultDecisionTimestampTracker,
+  now = Date.now()
+): DecisionItem[] {
+  const targets = approvals.map((entry) => ({
+    accountId: entry.accountId,
+    platformId: entry.platformId,
+    ...(entry.botId ? { botId: entry.botId } : {})
+  }))
+  const byAccount: Record<string, MuseApproval[]> = {}
+  for (const entry of approvals) {
+    ;(byAccount[entry.accountId] ??= []).push(entry.approval)
+  }
+  return collectApprovalDecisions(byAccount, targets, now, tracker)
+}
+
+/**
+ * Mirrors `LiveRunsPanel.jumpToLiveRun`: clear the target's remembered web
+ * session before `selectBot` so the native conversation opens, the previous
+ * bot's web-session state is preserved, history isn't refreshed twice, and
+ * `selectBot` closes the Workspace Canvas.
+ */
+export function jumpToDecision(item: Pick<DecisionItem, 'botId' | 'roomId'>): void {
+  const targetId = item.roomId ?? item.botId
+  if (!targetId) return
+  useBotStore.setState((s) => ({
+    ...(s.selectedBotId === targetId && s.webSessionOpen
+      ? { webSessionOpen: false, webSessionTargetUrl: null }
+      : {}),
+    webSessionByBot: { ...(s.webSessionByBot ?? {}), [targetId]: false }
+  }))
+  useBotStore.getState().selectBot(targetId)
+}
+
 /**
  * Drop-in Workspace Canvas wrapper: subscribes to Hermes + Muse Sentinel
  * approvals (unless `approvals` / `decisions` are passed from the parent),
@@ -525,16 +562,7 @@ export function WorkspaceDecisionInbox({
   }, [registry, shouldPullExternal])
 
   const items = useMemo(() => {
-    const targets = approvals.map((entry) => ({
-      accountId: entry.accountId,
-      platformId: entry.platformId,
-      ...(entry.botId ? { botId: entry.botId } : {})
-    }))
-    const byAccount: Record<string, Array<(typeof approvals)[number]['approval']>> = {}
-    for (const entry of approvals) {
-      ;(byAccount[entry.accountId] ??= []).push(entry.approval)
-    }
-    const mapped = collectApprovalDecisions(byAccount, targets, Date.now(), trackerRef.current)
+    const mapped = collectWorkspaceDecisionItems(approvals, trackerRef.current)
     const byId = new Map<string, DecisionItem>()
     for (const item of [...mapped, ...(decisionsProp ?? []), ...(shouldPullExternal ? externalItems : [])]) {
       if (!byId.has(item.id)) byId.set(item.id, item)
@@ -555,10 +583,7 @@ export function WorkspaceDecisionInbox({
   )
 
   const defaultOpen = useCallback((item: DecisionItem) => {
-    openCanvasSource({
-      ...(item.botId ? { botId: item.botId } : {}),
-      ...(item.roomId ? { roomId: item.roomId } : {})
-    })
+    jumpToDecision(item)
   }, [])
 
   const resolveSourceName = useCallback(

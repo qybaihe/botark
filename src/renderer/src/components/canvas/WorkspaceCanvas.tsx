@@ -15,6 +15,7 @@ import { WorkingNowCard } from './WorkingNowCard'
 import { useWorkspaceApprovals } from './useWorkspaceApprovals'
 import { LiveRunsPanel } from '@/components/workspace/LiveRunsPanel'
 import { QuotaOverviewStrip } from '@/components/workspace/QuotaOverviewStrip'
+import { collectWorkspaceDecisionItems, WorkspaceDecisionInbox } from '@/components/workspace/DecisionInbox'
 import { useNormalizedQuotas, useQuotaSnapshots } from '@/components/workspace/quotaSnapshotStore'
 import { useBotStore } from '@/store/botStore'
 import { usePrefsStore } from '@/store/prefsStore'
@@ -255,6 +256,11 @@ export function WorkspaceCanvas() {
     () => selectNeedsYou({ bots, accounts, messages, rooms, roomErrors, approvals }),
     [bots, accounts, messages, rooms, roomErrors, approvals]
   )
+  const decisionItems = useMemo(() => collectWorkspaceDecisionItems(approvals), [approvals])
+  const nonApprovalNeedsYou = useMemo(
+    () => needsYou.filter((item) => item.kind !== 'approval'),
+    [needsYou]
+  )
   const working = useMemo(
     () =>
       selectWorkingNow({
@@ -355,7 +361,8 @@ export function WorkspaceCanvas() {
                     {desktopNotice(approvalError)}
                   </p>
                 )}
-                {needsYou.length === 0 ? (
+                <WorkspaceDecisionInbox approvals={approvals} showHeader={false} hideWhenEmpty />
+                {nonApprovalNeedsYou.length === 0 && decisionItems.length === 0 ? (
                   <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-surface/60 px-4 py-10 text-center">
                     <span className="grid size-10 place-items-center rounded-full bg-status-online/12 text-status-online-ink">
                       <Check className="size-5" aria-hidden />
@@ -368,9 +375,9 @@ export function WorkspaceCanvas() {
                       )}
                     </p>
                   </div>
-                ) : (
+                ) : nonApprovalNeedsYou.length > 0 ? (
                   <div className="flex flex-col gap-2.5">
-                    {needsYou.map((item) => (
+                    {nonApprovalNeedsYou.map((item) => (
                       <NeedsYouCard
                         key={item.id}
                         item={item}
@@ -381,7 +388,7 @@ export function WorkspaceCanvas() {
                       />
                     ))}
                   </div>
-                )}
+                ) : null}
               </section>
 
               <div className="flex min-w-0 flex-col gap-5">
