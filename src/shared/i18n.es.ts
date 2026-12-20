@@ -2399,5 +2399,12 @@ export const ES: Record<string, string> = {
   "Gemini Web image upload failed: {0}": "Error al subir la imagen a Gemini Web: {0}",
   "Gemini Web image upload did not return a valid file reference": "La subida de la imagen a Gemini Web no devolvió una referencia de archivo válida",
   "Gemini Web image upload returned a disallowed upload URL": "La subida de la imagen a Gemini Web devolvió una URL de subida no permitida",
-  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web solo admite imágenes PNG, JPEG, WebP y GIF"
+  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web solo admite imágenes PNG, JPEG, WebP y GIF",
+  "Proxy host and port (1–65535) are required": "Introduce un host de proxy y un puerto válidos (1–65535)",
+  "Connector is running in persistent mode (no idle auto-shutdown). Only a SHA-256 hash of the token is stored on disk.": "El conector se está ejecutando en modo persistente (sin cierre automático por inactividad). En disco solo se guarda un hash SHA-256 del token.",
+  "MCP URL": "URL de MCP",
+  "Packaged desktop build": "Compilación de escritorio empaquetada",
+  "Packaged desktop release build": "Compilación de lanzamiento de escritorio",
+  "Could not update vault file permissions. Check file access and try again.": "No se pudieron actualizar los permisos de los archivos de la bóveda. Comprueba el acceso a los archivos e inténtalo de nuevo.",
+  "Clipboard unavailable": "Portapapeles no disponible"
 }

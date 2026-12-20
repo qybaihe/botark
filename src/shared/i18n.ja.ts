@@ -2526,5 +2526,12 @@ export const JA: Record<string, string> = {
   "Gemini Web image upload failed: {0}": "Gemini Web の画像アップロードに失敗しました：{0}",
   "Gemini Web image upload did not return a valid file reference": "Gemini Web の画像アップロードから有効なファイル参照が返されませんでした",
   "Gemini Web image upload returned a disallowed upload URL": "Gemini Web の画像アップロードが許可されていないアップロード URL を返しました",
-  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web で送信できるのは PNG、JPEG、WebP、GIF 画像のみです"
+  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web で送信できるのは PNG、JPEG、WebP、GIF 画像のみです",
+  "Proxy host and port (1–65535) are required": "有効なプロキシホストとポート（1–65535）を入力してください",
+  "Connector is running in persistent mode (no idle auto-shutdown). Only a SHA-256 hash of the token is stored on disk.": "コネクタは常駐モードで実行中です（アイドル時の自動停止なし）。ディスクにはトークンの SHA-256 ハッシュのみ保存されます。",
+  "MCP URL": "MCP URL",
+  "Packaged desktop build": "パッケージ済みデスクトップビルド",
+  "Packaged desktop release build": "デスクトップリリースビルド",
+  "Could not update vault file permissions. Check file access and try again.": "Vault ファイルの権限を更新できませんでした。ファイルのアクセス権を確認して再試行してください。",
+  "Clipboard unavailable": "クリップボードを利用できません"
 }

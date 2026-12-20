@@ -196,6 +196,7 @@ export function GeneralSettingsSection({
   const [newGroupName, setNewGroupName] = useState('')
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null)
   const [editingGroupName, setEditingGroupName] = useState('')
+  const cancelGroupRename = useRef(false)
 
   const [confirmWipeCreds, setConfirmWipeCreds] = useState(false)
   const [confirmResetAll, setConfirmResetAll] = useState(false)
@@ -442,10 +443,16 @@ export function GeneralSettingsSection({
                       value={editingGroupName}
                       onChange={(e) => setEditingGroupName(e.target.value)}
                       onBlur={() => {
-                        if (editingGroupName.trim()) renameGroup(g.id, editingGroupName.trim())
+                        if (!cancelGroupRename.current && editingGroupName.trim()) renameGroup(g.id, editingGroupName.trim())
                         setEditingGroupId(null)
                       }}
                       onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault()
+                          cancelGroupRename.current = true
+                          setEditingGroupId(null)
+                          return
+                        }
                         if (e.key === 'Enter') {
                           if (editingGroupName.trim()) renameGroup(g.id, editingGroupName.trim())
                           setEditingGroupId(null)
@@ -465,6 +472,7 @@ export function GeneralSettingsSection({
                     size="sm"
                     variant="ghost"
                     onClick={() => {
+                      cancelGroupRename.current = false
                       setEditingGroupId(g.id)
                       setEditingGroupName(g.name)
                     }}

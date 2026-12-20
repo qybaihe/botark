@@ -2528,5 +2528,12 @@ export const CA: Record<string, string> = {
   "Gemini Web image upload failed: {0}": "Ha fallat la pujada de la imatge a Gemini Web: {0}",
   "Gemini Web image upload did not return a valid file reference": "La pujada de la imatge a Gemini Web no ha retornat cap referència de fitxer vàlida",
   "Gemini Web image upload returned a disallowed upload URL": "La pujada de la imatge a Gemini Web ha retornat un URL de pujada no permès",
-  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web només admet imatges PNG, JPEG, WebP i GIF"
+  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web només admet imatges PNG, JPEG, WebP i GIF",
+  "Proxy host and port (1–65535) are required": "Introdueix un amfitrió de servidor intermediari i un port vàlids (1–65535)",
+  "Connector is running in persistent mode (no idle auto-shutdown). Only a SHA-256 hash of the token is stored on disk.": "El connector s'està executant en mode persistent (sense tancament automàtic per inactivitat). Al disc només es desa un hash SHA-256 del testimoni.",
+  "MCP URL": "URL de MCP",
+  "Packaged desktop build": "Compilació d'escriptori empaquetada",
+  "Packaged desktop release build": "Compilació de llançament d'escriptori",
+  "Could not update vault file permissions. Check file access and try again.": "No s'han pogut actualitzar els permisos dels fitxers de la cambra cuirassada. Comprova l'accés als fitxers i torna-ho a provar.",
+  "Clipboard unavailable": "El porta-retalls no està disponible"
 }

@@ -2528,5 +2528,12 @@ export const KO: Record<string, string> = {
   "Gemini Web image upload failed: {0}": "Gemini Web 이미지 업로드에 실패했어요: {0}",
   "Gemini Web image upload did not return a valid file reference": "Gemini Web 이미지 업로드가 유효한 파일 참조를 반환하지 않았어요",
   "Gemini Web image upload returned a disallowed upload URL": "Gemini Web 이미지 업로드가 허용되지 않은 업로드 URL을 반환했어요",
-  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web은 PNG, JPEG, WebP, GIF 이미지만 지원해요"
+  "Gemini Web supports PNG, JPEG, WebP, and GIF images only": "Gemini Web은 PNG, JPEG, WebP, GIF 이미지만 지원해요",
+  "Proxy host and port (1–65535) are required": "올바른 프록시 호스트와 포트(1–65535)를 입력하세요",
+  "Connector is running in persistent mode (no idle auto-shutdown). Only a SHA-256 hash of the token is stored on disk.": "커넥터가 상시 모드로 실행 중이에요(유휴 시 자동 종료 없음). 디스크에는 토큰의 SHA-256 해시만 저장돼요.",
+  "MCP URL": "MCP URL",
+  "Packaged desktop build": "패키징된 데스크톱 빌드",
+  "Packaged desktop release build": "데스크톱 릴리스 빌드",
+  "Could not update vault file permissions. Check file access and try again.": "금고 파일 권한을 업데이트하지 못했어요. 파일 접근 권한을 확인한 후 다시 시도하세요.",
+  "Clipboard unavailable": "클립보드를 사용할 수 없어요"
 }

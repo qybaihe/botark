@@ -918,5 +918,12 @@ export const ZH: Record<string, string> = {
   "decisions.expired": "已过期",
   "decisions.jump": "查看对话",
   "decisions.museShareTitle {0}": "允许 Muse 与 {0} 共享信息吗？",
-  "decisions.pendingCount {0}": "{0} 项待处理"
+  "decisions.pendingCount {0}": "{0} 项待处理",
+  "Proxy host and port (1–65535) are required": "请输入有效的代理主机和端口（1–65535）",
+  "Connector is running in persistent mode (no idle auto-shutdown). Only a SHA-256 hash of the token is stored on disk.": "连接器正以持久模式运行（不会因空闲自动关闭）。本地仅保存令牌的 SHA-256 哈希。",
+  "MCP URL": "MCP 地址",
+  "Packaged desktop build": "桌面正式打包版本",
+  "Packaged desktop release build": "桌面端发布构建版本",
+  "Could not update vault file permissions. Check file access and try again.": "无法更新保险库文件权限，请检查文件访问权限后重试。",
+  "Clipboard unavailable": "剪贴板不可用"
 }

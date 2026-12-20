@@ -132,7 +132,7 @@ export function AccountList({ bot, accounts }: AccountListProps) {
                 type="button"
                 disabled={!several}
                 onClick={() => setActiveAccount(bot.id, account.id)}
-                title={[account.handle, STATUS_LABEL[account.status]].filter(Boolean).join(' · ')}
+                title={[account.handle, t(STATUS_LABEL[account.status] ?? account.status)].filter(Boolean).join(' · ')}
                 className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md text-left disabled:cursor-default"
               >
                 <span className="relative shrink-0">
