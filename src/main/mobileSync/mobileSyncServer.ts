@@ -32,6 +32,7 @@ import {
   type MobileBridgeLiveEvent,
   type MobileDecisionDecideCommand,
   type MobileDecisionDecideResult,
+  type MobilePlatformId,
   type MobileRelayCommand,
   type MobileRoomCreateCommand,
   type MobileRoomCreateResult,
@@ -68,6 +69,12 @@ const RESOLVED_DECISION_TTL_MS = 10 * 60 * 1000
 const MAX_WS_BUFFERED_BYTES = 16 * 1024 * 1024
 const HEARTBEAT_INTERVAL_MS = 15_000
 const WS_HEARTBEAT_PAYLOAD = 'botark'
+
+/** Lazily UTF-8 encoded once per distinct outbound frame and shared across fan-out sockets. */
+interface OutboundFrame {
+  text: string
+  bytes?: Buffer
+}
 
 interface ClientSocket {
   deviceId: string
@@ -242,6 +249,8 @@ export class MobileSyncServer {
   private pairExpiresAtMs: number | null = null
   private includeDirectCredentials = true
   private latestSnapshot: MobileWorkspaceSnapshot
+  private botPlatformsRef: MobileWorkspaceSnapshot['bots'] | undefined
+  private readonly botPlatformById = new Map<string, MobilePlatformId>()
   /** Cached filtered views of `latestSnapshot`, keyed by its identity. */
   private readonly filteredSnapshotCache = new Map<
     string,
@@ -909,7 +918,7 @@ export class MobileSyncServer {
   }
 
   private broadcastSnapshot(patch?: MobileWorkspaceSnapshotPatch): void {
-    const encodedByClientKind = new Map<string, string>()
+    const encodedByClientKind = new Map<string, OutboundFrame>()
     for (const [ws, client] of this.sockets) {
       if (!client.ready) continue
       // Clients without the Orca capability always get a full filtered
@@ -920,7 +929,7 @@ export class MobileSyncServer {
         let patchEncoded = encodedByClientKind.get(kind)
         if (patchEncoded === undefined) {
           const outgoing = client.supportsDecisions ? patch : stripDecisionsFromMobileSnapshotPatch(patch)
-          patchEncoded = JSON.stringify({ type: 'snapshot_patch', patch: outgoing })
+          patchEncoded = { text: JSON.stringify({ type: 'snapshot_patch', patch: outgoing }) }
           encodedByClientKind.set(kind, patchEncoded)
         }
         this.sendWs(ws, patchEncoded)
@@ -930,7 +939,7 @@ export class MobileSyncServer {
         }:${client.supportsRoomCreate ? 'room-create' : 'base'}:${client.supportsDecisions ? 'decisions' : 'no-decisions'}`
         let encoded = encodedByClientKind.get(kind)
         if (encoded === undefined) {
-          encoded = this.encodeSnapshotForClient(client)
+          encoded = { text: this.encodeSnapshotForClient(client) }
           encodedByClientKind.set(kind, encoded)
         }
         this.sendWs(ws, encoded)
@@ -938,34 +947,46 @@ export class MobileSyncServer {
     }
   }
 
+  private isOrcaBot(botId: string): boolean {
+    const bots = this.latestSnapshot.bots
+    if (this.botPlatformsRef !== bots) {
+      this.botPlatformById.clear()
+      for (const bot of bots) {
+        if (!this.botPlatformById.has(bot.id)) this.botPlatformById.set(bot.id, bot.platformId)
+      }
+      this.botPlatformsRef = bots
+    }
+    return this.botPlatformById.get(botId) === 'orca'
+  }
+
+  private isOrcaAccount(accountId: string): boolean {
+    return this.latestSnapshot.accounts[accountId]?.platformId === 'orca'
+  }
+
   /** True when a live event belongs to an Orca bot/account in the latest snapshot. */
   private isOrcaLiveEvent(event: MobileBridgeLiveEvent): boolean {
-    const botIds: string[] = []
-    const accountIds: string[] = []
     switch (event.type) {
       case 'message_delta':
-        botIds.push(event.botId)
-        accountIds.push(event.accountId)
-        break
+        return this.isOrcaBot(event.botId) || this.isOrcaAccount(event.accountId)
       case 'message':
-        botIds.push(event.botId, event.message.botId)
-        accountIds.push(event.message.accountId)
-        break
+        return (
+          this.isOrcaBot(event.botId) ||
+          this.isOrcaBot(event.message.botId) ||
+          this.isOrcaAccount(event.message.accountId)
+        )
       case 'typing':
-        botIds.push(event.botId)
-        break
+        return this.isOrcaBot(event.botId)
       case 'status':
       case 'approvals':
-        accountIds.push(event.accountId)
-        break
+        return this.isOrcaAccount(event.accountId)
       case 'decisions':
         if (event.decisions.length === 0) return false
         return event.decisions.every((decision) => {
           if (decision.source === 'internal' && !decision.accountId && !decision.botId) return false
           return (
-            this.latestSnapshot.accounts[decision.accountId]?.platformId === 'orca' ||
+            this.isOrcaAccount(decision.accountId) ||
             (decision.botId
-              ? this.latestSnapshot.bots.find((bot) => bot.id === decision.botId)?.platformId === 'orca'
+              ? this.isOrcaBot(decision.botId)
               : decision.source !== 'internal' && decision.platformId === 'orca')
           )
         })
@@ -973,12 +994,6 @@ export class MobileSyncServer {
       case 'snapshot_patch':
         return false
     }
-    return (
-      botIds.some(
-        (botId) => this.latestSnapshot.bots.find((bot) => bot.id === botId)?.platformId === 'orca'
-      ) ||
-      accountIds.some((accountId) => this.latestSnapshot.accounts[accountId]?.platformId === 'orca')
-    )
   }
 
   private filterLiveDecisions(
@@ -987,24 +1002,22 @@ export class MobileSyncServer {
   ): MobileSyncedDecision[] {
     if (supportsOrcaPlatform) return decisions as MobileSyncedDecision[]
     return decisions.filter((decision) => {
-      if (decision.accountId && this.latestSnapshot.accounts[decision.accountId]?.platformId === 'orca') return false
-      if (decision.botId && this.latestSnapshot.bots.find((bot) => bot.id === decision.botId)?.platformId === 'orca') {
-        return false
-      }
+      if (decision.accountId && this.isOrcaAccount(decision.accountId)) return false
+      if (decision.botId && this.isOrcaBot(decision.botId)) return false
       return decision.source === 'internal' || decision.platformId !== 'orca'
     })
   }
 
   broadcastLiveEvent(event: MobileBridgeLiveEvent): void {
-    const encodedByKind = new Map<string, string>()
-    const orcaEvent = this.isOrcaLiveEvent(event)
+    const encodedByKind = new Map<string, OutboundFrame>()
+    let orcaEvent: boolean | undefined
     for (const [ws, client] of this.sockets) {
       if (!client.ready) continue
       if (event.type === 'decisions' && !client.supportsDecisions) continue
       if (event.type === 'snapshot_patch') {
         // Same rule as broadcastSnapshot: no patch without both capabilities.
         if (!client.supportsSnapshotPatch || !client.supportsOrcaPlatform) continue
-      } else if (!client.supportsOrcaPlatform && orcaEvent) {
+      } else if (!client.supportsOrcaPlatform && (orcaEvent ??= this.isOrcaLiveEvent(event))) {
         continue
       }
       if (event.type === 'snapshot') {
@@ -1014,11 +1027,13 @@ export class MobileSyncServer {
         let encoded = encodedByKind.get(kind)
         if (encoded === undefined) {
           const capabilities = serverCapabilitiesForMobileClient(client)
-          encoded = JSON.stringify({
-            ...event,
-            snapshot: this.filterSnapshotForClient(event.snapshot, client.supportsOrcaPlatform, client.supportsDecisions),
-            ...(capabilities ? { capabilities } : {})
-          })
+          encoded = {
+            text: JSON.stringify({
+              ...event,
+              snapshot: this.filterSnapshotForClient(event.snapshot, client.supportsOrcaPlatform, client.supportsDecisions),
+              ...(capabilities ? { capabilities } : {})
+            })
+          }
           encodedByKind.set(kind, encoded)
         }
         this.sendWs(ws, encoded)
@@ -1027,7 +1042,7 @@ export class MobileSyncServer {
       if (event.type === 'snapshot_patch' && !client.supportsDecisions) {
         let encoded = encodedByKind.get('patch:legacy')
         if (encoded === undefined) {
-          encoded = JSON.stringify({ ...event, patch: stripDecisionsFromMobileSnapshotPatch(event.patch) })
+          encoded = { text: JSON.stringify({ ...event, patch: stripDecisionsFromMobileSnapshotPatch(event.patch) }) }
           encodedByKind.set('patch:legacy', encoded)
         }
         this.sendWs(ws, encoded)
@@ -1036,7 +1051,7 @@ export class MobileSyncServer {
       if (event.type === 'approvals' && !client.supportsDecisions) {
         let encoded = encodedByKind.get('approvals:legacy')
         if (encoded === undefined) {
-          encoded = JSON.stringify({ ...event, pending: stripDecisionsFromApprovalList(event.pending) })
+          encoded = { text: JSON.stringify({ ...event, pending: stripDecisionsFromApprovalList(event.pending) }) }
           encodedByKind.set('approvals:legacy', encoded)
         }
         this.sendWs(ws, encoded)
@@ -1046,7 +1061,7 @@ export class MobileSyncServer {
         const kind = client.supportsOrcaPlatform ? 'decisions:orca' : 'decisions:no-orca'
         let encoded = encodedByKind.get(kind)
         if (encoded === undefined) {
-          encoded = JSON.stringify({ ...event, decisions: this.filterLiveDecisions(event.decisions, client.supportsOrcaPlatform) })
+          encoded = { text: JSON.stringify({ ...event, decisions: this.filterLiveDecisions(event.decisions, client.supportsOrcaPlatform) }) }
           encodedByKind.set(kind, encoded)
         }
         this.sendWs(ws, encoded)
@@ -1054,7 +1069,7 @@ export class MobileSyncServer {
       }
       let encoded = encodedByKind.get('event')
       if (encoded === undefined) {
-        encoded = JSON.stringify(event)
+        encoded = { text: JSON.stringify(event) }
         encodedByKind.set('event', encoded)
       }
       this.sendWs(ws, encoded)
@@ -1099,7 +1114,7 @@ export class MobileSyncServer {
       try {
         const msg = JSON.parse(String(raw)) as { type?: string; capabilities?: unknown }
         if (msg?.type === 'ping') {
-          this.sendWs(ws, JSON.stringify({ type: 'pong', ts: Date.now() }))
+          this.sendWs(ws, { text: JSON.stringify({ type: 'pong', ts: Date.now() }) })
         } else if (msg?.type === 'hello' && Array.isArray(msg.capabilities)) {
           // Capability upgrade after connect: resend a full snapshot in the
           // newly negotiated form (with Orca and/or a patch revision).
@@ -1133,7 +1148,7 @@ export class MobileSyncServer {
             upgraded = true
           }
           if (upgraded && client.ready) {
-            this.sendWs(ws, this.encodeSnapshotForClient(client))
+            this.sendWs(ws, { text: this.encodeSnapshotForClient(client) })
           }
         }
       } catch {
@@ -1159,7 +1174,7 @@ export class MobileSyncServer {
       await this.options.refreshSnapshot?.()
       if (this.sockets.get(ws) !== client) return
       client.ready = true
-      this.sendWs(ws, this.encodeSnapshotForClient(client))
+      this.sendWs(ws, { text: this.encodeSnapshotForClient(client) })
     } catch {
       this.dropSocket(ws)
     }
@@ -1171,17 +1186,18 @@ export class MobileSyncServer {
     if (removed) this.emitState()
   }
 
-  private sendWs(ws: WebSocket, encoded: string): void {
+  private sendWs(ws: WebSocket, frame: OutboundFrame): void {
     if (ws.readyState !== WebSocket.OPEN) return
+    const bytes = (frame.bytes ??= Buffer.from(frame.text, 'utf8'))
     // A snapshot can include large inline files. Allow one large frame while
     // the write queue is empty and enforce the cap on subsequent queued data.
     const queued = ws.bufferedAmount
-    if (queued > 0 && queued + Buffer.byteLength(encoded) >= MAX_WS_BUFFERED_BYTES) {
+    if (queued > 0 && queued + bytes.byteLength >= MAX_WS_BUFFERED_BYTES) {
       this.dropSocket(ws)
       return
     }
     try {
-      ws.send(encoded, (error) => { if (error) this.dropSocket(ws) })
+      ws.send(bytes, { binary: false }, (error) => { if (error) this.dropSocket(ws) })
     } catch {
       this.dropSocket(ws)
     }

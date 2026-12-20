@@ -2,9 +2,10 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type Server as HttpServer } from 'node:http'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { DispatchAgentTarget, DispatchGrokAgentOption } from '@shared/dispatchMcp'
 import { DispatchTaskRegistry } from './dispatchRegistry'
+import { sharedMcpJsonSchemaValidator } from './mcpValidator'
 
 const LOOPBACK_HOST = '127.0.0.1'
 const MAX_REQUEST_BODY_BYTES = 256 * 1024
@@ -12,6 +13,45 @@ export const DISPATCH_MAX_TASK_CHARS = 32_000
 export const DISPATCH_DEFAULT_WAIT_MS = 90_000
 export const DISPATCH_MAX_WAIT_MS = 120_000
 export const DISPATCH_CONFIRM_TIMEOUT_MS = 60_000
+
+const DISPATCH_SERVER_INFO = { name: 'botark-dispatch', version: '1.0.0' } as const
+const DISPATCH_TOOLS: Tool[] = [
+  {
+    name: 'list_agents',
+    description:
+      'List the BotArk / Grok Bot agents this connector is allowed to delegate tasks to. Returns { agents: [{ id, name, description }] }.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'delegate_task',
+    description:
+      'Delegate one self-contained task to an allowlisted BotArk / Grok Bot agent in a fresh, isolated conversation. ' +
+      'Pass only the current task text in `task` (never forward chat history or private transcripts). ' +
+      'Returns { task_id, status, result } when finished, or { task_id, status: "running" } if still working—poll get_task_result with that task_id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent_id: { type: 'string', description: 'The `id` of an agent returned by list_agents.' },
+        task: { type: 'string', description: 'The self-contained task instruction to send to the agent.' }
+      },
+      required: ['agent_id', 'task'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_task_result',
+    description:
+      'Check the status and result of a task previously started with delegate_task. Returns { task_id, status, result? }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string', description: 'The task_id returned by delegate_task.' }
+      },
+      required: ['task_id'],
+      additionalProperties: false
+    }
+  }
+]
 
 export interface DispatchServerDeps {
   getTokenHash: () => string | undefined
@@ -306,48 +346,10 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
       }
 
       const server = new Server(
-        { name: 'botark-dispatch', version: '1.0.0' },
-        { capabilities: { tools: {} } }
+        DISPATCH_SERVER_INFO,
+        { capabilities: { tools: {} }, jsonSchemaValidator: sharedMcpJsonSchemaValidator() }
       )
-      server.setRequestHandler(ListToolsRequestSchema, async () => ({
-        tools: [
-          {
-            name: 'list_agents',
-            description:
-              'List the BotArk / Grok Bot agents this connector is allowed to delegate tasks to. Returns { agents: [{ id, name, description }] }.',
-            inputSchema: { type: 'object', properties: {}, additionalProperties: false }
-          },
-          {
-            name: 'delegate_task',
-            description:
-              'Delegate one self-contained task to an allowlisted BotArk / Grok Bot agent in a fresh, isolated conversation. ' +
-              'Pass only the current task text in `task` (never forward chat history or private transcripts). ' +
-              'Returns { task_id, status, result } when finished, or { task_id, status: "running" } if still working—poll get_task_result with that task_id.',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                agent_id: { type: 'string', description: 'The `id` of an agent returned by list_agents.' },
-                task: { type: 'string', description: 'The self-contained task instruction to send to the agent.' }
-              },
-              required: ['agent_id', 'task'],
-              additionalProperties: false
-            }
-          },
-          {
-            name: 'get_task_result',
-            description:
-              'Check the status and result of a task previously started with delegate_task. Returns { task_id, status, result? }.',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                task_id: { type: 'string', description: 'The task_id returned by delegate_task.' }
-              },
-              required: ['task_id'],
-              additionalProperties: false
-            }
-          }
-        ]
-      }))
+      server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: DISPATCH_TOOLS }))
       server.setRequestHandler(CallToolRequestSchema, async (call) => {
         try {
           return await handleToolCall(call.params.name, call.params.arguments ?? {})

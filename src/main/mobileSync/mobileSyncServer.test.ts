@@ -1142,6 +1142,86 @@ describe('MobileSyncServer zero-server LAN bridge', () => {
       await server.stop()
     }
   })
+
+  it('fans out UTF-8 text frames across mixed-capability sockets while preserving Orca live-event filtering', async () => {
+    const server = new MobileSyncServer({ defaultPort: 0, hostName: 'Fanout-Mac' })
+    const sockets: WebSocket[] = []
+    try {
+      const device = await pairTestDevice(server)
+      const wsBase = `${device.base.replace('http:', 'ws:')}/api/mobile/v1/ws?token=${device.deviceToken}`
+      server.updateSnapshot({
+        version: 1,
+        updatedAtMs: 1,
+        hostName: 'Fanout-Mac',
+        selectedBotId: 'bot_1',
+        groups: [],
+        bots: [
+          { id: 'bot_1', platformId: 'hermes', name: 'Hermes 🤖', groupId: 'g1', activeAccountId: 'acc_1', lastActivityAt: 1 },
+          { id: 'bot_orca', platformId: 'orca', name: 'Orca', groupId: 'g1', activeAccountId: 'acc_orca', lastActivityAt: 1 }
+        ],
+        accounts: {
+          acc_1: { id: 'acc_1', platformId: 'hermes', displayName: 'Hermes', handle: '@h', status: 'busy' },
+          acc_orca: { id: 'acc_orca', platformId: 'orca', displayName: 'Orca', handle: '@o', status: 'online' }
+        },
+        messages: {
+          bot_1: [{ id: 'm1', botId: 'bot_1', accountId: 'acc_1', role: 'bot', text: 'Hello "世界"', createdAt: 1 }],
+          bot_orca: [{ id: 'm2', botId: 'bot_orca', accountId: 'acc_orca', role: 'bot', text: 'Secret orca', createdAt: 1 }]
+        },
+        approvals: {}
+      }, true, { epoch: 'ep1', revision: 1 })
+
+      const connect = async (caps: string) => {
+        const ws = new WebSocket(caps ? `${wsBase}&caps=${caps}` : wsBase)
+        sockets.push(ws)
+        const frames: Array<{ json: Record<string, unknown>; isBinary: boolean }> = []
+        ws.on('message', (raw, isBinary) => {
+          frames.push({ json: JSON.parse(String(raw)) as Record<string, unknown>, isBinary })
+        })
+        await once(ws, 'open')
+        await vi.waitFor(() => expect(frames.length).toBe(1))
+        return frames
+      }
+
+      const legacy = await connect('')
+      const patchOnly = await connect('snapshot-patch-v1')
+      const modern = await connect('snapshot-patch-v1,orca-platform-v1,room-create-v1,decisions-v1')
+
+      server.applySnapshotPatch({
+        epoch: 'ep1',
+        baseRevision: 1,
+        revision: 2,
+        updatedAtMs: 2,
+        messages: {
+          upsert: {
+            bot_1: [{ id: 'm1', botId: 'bot_1', accountId: 'acc_1', role: 'bot', text: 'Hello "世界" updated', createdAt: 2 }]
+          },
+          remove: []
+        }
+      })
+      server.broadcastLiveEvent({ type: 'message_delta', botId: 'bot_orca', accountId: 'acc_orca', messageId: 'm2', text: 'orca delta' })
+      server.broadcastLiveEvent({ type: 'message_delta', botId: 'bot_1', accountId: 'acc_1', messageId: 'm1', text: 'hermes delta' })
+
+      await vi.waitFor(() => {
+        expect(legacy.length).toBe(3)
+        expect(patchOnly.length).toBe(3)
+        expect(modern.length).toBe(4)
+      })
+      for (const frames of [legacy, patchOnly, modern]) {
+        for (const frame of frames) expect(frame.isBinary).toBe(false)
+      }
+      expect(legacy[1]?.json['type']).toBe('snapshot')
+      expect(JSON.stringify(legacy[1]?.json)).not.toContain('orca')
+      expect(patchOnly[1]?.json['type']).toBe('snapshot')
+      expect(patchOnly[1]?.json['snapshotRevision']).toBe(2)
+      expect(modern[1]?.json['type']).toBe('snapshot_patch')
+      expect(modern[2]?.json).toMatchObject({ type: 'message_delta', botId: 'bot_orca', text: 'orca delta' })
+      expect(modern[3]?.json).toMatchObject({ type: 'message_delta', botId: 'bot_1', text: 'hermes delta' })
+      expect(legacy[2]?.json).toMatchObject({ type: 'message_delta', botId: 'bot_1', text: 'hermes delta' })
+    } finally {
+      for (const ws of sockets) ws.terminate()
+      await server.stop()
+    }
+  })
 })
 
 function heartbeatTicker(intervalMs = 15_000): (intervals?: number) => Promise<void> {

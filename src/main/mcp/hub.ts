@@ -41,6 +41,7 @@ import {
   readMcpConfigFile,
   type ParsedMcpServer
 } from './configParser'
+import { sharedMcpJsonSchemaValidator } from './mcpValidator'
 import {
   isPersistedDirectoryTrusted,
   loadMcpRegistry,
@@ -795,7 +796,10 @@ async function startEndpoint(scopeId: string, win: BrowserWindow): Promise<Works
       res.writeHead(405, { Allow: 'POST' }).end()
       return
     }
-    const server = new Server({ name: 'botark-workspace', version: '1' }, { capabilities: { tools: {} } })
+    const server = new Server(
+      { name: 'botark-workspace', version: '1' },
+      { capabilities: { tools: {} }, jsonSchemaValidator: sharedMcpJsonSchemaValidator() }
+    )
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: view(scopeId, scopes.get(scopeId)).tools }))
     server.setRequestHandler(CallToolRequestSchema, async (call) => {
       try {
