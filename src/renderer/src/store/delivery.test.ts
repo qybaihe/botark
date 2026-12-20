@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotAccount, ChatMessage } from '@/types'
 import {
+  ACCEPTED_THEN_FAILED_TEXT,
   clearNoReplyFlag,
   createDeliveryAttempts,
   createInFlightSet,
@@ -320,11 +321,17 @@ describe('accepted delivery', () => {
   })
 
   it('normalizes legacy persisted superseded errors into neutral superseded state', () => {
+    const acceptedSuperseded = `${ACCEPTED_THEN_FAILED_TEXT}（${SUPERSEDED_SEND_TEXT}）`
+    const acceptedSupersededEn = 'Delivered, but waiting for the reply failed. Check for a reply before sending again. (Replaced by a newer message.)'
+    const acceptedSocketError = `${ACCEPTED_THEN_FAILED_TEXT}（socket closed）`
     const out = sanitizePersisted({
       messages: {
         b: [
           { ...msg('failed'), error: SUPERSEDED_SEND_TEXT },
           { ...msg('no-reply'), error: SUPERSEDED_REPLY_TEXT },
+          { ...msg('no-reply'), id: 'm_accepted_zh', error: acceptedSuperseded },
+          { ...msg('no-reply'), id: 'm_accepted_en', error: acceptedSupersededEn },
+          { ...msg('no-reply'), id: 'm_accepted_socket', error: acceptedSocketError },
           { ...msg('failed'), id: 'm2', error: 'gateway closed (4002 heartbeat timeout)' }
         ]
       }
@@ -332,6 +339,9 @@ describe('accepted delivery', () => {
     expect(out.messages!.b).toEqual([
       expect.objectContaining({ delivery: 'superseded', error: undefined }),
       expect.objectContaining({ delivery: 'superseded', error: undefined }),
+      expect.objectContaining({ id: 'm_accepted_zh', delivery: 'superseded', error: undefined }),
+      expect.objectContaining({ id: 'm_accepted_en', delivery: 'superseded', error: undefined }),
+      expect.objectContaining({ id: 'm_accepted_socket', delivery: 'no-reply', error: acceptedSocketError }),
       expect.objectContaining({ id: 'm2', delivery: 'failed', error: 'gateway closed (4002 heartbeat timeout)' })
     ])
   })

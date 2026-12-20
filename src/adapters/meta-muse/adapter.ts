@@ -1,4 +1,4 @@
-import { statusAfterSendFailure } from '../sendFailure'
+import { isSupersededTurnError, statusAfterSendFailure } from '../sendFailure'
 import { createId } from '@shared/id'
 import type { MuseMainEvent } from '@shared/ipc'
 import {
@@ -135,6 +135,7 @@ export class MuseAdapter implements PlatformAdapter {
   private readonly approvalStates = new Map<string, ApprovalState>()
   private readonly sends = new Map<string, PendingSend>()
   private readonly activeSends = new Map<string, PendingSend>()
+  private readonly activeOptionTurns = new Map<string, { conversationId: string }>()
   private readonly approvalPolling = new Map<string, ApprovalPollState>()
   private readonly lastApprovalEventAt = new Map<string, number>()
   private readonly inFlightApprovalDecisions = new Map<string, Promise<void>>()
@@ -160,7 +161,7 @@ export class MuseAdapter implements PlatformAdapter {
     switch (event.type) {
       case 'status': {
         const s = event.status
-        const busy = this.activeSends.has(s.accountId)
+        const busy = this.activeSends.has(s.accountId) || this.activeOptionTurns.has(s.accountId)
         const status: ConnectionStatus = !s.signedIn
           ? 'offline'
           : s.pendingApprovals > 0
@@ -268,7 +269,7 @@ export class MuseAdapter implements PlatformAdapter {
             }
             this.emit({ type: 'message', message })
           }
-          if (!send && !this.activeSends.has(event.accountId)) {
+          if (!send && !this.activeSends.has(event.accountId) && !this.activeOptionTurns.has(event.accountId)) {
             const pending = this.pendingApprovals.get(event.accountId) ?? []
             this.setStatus(event.accountId, pending.length ? 'attention' : 'online')
           }
@@ -499,6 +500,22 @@ export class MuseAdapter implements PlatformAdapter {
     optionIndex: number
   }): Promise<void> {
     this.bindBridgeEvents()
+    const turn = { conversationId: args.conversationId }
+    this.activeOptionTurns.set(args.accountId, turn)
+    const ownsTurn = () =>
+      this.activeOptionTurns.get(args.accountId) === turn && !this.activeSends.has(args.accountId)
+    const stopTyping = () => {
+      const nextConversation = this.activeSends.get(args.accountId)?.message.conversationId ??
+        this.activeOptionTurns.get(args.accountId)?.conversationId
+      if (ownsTurn() || nextConversation !== args.conversationId) {
+        this.emit({
+          type: 'typing',
+          conversationId: args.conversationId,
+          accountId: args.accountId,
+          isTyping: false
+        })
+      }
+    }
     this.setStatus(args.accountId, 'busy')
     this.emit({
       type: 'typing',
@@ -516,17 +533,22 @@ export class MuseAdapter implements PlatformAdapter {
         optionIndex: args.optionIndex,
         widget: args.widget
       })
-      const pending = this.pendingApprovals.get(args.accountId) ?? []
-      this.setStatus(args.accountId, pending.length ? 'attention' : 'online')
+      if (ownsTurn()) {
+        const pending = this.pendingApprovals.get(args.accountId) ?? []
+        this.setStatus(args.accountId, pending.length ? 'attention' : 'online')
+      }
     } catch (error) {
-      this.emit({
-        type: 'typing',
-        conversationId: args.conversationId,
-        accountId: args.accountId,
-        isTyping: false
-      })
-      this.setStatus(args.accountId, 'error', error instanceof Error ? error.message : String(error))
+      stopTyping()
+      if (ownsTurn()) {
+        const pending = this.pendingApprovals.get(args.accountId) ?? []
+        const next = pending.length
+          ? 'attention'
+          : isSupersededTurnError(error) ? 'online' : statusAfterSendFailure(error)
+        this.setStatus(args.accountId, next, next === 'error' ? (error instanceof Error ? error.message : String(error)) : undefined)
+      }
       throw error
+    } finally {
+      if (this.activeOptionTurns.get(args.accountId) === turn) this.activeOptionTurns.delete(args.accountId)
     }
   }
 

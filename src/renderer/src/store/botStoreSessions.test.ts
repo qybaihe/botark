@@ -1309,6 +1309,70 @@ describe('session navigation', () => {
     expect(collectLiveRuns(workspace()).filter((run) => run.waitingOn === 'failed')).toEqual([])
   })
 
+  it('marks a Muse option-chip turn superseded by a newer send as neutral and keeps genuine option failures red', async () => {
+    const museBot = { ...bot, platformId: 'meta-muse' as const }
+    const account = connected('meta-muse')
+    const host: ChatMessage = {
+      id: 'host-1', botId: museBot.id, accountId: account.id, role: 'bot', text: 'Choose an option', createdAt: 1,
+      widgets: [{ kind: 'option', widgetId: 'w1', baseVersion: 1, options: ['Option A', 'Option B'], buttonStyle: 'dotted_lines' }]
+    }
+    useBotStore.setState({
+      bots: [museBot],
+      accounts: { [account.id]: account },
+      messages: { [museBot.id]: [host] }
+    })
+    const optionTurn = deferred<void>()
+    const followUp = deferred<SendReceipt>()
+    const selectOptionWidget = vi.fn(() => optionTurn.promise)
+    const adapter = new HermesAdapter()
+    const send = vi.spyOn(adapter, 'sendMessage').mockImplementation(() => followUp.promise)
+    Object.assign(adapter, { selectOptionWidget })
+    vi.spyOn(adapterRegistry, 'get').mockReturnValue(adapter)
+
+    const picking = store().selectChatOption(museBot.id, host.id, 'w1', 'Option A', 0)
+    const optMsg = store().messages[museBot.id]!.at(-1)!
+    expect(optMsg).toMatchObject({ role: 'user', text: 'Option A', delivery: 'sending' })
+    expect(store().messages[museBot.id]![0]!.widgets?.[0]?.selectedText).toBe('Option A')
+
+    const sending = store().sendMessage(museBot.id, 'Follow-up instead')
+    optionTurn.reject(new Error("Error invoking remote method 'bothub:muse:select-option': Error: Muse turn superseded"))
+    await picking
+
+    expect(store().messages[museBot.id]?.find((m) => m.id === optMsg.id)).toMatchObject({
+      delivery: 'superseded',
+      error: undefined
+    })
+    expect(store().messages[museBot.id]![0]!.widgets?.[0]?.selectedText).toBeUndefined()
+    expect(store().accounts[account.id]?.status).not.toBe('error')
+    const workspace = {
+      bots: store().bots,
+      accounts: store().accounts,
+      messages: store().messages,
+      typing: store().typing,
+      activity: store().activity,
+      rooms: [],
+      roomErrors: {},
+      speakers: {},
+      turnProgress: {},
+      liveReplies: {}
+    }
+    expect(collectNeedsYou(workspace).filter((item) => item.kind === 'failed' || item.kind === 'no-reply')).toEqual([])
+    expect(collectLiveRuns(workspace).filter((run) => run.waitingOn === 'failed')).toEqual([])
+
+    followUp.resolve({ messageId: 'remote-follow-up', acceptedAt: Date.now() })
+    await sending
+    expect(send).toHaveBeenCalledOnce()
+
+    selectOptionWidget.mockRejectedValueOnce(new Error('HTTP 500 widget write failed'))
+    await store().selectChatOption(museBot.id, host.id, 'w1', 'Option B', 1)
+    expect(store().messages[museBot.id]?.at(-1)).toMatchObject({
+      role: 'user',
+      text: 'Option B',
+      delivery: 'failed',
+      error: 'HTTP 500 widget write failed'
+    })
+  })
+
   it('finishes removing a Cue account after its connect settles and discards the refresh already in flight', async () => {
     const connection = deferred<'online'>()
     const roster = deferred<unknown>()

@@ -1836,7 +1836,9 @@ export const useBotStore = create<BotHubState>()(
       } catch (error) {
         // Unlock the chips so the user can pick again; keep the reason visible.
         markChosen(undefined)
-        updateMessage(botId, optId, { delivery: 'failed', error: errorMessage(error) })
+        updateMessage(botId, optId, isSupersededTurnError(error)
+          ? { delivery: 'superseded', error: undefined }
+          : { delivery: 'failed', error: errorMessage(error) })
       }
     },
 

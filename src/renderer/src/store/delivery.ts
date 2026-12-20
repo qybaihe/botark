@@ -1,3 +1,4 @@
+import { isSupersededTurnError as isSupersededTransportError } from "@adapters/sendFailure"
 import type { BotAccount, ChatMessage } from "@/types"
 
 /**
@@ -20,16 +21,19 @@ const SUPERSEDED_ERROR_RE = /\bmuse turn superseded\b/i
 const LEGACY_SUPERSEDED_TEXTS = new Set([
   SUPERSEDED_SEND_TEXT,
   SUPERSEDED_REPLY_TEXT,
+  `${ACCEPTED_THEN_FAILED_TEXT}（${SUPERSEDED_SEND_TEXT}）`,
   "Replaced by a newer message.",
-  "Delivered. A newer message is now being tracked."
+  "Delivered. A newer message is now being tracked.",
+  "Delivered, but waiting for the reply failed. Check for a reply before sending again. (Replaced by a newer message.)"
 ])
 
 /** True when a turn ended only because a newer user message replaced its wait state. */
 export function isSupersededTurnError(error: unknown): boolean {
+  if (isSupersededTransportError(error)) return true
   const raw = error instanceof Error ? error.message : typeof error === "string" ? error : ""
   if (!raw) return false
   const stripped = raw.replace(ELECTRON_IPC_ERROR_PREFIX, "").replace(/\s+/g, " ").trim()
-  return SUPERSEDED_ERROR_RE.test(stripped) || LEGACY_SUPERSEDED_TEXTS.has(stripped)
+  return LEGACY_SUPERSEDED_TEXTS.has(stripped)
 }
 
 /** Strip Electron IPC remote-method wrappers and normalize verbose whitespace for inline UI errors. */
