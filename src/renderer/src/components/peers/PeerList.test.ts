@@ -20,9 +20,12 @@ const peerState: PeerSyncStateView = {
     sas: null,
     remoteAccepted: true,
     connected: true,
-    endpoints: []
+    endpoints: [],
+    caps: ['dm.v1', 'room.v1']
   }],
-  transcripts: {}
+  transcripts: {},
+  rooms: [],
+  roomTranscripts: {}
 }
 
 vi.mock('@/services/peerSyncBridge', () => ({

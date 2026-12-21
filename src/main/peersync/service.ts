@@ -31,7 +31,8 @@ import {
 import { discoverPeerSyncHosts } from './hosts'
 import { PeerSyncIdentity } from './identity'
 import { createInvite, decodeInvite } from './invite'
-import { inviteIdFromNonce, decodeBase64Url, safeEqualBytes } from './keys'
+import { inviteIdFromNonce, bytesToBase64Url, decodeBase64Url, safeEqualBytes } from './keys'
+import { RoomHub } from './room-hub'
 import {
   CONNECT_TIMEOUT_MS,
   HANDSHAKE_TIMEOUT_MS,
@@ -40,6 +41,7 @@ import {
   MAX_CONCURRENT_HANDSHAKES,
   OUTBOX_BUFFER_CAP,
   OUTBOX_PER_PEER,
+  ROSTER_OUTBOX_PER_PEER,
   PEER_SYNC_MAX_PAYLOAD,
   PEER_SYNC_PATH,
   PEER_SYNC_PORT,
@@ -109,6 +111,9 @@ export class PeerSyncService {
   private readonly handshakes = new Set<WebSocket>()
   /** Inbound acks held until the transcript and seen.json flush. */
   private readonly pendingAcks: Array<{ peerId: string; id: string }> = []
+  /** Room message acks held until the room transcript flush. */
+  private readonly pendingRoomAcks: Array<{ peerId: string; id: string }> = []
+  private readonly rooms: RoomHub
   /** Serializes start and stop so an older stop cannot clear a newer listener. */
   private gate: Promise<unknown> = Promise.resolve()
   private generation = 0
@@ -136,6 +141,49 @@ export class PeerSyncService {
       flushDelayMs: options.flushDelayMs
     })
     this.admission = new HandshakeAdmission(this.now, IP_ATTEMPT_LIMIT, IP_ATTEMPT_WINDOW_MS, MAX_CONCURRENT_HANDSHAKES)
+    this.rooms = new RoomHub(options.directory, {
+      selfId: options.identity.peerId,
+      signPub: bytesToBase64Url(options.identity.signingPublicKey()),
+      signingKey: () => options.identity.signingKeyObject(),
+      now: this.now,
+      pinnedSignPub: (peerId) => {
+        const peer = this.store.getPeer(peerId)
+        if (!peer || peer.status === 'revoked') return null
+        return peer.signingPublicKey
+      },
+      isRevoked: (peerId) => this.store.getPeer(peerId)?.status === 'revoked',
+      isDeliverable: (peerId) => this.dmOpen(peerId),
+      supportsRooms: (peerId) => this.files.caps(peerId)?.includes('room.v1') === true,
+      label: (peerId) => {
+        const label = this.store.getPeer(peerId)?.label
+        return label ? label : null
+      },
+      enqueue: (peerId, frame) => {
+        if (!('id' in frame) || typeof frame.id !== 'string') {
+          throw new PeerSyncError('room-invalid', 'Room frame is missing an id')
+        }
+        const body = Buffer.from(encodeFrame(frame)).toString('utf8')
+        const roster = frame.type === 'room.roster'
+        this.files.enqueue({
+          id: frame.id,
+          peerId,
+          body,
+          createdAt: this.now(),
+          channel: roster ? 'room-roster' : 'room'
+        }, roster ? ROSTER_OUTBOX_PER_PEER : OUTBOX_PER_PEER)
+        this.flush(peerId)
+      },
+      queuedRosterEpochs: (peerId, roomId) => this.files.queuedRosterEpochs(peerId, roomId),
+      enqueueRosterInOrder: (peerId, frame) => {
+        if (frame.type !== 'room.roster') throw new PeerSyncError('room-invalid', 'Only roster frames can be slotted')
+        const body = Buffer.from(encodeFrame(frame)).toString('utf8')
+        this.files.enqueueRosterInOrder({ id: frame.id, peerId, body, createdAt: this.now(), channel: 'room-roster' })
+        this.flush(peerId)
+      }
+    }, {
+      flushDelayMs: options.flushDelayMs ?? 50,
+      onDurable: () => this.deliverPendingRoomAcks()
+    })
   }
 
   getState(): PeerSyncStateView {
@@ -149,9 +197,11 @@ export class PeerSyncService {
         sas: this.files.sas(peer.peerId),
         remoteAccepted: this.files.remoteAccepted(peer.peerId),
         connected: this.links.has(peer.peerId),
-        endpoints: peer.endpoints
+        endpoints: peer.endpoints,
+        caps: this.files.caps(peer.peerId) ?? []
       }
     })
+    const rooms = this.rooms.snapshot()
     return {
       running: this.running,
       disabledReason: null,
@@ -160,7 +210,9 @@ export class PeerSyncService {
       inviteToken: this.invite?.token ?? null,
       inviteExpiresAt: this.invite?.expiresAt ?? null,
       peers,
-      transcripts
+      transcripts,
+      rooms: rooms.rooms,
+      roomTranscripts: rooms.transcripts
     }
   }
 
@@ -244,11 +296,13 @@ export class PeerSyncService {
     this.handshakes.clear()
     try {
       // Links are still open, so a clean shutdown can ack what this flush just made durable.
+      this.rooms.flush()
       this.files.flush()
     } finally {
       for (const link of this.links.values()) this.closeLink(link)
       this.links.clear()
       this.pendingAcks.length = 0
+      this.pendingRoomAcks.length = 0
       if (this.wss) {
         for (const client of this.wss.clients) terminateQuietly(client)
       }
@@ -339,7 +393,45 @@ export class PeerSyncService {
       }
       this.dropLink(peerId, link.ws)
     }
+    this.rooms.onPeerRevoked(peerId)
     return this.publish()
+  }
+
+  createRoom(title: string): { roomId: string } {
+    const roomId = this.rooms.create(title)
+    this.publish()
+    return { roomId }
+  }
+
+  addRoomMember(roomId: string, peerId: string): PeerSyncStateView {
+    this.rooms.addMember(roomId, peerId)
+    return this.publish()
+  }
+
+  renameRoom(roomId: string, title: string): PeerSyncStateView {
+    this.rooms.rename(roomId, title)
+    return this.publish()
+  }
+
+  leaveRoom(roomId: string): PeerSyncStateView {
+    this.rooms.leave(roomId)
+    return this.publish()
+  }
+
+  setRoomMuted(roomId: string, muted: boolean): PeerSyncStateView {
+    this.rooms.setMuted(roomId, muted)
+    return this.publish()
+  }
+
+  setRoomArchived(roomId: string, archived: boolean): PeerSyncStateView {
+    this.rooms.setArchived(roomId, archived)
+    return this.publish()
+  }
+
+  sendRoom(roomId: string, body: string): { id: string } {
+    const id = this.rooms.send(roomId, body)
+    this.publish()
+    return { id }
   }
 
   send(peerId: string, body: string): { id: string } {
@@ -691,6 +783,8 @@ export class PeerSyncService {
       this.dropLink(open.peerId, existing.ws)
     }
     this.links.set(open.peerId, link)
+    this.files.setCaps(open.peerId, open.caps)
+    this.rooms.resync(open.peerId)
     ws.on('message', (data, isBinary) => this.onMessage(link, data, isBinary))
     ws.on('close', () => {
       if (this.links.get(open.peerId)?.ws === ws) this.links.delete(open.peerId)
@@ -734,7 +828,17 @@ export class PeerSyncService {
       return
     }
     if (frame.type === 'ack') {
-      this.files.acknowledge(link.peerId, frame.id)
+      const removed = this.files.acknowledge(link.peerId, frame.id)
+      if (removed?.channel === 'room-roster') {
+        try {
+          const parsed = decodeFrame(Buffer.from(removed.body, 'utf8'))
+          if (parsed.type === 'room.roster') this.rooms.noteRosterAck(link.peerId, parsed.roomId, parsed.epoch)
+        } catch {
+          /* A bad outbox row is already gone. */
+        }
+        // A roster slot just freed up, so a resync that hit the cap can finish now.
+        this.rooms.retryResync(link.peerId)
+      }
       this.maybeRehandshake(link)
       this.pump(link.peerId)
       return
@@ -751,10 +855,33 @@ export class PeerSyncService {
       if (current && current.status !== 'revoked') this.store.revokePeer(link.peerId, this.now())
       this.forgetPeerQueue(link.peerId)
       this.dropLink(link.peerId, link.ws)
+      this.rooms.onPeerRevoked(link.peerId)
       this.publish()
       return
     }
     if (frame.type === 'error') return
+    if (frame.type === 'room.msg' || frame.type === 'room.roster' || frame.type === 'room.leave') {
+      if (!this.dmOpen(link.peerId)) {
+        this.sendAck(link, frame.id)
+        return
+      }
+      try {
+        const outcome = this.rooms.ingest(link.peerId, frame)
+        if (outcome.disposition === 'retry') {
+          this.publish()
+          return
+        }
+        if (outcome.disposition === 'applied' && this.rooms.messagePending(frame.id)) {
+          this.pendingRoomAcks.push({ peerId: link.peerId, id: frame.id })
+        } else {
+          this.sendAck(link, frame.id)
+        }
+      } catch {
+        /* A room frame must not take down the process. A retry stays in the sender outbox. */
+      }
+      this.publish()
+      return
+    }
     if (frame.from !== link.peerId) return
     if (!this.dmOpen(link.peerId)) return
     const inserted = this.files.appendTranscript(link.peerId, {
@@ -781,6 +908,15 @@ export class PeerSyncService {
       this.maybeRehandshake(link)
     } catch {
       /* the sender keeps the outbox copy */
+    }
+  }
+
+  private deliverPendingRoomAcks(): void {
+    const batch = this.pendingRoomAcks.splice(0)
+    for (const ack of batch) {
+      const link = this.links.get(ack.peerId)
+      if (!link) continue
+      this.sendAck(link, ack.id)
     }
   }
 
@@ -813,6 +949,30 @@ export class PeerSyncService {
     }
     const next = this.files.nextOutbox(peerId)
     if (!next) return
+    if (next.channel === 'room' || next.channel === 'room-roster') {
+      const caps = this.files.caps(peerId)
+      if (!caps) {
+        this.scheduleRetry(peerId, next.id)
+        return
+      }
+      if (!caps.includes('room.v1')) {
+        this.files.acknowledge(peerId, next.id)
+        this.pump(peerId)
+        return
+      }
+      let roomFrame: PeerFrame
+      try {
+        roomFrame = decodeFrame(Buffer.from(next.body, 'utf8'))
+      } catch {
+        this.files.acknowledge(peerId, next.id)
+        this.pump(peerId)
+        return
+      }
+      this.writeFrame(link, roomFrame)
+      this.files.markInflight(peerId, next.id)
+      this.scheduleRetry(peerId, next.id)
+      return
+    }
     this.writeFrame(link, { v: 1, type: 'dm', id: next.id, from: this.options.identity.peerId, body: next.body })
     this.files.markInflight(peerId, next.id)
     this.scheduleRetry(peerId, next.id)

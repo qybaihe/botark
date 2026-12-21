@@ -7,6 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeJsonAtomic } from '../jsonFile'
 import { PeerSyncError } from './errors'
+import { ROSTER_OUTBOX_PER_PEER } from './limits'
 import type { PeerTranscriptEntry } from '@shared/peerSync'
 
 export interface OutboxItem {
@@ -14,11 +15,14 @@ export interface OutboxItem {
   peerId: string
   body: string
   createdAt: number
+  /** Absent on a human DM. Roster frames use their own outbox quota. */
+  channel?: 'room' | 'room-roster'
 }
 
 interface SessionNote {
   sas?: string
   remoteAccepted: boolean
+  caps?: string[]
 }
 
 const SEEN_PER_PEER = 4096
@@ -151,8 +155,10 @@ export class PeerFiles {
 
   enqueue(item: OutboxItem, perPeer = 32): void {
     if (this.outbox.some((entry) => entry.peerId === item.peerId && entry.id === item.id)) return
-    const count = this.outbox.filter((entry) => entry.peerId === item.peerId).length
-    if (count >= perPeer) throw new PeerSyncError('outbox-full', 'PeerSync outbox is full')
+    const roster = item.channel === 'room-roster'
+    const cap = roster ? ROSTER_OUTBOX_PER_PEER : perPeer
+    const count = this.outbox.filter((entry) => entry.peerId === item.peerId && (entry.channel === 'room-roster') === roster).length
+    if (count >= cap) throw new PeerSyncError('outbox-full', 'PeerSync outbox is full')
     this.outbox.push(item)
     this.persistOutbox()
   }
@@ -176,12 +182,47 @@ export class PeerFiles {
     }
   }
 
-  /** Remove one queued DM only when both the peer and the id match. */
-  acknowledge(peerId: string, id: string): void {
+  /** Remove one queued frame only when both the peer and the id match. */
+  acknowledge(peerId: string, id: string): OutboxItem | null {
     this.inflight.delete(this.inflightKey(peerId, id))
-    const next = this.outbox.filter((item) => !(item.peerId === peerId && item.id === id))
-    if (next.length === this.outbox.length) return
-    this.outbox = next
+    const found = this.outbox.find((item) => item.peerId === peerId && item.id === id) ?? null
+    if (!found) return null
+    this.outbox = this.outbox.filter((item) => item !== found)
+    this.persistOutbox()
+    return found
+  }
+
+  /** Roster epochs for one room still queued for a peer. */
+  queuedRosterEpochs(peerId: string, roomId: string): Set<number> {
+    const epochs = new Set<number>()
+    for (const item of this.outbox) {
+      if (item.peerId !== peerId || item.channel !== 'room-roster') continue
+      const ref = roomRef(item.body)
+      if (ref && ref.roomId === roomId) epochs.add(ref.epoch)
+    }
+    return epochs
+  }
+
+  /**
+   * Queue a roster frame ahead of the first queued frame for the same room
+   * that needs it: a roster at a later epoch, or a room message at this epoch
+   * or later. Everything else keeps its place.
+   */
+  enqueueRosterInOrder(item: OutboxItem): void {
+    if (item.channel !== 'room-roster') throw new PeerSyncError('store-corrupt', 'Only roster frames can be slotted')
+    const ref = roomRef(item.body)
+    if (!ref) throw new PeerSyncError('store-corrupt', 'Roster frame has no room reference')
+    if (this.outbox.some((entry) => entry.peerId === item.peerId && entry.id === item.id)) return
+    const count = this.outbox.filter((entry) => entry.peerId === item.peerId && entry.channel === 'room-roster').length
+    if (count >= ROSTER_OUTBOX_PER_PEER) throw new PeerSyncError('outbox-full', 'PeerSync outbox is full')
+    const index = this.outbox.findIndex((entry) => {
+      if (entry.peerId !== item.peerId || (entry.channel !== 'room' && entry.channel !== 'room-roster')) return false
+      const other = roomRef(entry.body)
+      if (!other || other.roomId !== ref.roomId) return false
+      return entry.channel === 'room-roster' ? other.epoch > ref.epoch : other.epoch >= ref.epoch
+    })
+    if (index < 0) this.outbox.push(item)
+    else this.outbox.splice(index, 0, item)
     this.persistOutbox()
   }
 
@@ -218,6 +259,19 @@ export class PeerFiles {
 
   remoteAccepted(peerId: string): boolean {
     return this.sessions[peerId]?.remoteAccepted === true
+  }
+
+  /** Capabilities negotiated on the last handshake. Null until a session completes. */
+  setCaps(peerId: string, caps: readonly string[]): void {
+    const note = this.sessions[peerId] ?? { remoteAccepted: false }
+    note.caps = [...caps]
+    this.sessions[peerId] = note
+    this.persistSessions()
+  }
+
+  caps(peerId: string): readonly string[] | null {
+    const caps = this.sessions[peerId]?.caps
+    return caps ? [...caps] : null
   }
 
   private inflightKey(peerId: string, id: string): string {
@@ -339,7 +393,17 @@ function readOutbox(path: string): OutboxItem[] {
     if (!isRecord(item) || typeof item.id !== 'string' || typeof item.peerId !== 'string' || typeof item.body !== 'string' || typeof item.createdAt !== 'number') {
       throw new PeerSyncError('store-corrupt', 'PeerSync outbox file is invalid')
     }
-    return { id: item.id, peerId: item.peerId, body: item.body, createdAt: item.createdAt }
+    const channel = item.channel === 'room' || item.channel === 'room-roster' ? item.channel : undefined
+    if (item.channel !== undefined && channel === undefined) {
+      throw new PeerSyncError('store-corrupt', 'PeerSync outbox file is invalid')
+    }
+    return {
+      id: item.id,
+      peerId: item.peerId,
+      body: item.body,
+      createdAt: item.createdAt,
+      ...(channel ? { channel } : {})
+    }
   })
 }
 
@@ -354,9 +418,16 @@ function readSessions(path: string): Record<string, SessionNote> {
     if (!isRecord(note) || typeof note.remoteAccepted !== 'boolean') {
       throw new PeerSyncError('store-corrupt', 'PeerSync session file is invalid')
     }
+    const caps = Array.isArray(note.caps) && note.caps.every((cap) => typeof cap === 'string' && cap.length > 0 && cap.length <= 32)
+      ? [...note.caps]
+      : undefined
+    if (note.caps !== undefined && !caps) {
+      throw new PeerSyncError('store-corrupt', 'PeerSync session file is invalid')
+    }
     peers[peerId] = {
       remoteAccepted: note.remoteAccepted,
-      ...(typeof note.sas === 'string' ? { sas: note.sas } : {})
+      ...(typeof note.sas === 'string' ? { sas: note.sas } : {}),
+      ...(caps ? { caps } : {})
     }
   }
   return peers
@@ -391,4 +462,15 @@ function readTranscript(path: string, peerId: string): PeerTranscriptEntry[] {
 
 function isRecord(raw: unknown): raw is Record<string, unknown> {
   return Boolean(raw) && typeof raw === 'object' && !Array.isArray(raw)
+}
+
+/** Room id and epoch of a queued room frame, or null for anything else. */
+function roomRef(body: string): { roomId: string; epoch: number } | null {
+  try {
+    const parsed = JSON.parse(body) as { roomId?: unknown; epoch?: unknown }
+    if (typeof parsed.roomId !== 'string' || typeof parsed.epoch !== 'number') return null
+    return { roomId: parsed.roomId, epoch: parsed.epoch }
+  } catch {
+    return null
+  }
 }
