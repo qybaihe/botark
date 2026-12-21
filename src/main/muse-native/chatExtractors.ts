@@ -1153,7 +1153,7 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
       }
       return ''
     }
-    const mime = field('mime_type', 'mimeType', 'media_type', 'content_type') || undefined
+    const mime = field('mime_type', 'mimeType', 'media_type', 'content_type', 'mime') || undefined
     const name = field('filename', 'file_name', 'name', 'label', 'title', 'display_text') || undefined
     const imageId = field('image_id', 'imageId') || undefined
     const artifactObj = asObj(c['artifact']) ?? asObj(nestedData?.['artifact'])
@@ -1210,7 +1210,24 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
       const effMime =
         sourceMime || (typ === 'audio' ? 'audio/*' : typ === 'video' ? 'video/*' : undefined)
       const fallbackName = name || museString(c['filename']) || artifactId
-      const p = directPath || buildMuseArtifactUri({ artifactId, name: fallbackName })
+      // Muse video/audio widgets list their real files under data.videos[] / data.audios[]
+      // (each with a sandbox://workspace/... path). Those entries are pushed when we recurse
+      // below, so skip the title-only placeholder that would otherwise shadow them.
+      let listsChildMedia = false
+      if (!directPath) {
+        const payloadObj = asObj(c['payload'])
+        for (const holder of [c, nestedData, payloadObj, asObj(payloadObj?.['data'])]) {
+          for (const key of ['videos', 'audios'] as const) {
+            const list = holder?.[key]
+            if (!Array.isArray(list) || !list.some((v) => museString(asObj(v)?.['path']))) continue
+            listsChildMedia = true
+            // Duplicate paths are merged by push(), so re-reading lists the recursion
+            // below also visits is harmless.
+            inspectObject(list, depth + 1, key === 'videos' ? 'video' : 'audio')
+          }
+        }
+      }
+      const p = listsChildMedia ? '' : directPath || buildMuseArtifactUri({ artifactId, name: fallbackName })
       if (p) {
         const isImg = Boolean(directPath && isImageHint(directPath, effMime, typ))
         push(isImg ? 'image' : 'file', p, { name: fallbackName, mimeType: effMime, imageId: imageId || artifactId })
@@ -1256,10 +1273,13 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
       'result',
       'output',
       'outputs',
-      'metadata'
+      'metadata',
+      'videos',
+      'audios'
     ]) {
       if (c[key] !== undefined && c[key] !== null && typeof c[key] === 'object') {
-        inspectObject(c[key], depth + 1, key === 'data' || key === 'artifact' ? typ : '')
+        const childType = key === 'videos' ? 'video' : key === 'audios' ? 'audio' : key === 'data' || key === 'artifact' ? typ : ''
+        inspectObject(c[key], depth + 1, childType)
       }
     }
 

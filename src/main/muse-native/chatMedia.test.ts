@@ -83,6 +83,47 @@ describe('parseMediaParts', () => {
     expect(parts.every((p) => p.kind === 'image')).toBe(true)
   })
 
+  describe('video widgets listing data.videos[]', () => {
+    const video = {
+      byte_len: 4389473,
+      duration_ms: 5000,
+      label: '橘猫在窗台上晒太阳',
+      mime: 'video/mp4',
+      missing: false,
+      path: 'sandbox://workspace/video-projects/proj-test-0001/media-generation-orange-cat-0.mp4'
+    }
+
+    const expectSingleRealVideo = (parts: ReturnType<typeof parseMediaParts>) => {
+      expect(parts).toHaveLength(1)
+      expect(parts[0]).toMatchObject({ kind: 'file', name: '橘猫在窗台上晒太阳', mimeType: 'video/mp4' })
+      expect(parts[0]!.path).toContain('workspace/video-projects/proj-test-0001/media-generation-orange-cat-0.mp4')
+      expect(parts.some((p) => p.path.startsWith('muse-artifact://'))).toBe(false)
+    }
+
+    it('uses the real workspace path instead of a title-only placeholder', () => {
+      expectSingleRealVideo(parseMediaParts({
+        type: 'video',
+        id: 'widget-test-0001',
+        display_text: '橘猫在窗台上晒太阳',
+        data: { fallback_text: '![橘猫在窗台上晒太阳](sandbox://workspace/video-projects/proj-test-0001/media-generation-orange-cat-0.mp4)', videos: [video] }
+      }))
+    })
+
+    it('also reads videos nested under payload.data on the raw event envelope', () => {
+      expectSingleRealVideo(parseMediaParts({
+        type: 'video',
+        id: 'widget-test-0001',
+        display_text: '橘猫在窗台上晒太阳',
+        payload: { data: { videos: [video] } }
+      }))
+    })
+
+    it('keeps the placeholder when the widget lists no file paths', () => {
+      expect(parseMediaParts({ type: 'video', id: 'widget-test-0001', display_text: '橘猫在窗台上晒太阳' }))
+        .toMatchObject([{ path: 'muse-artifact://widget-test-0001' }])
+    })
+  })
+
   it('does not duplicate images from shopping or image_options rich widgets', () => {
     const parts = parseMediaParts({
       widgets: [
