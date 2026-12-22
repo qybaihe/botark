@@ -147,7 +147,7 @@ jobs:
       - uses: android-actions/setup-android@v4
       - name: Install Android SDK packages
         run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Derive Android version from package.json
         id: version
         run: node scripts/android-version.mjs >> "$GITHUB_OUTPUT"
