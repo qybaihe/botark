@@ -60,7 +60,45 @@ import {
   saveScopeDirectory,
   setPersistedServerAutoStart
 } from './mcpStore'
-import { fileTools, workspaceFile } from './workspaceFiles'
+import { fileTools, projectFile, workspaceFile } from './workspaceFiles'
+import { getProjectStore } from '../projects/projectIpc'
+import { setProjectToolReachProbe } from '../projects/projectReach'
+import { isProjectTool, projectBotForScope, projectFileTools, projectToolBase, type Project } from '@shared/projects'
+
+/**
+ * The project a Hermes 1:1 chat may reach without a workspace folder: only
+ * 1:1 scopes, only an attached (or default) project its bot may use.
+ */
+function hermesProjectFor(scopeId: string): Project | undefined {
+  return projectBotForScope(scopeId) ? scopeProject(scopeId) : undefined
+}
+
+setProjectToolReachProbe((scope) => Boolean(scopes.get(scope)?.endpoint?.configPath))
+
+/** Whether the room behind a scope is known to mirror to an outside audience (e.g. Slack); never throws. */
+function knownExternalRoom(scopeId: string): boolean {
+  try {
+    return getProjectStore().isExternalScope(scopeId)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The project attached to (or defaulted for) a hub scope, if the calling bot
+ * may use it; never throws. `anyBot` skips the bot list (owner views only).
+ */
+function scopeProject(
+  scopeId: string,
+  options: { external?: boolean; botId?: string; anyBot?: boolean } = {}
+): Project | undefined {
+  if (scopeId === GLOBAL_SCOPE) return undefined
+  try {
+    return getProjectStore().forScope(scopeId, { external: options.external, checkBot: !options.anyBot, botId: options.botId })
+  } catch {
+    return undefined
+  }
+}
 
 const GLOBAL_SCOPE = '__global__'
 const CONNECT_TIMEOUT_MS = process.env['VITEST'] ? 2_500 : 12_000
@@ -76,6 +114,8 @@ interface WorkspaceEndpoint {
   url: string
   token: string
   configPath?: string
+  /** Serves only the scope's project tools: a Hermes 1:1 chat with no workspace folder. */
+  projectOnly?: boolean
 }
 
 interface External {
@@ -280,14 +320,21 @@ function toServerView(entry: EffectiveEntry): WorkspaceServerView {
 function view(
   scopeId: string,
   binding?: Binding,
-  extras?: Partial<Pick<WorkspaceView, 'detectedConfigs' | 'lastReport' | 'canceled' | 'importedCount'>>
+  extras?: Partial<Pick<WorkspaceView, 'detectedConfigs' | 'lastReport' | 'canceled' | 'importedCount'>>,
+  /**
+   * The bot the tool list is for (its `botId` may be unknown, which fails a
+   * project's bot list). Without it, a room listing is the owner's panel and
+   * ignores the bot list; 1:1 scopes always use their own bot.
+   */
+  forBot?: { botId?: string }
 ): WorkspaceView {
   const entries = effectiveEntries(scopeId, binding)
   const externalTools = Array.from(advertisedTools(entries).values(), ({ tool }) => tool)
   const credentialTools = getCredentialWorkspaceTools()
+  const projectTools = projectToolsFor(scopeId, forBot)
   const tools = binding?.root
-    ? [...fileTools, ...credentialTools, ...externalTools]
-    : [...credentialTools, ...externalTools]
+    ? [...fileTools, ...projectTools, ...credentialTools, ...externalTools]
+    : [...projectTools, ...credentialTools, ...externalTools]
   return {
     ...(binding?.root ? { directory: binding.root, trusted: binding.trusted } : {}),
     persistedCount,
@@ -299,8 +346,16 @@ function view(
       ? { lastReport: extras?.lastReport ?? binding?.lastReport }
       : {}),
     ...(extras?.canceled !== undefined ? { canceled: extras.canceled } : {}),
-    ...(extras?.importedCount !== undefined ? { importedCount: extras.importedCount } : {})
+    ...(extras?.importedCount !== undefined ? { importedCount: extras.importedCount } : {}),
+    ...(binding?.endpoint?.configPath ? { hermesConnected: true } : {}),
+    ...(binding?.endpoint?.configPath && binding.endpoint.projectOnly ? { hermesProjectOnly: true } : {})
   }
+}
+
+/** Project tools a bot on this scope may use (see {@link view} for `forBot`). */
+function projectToolsFor(scopeId: string, forBot?: { botId?: string }): WorkspaceTool[] {
+  const anyBot = !forBot && !projectBotForScope(scopeId)
+  return scopeProject(scopeId, { botId: forBot?.botId, anyBot }) ? projectFileTools : []
 }
 
 function advertisedTools(entries: EffectiveEntry[]) {
@@ -690,10 +745,13 @@ async function invoke(
   tool: string,
   args: Record<string, unknown>,
   recipient: string,
-  caller?: { botId?: string; accountId?: string }
+  caller?: { botId?: string; accountId?: string; external?: boolean }
 ): Promise<string | CallToolResult> {
   await ensureHydrated()
   if (disposedScopes.has(scopeId)) throw new Error('工作区已关闭')
+  if (isProjectTool(tool)) {
+    return invokeProjectTool(win, scopeId, tool, args, recipient, caller?.external === true, caller?.botId)
+  }
   const credentialResult = await runCredentialWorkspaceTool(scopeId, tool, args, caller, recipient)
   if (credentialResult !== undefined) return credentialResult
   const binding = scopes.get(scopeId)
@@ -751,6 +809,47 @@ async function invoke(
   if (decision === 'always') rememberToolApprovals([approvalKey])
 
   return await clientAtStart.callTool({ name: remoteName, arguments: args }) as CallToolResult
+}
+
+/**
+ * Project tools. The owner added the folders and attached the project, so
+ * list/read/search run without a card — except when the room mirrors to an
+ * outside audience. Writes always show the existing approval card and are
+ * never remembered.
+ */
+async function invokeProjectTool(
+  win: BrowserWindow,
+  scopeId: string,
+  tool: string,
+  args: Record<string, unknown>,
+  recipient: string,
+  external: boolean,
+  botId: string | undefined
+): Promise<string> {
+  // 1:1 chat scopes name their bot; rooms rely on the caller. An unknown bot fails a bot list.
+  // Callers that cannot say (Hermes over MCP) still get a room's known outside audience.
+  external ||= knownExternalRoom(scopeId)
+  const options = { external, botId: projectBotForScope(scopeId) ?? botId }
+  const project = scopeProject(scopeId, options)
+  if (!project) throw new Error('No project is attached to this chat')
+  const base = projectToolBase(tool)
+  const sources = project.sources
+  const assertProject = () => {
+    const current = scopeProject(scopeId, options)
+    if (!current || current.id !== project.id || current.sources !== sources) throw new Error('Project changed during the request')
+    if (disposedScopes.has(scopeId)) throw new Error('工作区已关闭')
+  }
+  // Only these read the project. Anything else (write, patch, or any later edit or delete) asks.
+  const readOnly = base === 'list' || base === 'read' || base === 'search'
+  if (!readOnly || external) {
+    await approve(
+      win,
+      nativeDisplayCopy('{0} 请求使用 {1}', '{0} is requesting permission to use {1}', [recipient, tool]),
+      nativeDisplayCopy('项目：{0}\n参数：{1}', 'Project: {0}\nArguments: {1}', [project.name, JSON.stringify(args, null, 2)])
+    )
+    assertProject()
+  }
+  return projectFile(sources, base, args, assertProject)
 }
 
 function toolResultText(result: string | CallToolResult): string {
@@ -1142,8 +1241,11 @@ async function disposeBinding(binding: Binding): Promise<void> {
   await Promise.all(Array.from(binding.servers.values(), stopExternal))
 }
 
-async function startEndpoint(scopeId: string, win: BrowserWindow): Promise<WorkspaceEndpoint> {
+async function startEndpoint(scopeId: string, win: BrowserWindow, projectOnly = false): Promise<WorkspaceEndpoint> {
   const token = randomBytes(32).toString('base64url')
+  // Hermes cannot say which bot it is. A 1:1 scope names it; a room endpoint lists project
+  // tools as an unknown bot, which a project's bot list refuses (calls check the same way).
+  const caller = { botId: projectBotForScope(scopeId) }
   const http = createServer(async (req, res) => {
     if (req.url !== '/mcp' || req.headers.authorization !== 'Bearer ' + token || req.headers.origin) {
       res.writeHead(403).end()
@@ -1157,9 +1259,13 @@ async function startEndpoint(scopeId: string, win: BrowserWindow): Promise<Works
       { name: 'botark-workspace', version: '1' },
       { capabilities: { tools: {} }, jsonSchemaValidator: sharedMcpJsonSchemaValidator() }
     )
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: view(scopeId, scopes.get(scopeId)).tools }))
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: projectOnly ? projectToolsFor(scopeId, caller) : view(scopeId, scopes.get(scopeId), undefined, caller).tools
+    }))
     server.setRequestHandler(CallToolRequestSchema, async (call) => {
       try {
+        // A project-only endpoint never reaches workspace files, credentials, or other MCP servers.
+        if (projectOnly && !isProjectTool(call.params.name)) throw new Error('Only project tools are available here')
         const result = await invoke(win, scopeId, call.params.name, call.params.arguments ?? {}, 'Hermes')
         return typeof result === 'string' ? { content: [{ type: 'text', text: result }] } : result
       } catch (e) {
@@ -1208,10 +1314,14 @@ async function connectHermes(
 ): Promise<boolean> {
   const root = binding.root
   const revision = binding.revision
+  // Without a workspace folder, a 1:1 chat with an attached project gets a project-only endpoint.
+  const project = root ? undefined : hermesProjectFor(scopeId)
+  const projectOnly = !root
   const assertBinding = () => {
     if (scopes.get(scopeId) !== binding || binding.revision !== revision) throw new Error('目录授权已变更')
+    if (projectOnly && (binding.root || hermesProjectFor(scopeId)?.id !== project?.id)) throw new Error('Project changed during the request')
   }
-  if (!root) throw new Error('请先选择工作区目录')
+  if (!root && !project) throw new Error('请先选择工作区目录')
   const account = hermesStore.getHermesAccount(accountId)
   if (!account || !['localhost', '127.0.0.1', '[::1]'].includes(new URL(account.baseUrl).hostname)) {
     throw new Error('Loopback MCP 需要同机 Hermes 网关')
@@ -1232,16 +1342,31 @@ async function connectHermes(
   const original = await readMcpConfigFile(path)
   const config = parseDocument(original)
   if (config.errors.length) throw new Error('配置文件不是有效 YAML')
-  await approve(
-    win,
-    nativeDisplayCopy('将本地工作区接入 Hermes', 'Connect the local workspace to Hermes'),
-    nativeDisplayCopy('{0}\nmcp_servers.botark_workspace 将指向 {1}。重新加载 Hermes 配置后生效。',
-      '{0}\nmcp_servers.botark_workspace will point to {1}. Reload the Hermes configuration to apply this change.', [path, root])
-  )
+  if (root) {
+    await approve(
+      win,
+      nativeDisplayCopy('将本地工作区接入 Hermes', 'Connect the local workspace to Hermes'),
+      nativeDisplayCopy('{0}\nmcp_servers.botark_workspace 将指向 {1}。重新加载 Hermes 配置后生效。',
+        '{0}\nmcp_servers.botark_workspace will point to {1}. Reload the Hermes configuration to apply this change.', [path, root])
+    )
+  } else {
+    await approve(
+      win,
+      nativeDisplayCopy('将项目文件接入 Hermes', 'Connect project files to Hermes'),
+      nativeDisplayCopy(
+        '{0}\nmcp_servers.botark_workspace 将只提供项目“{1}”中添加的文件夹和文件。读取无需确认，写入每次都会询问；密钥类文件始终被拒绝。重新加载 Hermes 配置后生效。',
+        '{0}\nmcp_servers.botark_workspace will serve only the folders and files added to the project "{1}". Reads need no approval, every write asks, and secret files are always refused. Reload the Hermes configuration to apply this change.',
+        [path, project!.name]
+      )
+    )
+  }
   await withStateLock(async () => {
     assertBinding()
     const previous = binding.endpoint
-    const endpoint = previous?.configPath === path ? previous : await startEndpoint(scopeId, win)
+    const endpoint = previous?.configPath === path && Boolean(previous.projectOnly) === projectOnly
+      ? previous
+      : await startEndpoint(scopeId, win, projectOnly)
+    endpoint.projectOnly = projectOnly || undefined
     try {
       assertBinding()
       if (readHermesConfigForCleanup(path) !== original) throw new Error('Hermes 配置已变更，请重试')
@@ -1740,7 +1865,8 @@ export function registerWorkspaceIpc(owner: () => BrowserWindow | null) {
         request.caller && typeof request.caller === 'object'
           ? {
               ...(typeof request.caller.botId === 'string' ? { botId: request.caller.botId.slice(0, 160) } : {}),
-              ...(typeof request.caller.accountId === 'string' ? { accountId: request.caller.accountId.slice(0, 160) } : {})
+              ...(typeof request.caller.accountId === 'string' ? { accountId: request.caller.accountId.slice(0, 160) } : {}),
+              ...(request.caller.external === true ? { external: true } : {})
             }
           : undefined
       return toolResultText(await invoke(win, scopeId, request.tool, request.args, request.recipient, caller))
@@ -1759,7 +1885,8 @@ export function registerWorkspaceIpc(owner: () => BrowserWindow | null) {
           assertCurrent()
           binding.trusted = trusted
         }
-        return view(scopeId, binding)
+        const forBot = typeof request.botId === 'string' && request.botId ? { botId: request.botId.slice(0, 160) } : undefined
+        return view(scopeId, binding, undefined, forBot)
       }
 
       case 'bind': {
@@ -1807,8 +1934,14 @@ export function registerWorkspaceIpc(owner: () => BrowserWindow | null) {
       }
 
       case 'hermes': {
-        const binding = scopes.get(scopeId)
-        if (!binding?.root) throw new Error('请先选择工作区目录')
+        let binding = scopes.get(scopeId)
+        if (!binding?.root) {
+          if (!hermesProjectFor(scopeId)) throw new Error('请先选择工作区目录')
+          binding = await withStateLock(async () => {
+            assertCurrent()
+            return getOrCreateBinding(scopeId)
+          })
+        }
         const applied = await connectHermes(win, scopeId, binding, request.accountId, request.configPath)
         return view(scopeId, binding, { canceled: !applied })
       }

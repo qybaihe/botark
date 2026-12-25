@@ -37,6 +37,8 @@ import { historyRefreshCoordinator, historyScopeKey, type HistoryRefreshReason }
 import { cancelPlatformTurn } from './platformCancel'
 import { markStalledReply, replyWatchdog } from './replyWatchdog'
 import { useOutboxStore } from './outboxStore'
+import { isGroupChatBot } from '@/lib/sidebarSections'
+import { collectProjectResult, projectAccessFor, projectBriefText, projectsAvailable } from '@/projects/projectsClient'
 
 export interface SendOutboxMessageInput {
   itemId: string
@@ -1282,10 +1284,18 @@ export const useBotStore = create<BotHubState>()(
     }
 
     try {
-      const outboundText =
+      const quotedText =
         message.replyQuote && bot.platformId !== 'grok'
           ? `> ${message.replyQuote.replace(/\n/g, '\n> ')}\n\n${message.text}`
           : message.text
+      // The brief rides along with the outbound text only; the chat bubble keeps what the owner typed.
+      const projectBrief = isGroupChatBot(bot) || !projectsAvailable()
+        ? ''
+        : await projectBriefText({ kind: 'chat', botId }, projectAccessFor(bot.platformId, 'chat'), {
+          // Same scope as the composer's workspace tools; Hermes reaches the project through it.
+          ...(projectAccessFor(bot.platformId, 'chat') === 'tools' ? { scope: `${botId}:${message.accountId}` } : {})
+        })
+      const outboundText = projectBrief ? `${projectBrief}\n\n${quotedText}` : quotedText
       const receipt = await withTimeout(
         adapter.sendMessage({
           userMessageId: messageId,
@@ -1316,6 +1326,18 @@ export const useBotStore = create<BotHubState>()(
         hooks?.onAccepted?.()
       }
       applyReceipt(receipt)
+      if (projectBrief && !receipt.noReply) {
+        // The turn used the project: leave a short result for other attached sessions.
+        const list = get().messages[botId] ?? []
+        const sentAt = list.findIndex((m) => m.id === messageId)
+        const replyText = sentAt < 0 ? '' : list.slice(sentAt + 1)
+          .filter((m) => m.role === 'bot' && m.accountId === message.accountId && m.text.trim())
+          .map((m) => m.text)
+          .join('\n\n')
+        if (replyText) {
+          collectProjectResult({ target: { kind: 'chat', botId }, botId, botName: bot.name, sourceName: bot.name, text: replyText })
+        }
+      }
       return {
         ok: !receipt.noReply,
         accepted: true,
