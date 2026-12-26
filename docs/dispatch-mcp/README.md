@@ -1,16 +1,46 @@
-# Dispatch MCP Connector: Cloudflare Tunnel & Cloudflare Access
+# Dispatch MCP Connector: Cloudflare Tunnel, Tailscale & Cloudflare Access
 
 BotArk's **Cross-platform dispatch (MCP connector)** lets ChatGPT / Dot (or any MCP client that sends a Bearer token) delegate single tasks to your allowlisted Grok Bot agents.
 
-You can publish the connector in three ways (Settings → Cross-platform dispatch → **Public tunnel & Cloudflare Access**):
+You can publish the connector in four ways (Settings → Cross-platform dispatch → **Public tunnel & Cloudflare Access**):
 
 | Mode | Endpoint | Best for |
 | :--- | :--- | :--- |
-| **Off** | Loopback only (`http://127.0.0.1:<port>/mcp`) | Local MCP clients / reverse proxies on the same machine. Switching to **Off** immediately kills any running tunnel. |
+| **Off** | Loopback only (`http://127.0.0.1:<port>/mcp`) | Local MCP clients / reverse proxies on the same machine. Switching to **Off** immediately kills any running tunnel or `tailscale serve` rule BotArk created. |
 | **Quick tunnel** | `https://<random>.trycloudflare.com/mcp` | Zero-setup temporary testing. New URL on every start; auto-closes after 15 minutes of inactivity. |
 | **Named domain** | `https://mcp.example.com/mcp` (your domain) | Stable MCP URL for ChatGPT / Dot custom connectors, with optional **Cloudflare Access (Zero Trust)** origin verification. |
+| **Tailscale** | `http://<100.x.y.z>:<port>/mcp` or `https://<machine>.<tailnet>.ts.net/mcp` | Private access from devices on your **tailnet only** — never exposed to the public internet. |
 
-Named tunnels are **off by default** and only start when you explicitly click **Enable connector** (and approve the desktop confirmation). BotArk stops and kills `cloudflared` immediately when you click **Stop connector**, switch tunnel mode to **Off**, purge/sign out an allowlisted Grok account, or quit BotArk.
+Named tunnels and Tailscale mode are **off by default** and only start when you explicitly click **Enable connector** (and approve the desktop confirmation). BotArk stops and kills `cloudflared` (and removes any `tailscale serve` rule it created) immediately when you click **Stop connector**, switch modes, purge/sign out an allowlisted Grok account, or quit BotArk.
+
+## Tailscale Mode (Tailnet-Only)
+
+Select **Tailscale** in Settings → Cross-platform dispatch to expose the Dispatch MCP connector exclusively to devices on your Tailscale tailnet.
+
+### Detection & binding
+
+- **Detection:** BotArk inspects local network interfaces via `os.networkInterfaces()` for a non-internal Tailscale IPv4 in `100.64.0.0/10`, and (when the `tailscale` CLI is installed) runs `tailscale status --json` to detect `Running`, `NeedsLogin`, and `Stopped` states plus your MagicDNS hostname (`*.ts.net`).
+- **Fail closed:** If no `100.64.0.0/10` interface exists, or Tailscale is signed out / stopped, BotArk refuses to enable the connector with a clear localized message.
+- **Strict binding:** BotArk binds **only** the detected `100.64.0.0/10` Tailscale IPv4 **and** `127.0.0.1` (on the same port, so local clients and `tailscale serve` work) — **never** `0.0.0.0` or a LAN address.
+- **Defense in depth:** Every incoming request is checked against the kernel-reported `req.socket.remoteAddress` (IPv4-mapped IPv6 normalized; `X-Forwarded-For` is never trusted). Any peer outside loopback (`127.0.0.0/8`, `::1`) and Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) is rejected with **HTTP 403** before routing or auth.
+
+### Optional: `tailscale serve` HTTPS on your tailnet
+
+When the `tailscale` CLI is installed, Tailscale is `Running`, and MagicDNS is enabled, you can explicitly opt in to **Use tailscale serve for HTTPS on your tailnet**:
+
+- BotArk invokes `tailscale serve --bg --https=<port> http://127.0.0.1:<localPort>` (default HTTPS port `443`; configurable, e.g. `8443`) via `execFile` with an argv array (never a shell string), strict argument validation, a minimal sanitized environment, and a bounded timeout.
+- Your ready-to-use tailnet MCP URL is `https://<machine>.<tailnet>.ts.net/mcp` (or `https://<machine>.<tailnet>.ts.net:<port>/mcp` for non-443 ports).
+- **Existing serve rules are protected:** Before creating a rule, BotArk inspects `tailscale serve status --json` and refuses to overwrite any pre-existing user rule on that HTTPS port.
+- **Exact teardown & crash recovery:** BotArk records the exact `{ httpsPort, host, target }` rule it created in a `0600` marker file (`botark-dispatch-tailscale-serve.json`). On **Stop connector**, mode switch, account purge, app quit, or startup crash recovery, BotArk re-checks `tailscale serve status --json` and runs `tailscale serve --https=<port> off` **only** if the active rule still matches BotArk's recorded target — **never** `tailscale serve reset`.
+
+### Security invariants preserved
+
+Enabling Tailscale mode keeps every existing Dispatch MCP security control intact:
+
+- Random **256-bit Bearer token** (only its SHA-256 hash is stored on disk); enabling Tailscale never weakens or silently rotates your token.
+- Per-category **Allow / Ask every time / Block** policies and **Decision Inbox** approvals (`send = Ask every time` by default).
+- **Credentials** and **payment** categories remain hard-denied for all external AI callers.
+- Local `0600` redacted audit log and per-token agent/mini-app scopes.
 
 ## Prerequisites
 
