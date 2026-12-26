@@ -675,7 +675,8 @@ function collectPendingMemberNames(roomId: string, pending: readonly RoomQueuedT
   }
   for (const queue of Object.values(useOutboxStore.getState().queues)) {
     const target = queue.target
-    if (target.kind !== 'room-member' || target.roomId !== roomId || queue.items.length === 0) continue
+    if (target.kind !== 'room-member' || target.roomId !== roomId) continue
+    if (!queue.items.some((item) => item.status !== 'sending')) continue
     addName(room?.members.find((m) => m.botId === target.memberBotId)?.name)
   }
   return names
@@ -1627,6 +1628,8 @@ async function runRoomLoop(
   const effectiveLimit = (room: CollabRoom) => options.limitOverride ?? room.limit
   const failed = new Set<string>()
   const toolRecovery = new Set<string>()
+  const deferredRelayReturns: RoomQueuedTurnRef[] = []
+  let reachedFinal = false
   const isQueued = (botId: string) => queue.some(({ member }) => member.botId === botId)
   try {
     if (options.pendingTool) {
@@ -1872,7 +1875,10 @@ async function runRoomLoop(
         speakers: clearRoomSpeaker(s, id, member.name),
         liveReplies: { ...s.liveReplies, [id]: undefined }
       }))
-      if (done) break
+      if (done) {
+        reachedFinal = true
+        break
+      }
       if (toolRequest) {
         let parsedTool: { name: string; args: Record<string, unknown> } | undefined
         let parseError: unknown
@@ -1933,19 +1939,24 @@ async function runRoomLoop(
           setError(id, formatRoomPauseError(id, mergedPause))
           break
         }
-        if (evaluation.allowedBotIds.length === 0 && evaluation.blockedBotIds.length > 0 && queue.length === 0) {
+        if (evaluation.blockedBotIds.length > 0) {
           const targetRefs: RoomQueuedTurnRef[] = evaluation.blockedBotIds.map((botId) => ({
             botId, triggerId: post.id, handoffId: post.id
           }))
-          const mergedPause = mergeRoundLimitPause(id, {
-            limit: 1,
-            reason: 'relay-return',
-            relayMemberBotIds: evaluation.blockedBotIds,
-            pending: targetRefs
-          })
-          pauseRoomOutboxForRoundLimit(id)
-          setError(id, formatRoomPauseError(id, mergedPause))
-          break
+          if (evaluation.allowedBotIds.length === 0 && queue.length === 0) {
+            const mergedPause = mergeRoundLimitPause(id, {
+              limit: 1,
+              reason: 'relay-return',
+              relayMemberBotIds: evaluation.blockedBotIds,
+              pending: targetRefs
+            })
+            pauseRoomOutboxForRoundLimit(id)
+            setError(id, formatRoomPauseError(id, mergedPause))
+            break
+          }
+          // Other members are still queued (or forwarding): record the blocked hand-back
+          // so it surfaces once the queue drains instead of disappearing silently.
+          deferredRelayReturns.push(...targetRefs)
         }
         for (const botId of evaluation.allowedBotIds) {
           const target = currentMembers.get(botId)
@@ -1960,6 +1971,23 @@ async function runRoomLoop(
           }
         }
       }
+    }
+    if (
+      deferredRelayReturns.length > 0 &&
+      queue.length === 0 &&
+      !reachedFinal &&
+      !signal.aborted &&
+      !useRooms.getState().roundLimitPauses[id] &&
+      !useRooms.getState().errors[id]
+    ) {
+      const mergedPause = mergeRoundLimitPause(id, {
+        limit: 1,
+        reason: 'relay-return',
+        relayMemberBotIds: [...new Set(deferredRelayReturns.map((r) => r.botId))],
+        pending: deferredRelayReturns
+      })
+      pauseRoomOutboxForRoundLimit(id)
+      setError(id, formatRoomPauseError(id, mergedPause))
     }
   } catch (e) {
     if (!signal.aborted) setError(id, e instanceof Error ? e.message : String(e))
@@ -2027,7 +2055,7 @@ export async function continueRoom(id: string, extraRounds?: number): Promise<vo
     const handoff = item.handoffId ? byId.get(item.handoffId) : undefined
     const pairedId = outboxByRef.get(turnRefKey(item.botId, trigger.id, item.handoffId))
     if (pairedId) pairedOutboxIds.add(pairedId)
-    const relayDepth = handoff?.authorBotId ? 1 : 0
+    const relayDepth = handoff?.authorBotId && member.botId !== room.coordinatorId ? 1 : 0
     queue.push({
       member,
       trigger,
@@ -2051,7 +2079,7 @@ export async function continueRoom(id: string, extraRounds?: number): Promise<vo
         ? { ...baseTrigger, text: item.text.trim() }
         : baseTrigger ?? { id: item.id, author: 'User', text: item.text, createdAt: Date.now() }
       const handoff = item.roomHandoffId ? byId.get(item.roomHandoffId) : undefined
-      const relayDepth = handoff?.authorBotId ? 1 : 0
+      const relayDepth = handoff?.authorBotId && member.botId !== room.coordinatorId ? 1 : 0
       // Keep the item in the outbox until runRoomLoop actually claims & dispatches it.
       queue.push({ member, trigger, ...(handoff ? { handoff } : {}), outboxItemId: item.id, relayDepth })
     }
@@ -2104,7 +2132,7 @@ export async function deliverQueuedRoomMemberTurn(
     return { ok: false, accepted: false, error: 'Room round limit reached', failureKind: 'adapter-error' }
   }
   const invokedByBotId = handoff?.authorBotId
-  const relayDepth = invokedByBotId ? (room.relayChain?.hops ?? 0) + 1 : 0
+  const relayDepth = invokedByBotId && member.botId !== room.coordinatorId ? (room.relayChain?.hops ?? 0) + 1 : 0
   if (invokedByBotId && room.mode === 'auto' && (!room.coordinatorId || member.botId !== room.coordinatorId)) {
     const evaluation = evaluateRelayHandoff({
       room,

@@ -736,6 +736,165 @@ describe('Relay loop-prevention caps (#330)', () => {
       expect(typeof setRoomAdministrator).toBe('function')
     })
 
+    it('does not inflate coordinator relay depth on a deferred teammate report in the outbox or continueRoom', async () => {
+      const coordRoster = [
+        makeMember('coord', 'Coord'),
+        makeMember('w1', 'Worker1'),
+        makeMember('w2', 'Worker2'),
+        makeMember('w3', 'Worker3')
+      ]
+      const seededMessages = [
+        { id: 'm0', author: 'User', text: 'Coordinate review', createdAt: 1 },
+        { id: 'm1', author: 'Coord', authorBotId: 'coord', text: '@Worker1 @Worker2 inspect', createdAt: 2 },
+        { id: 'm2', author: 'Worker1', authorBotId: 'w1', text: 'Worker1 report ready', createdAt: 3 }
+      ]
+      let coordTurns = 0
+      const { sent } = setupRoom({
+        roster: coordRoster,
+        room: {
+          id: 'room-coord-defer',
+          coordinatorId: 'coord',
+          maxRelayHops: 2,
+          maxRevisitsPerMember: 5,
+          limit: 10,
+          relayChain: { hops: 1, memberTurns: { coord: 1, w1: 1 } },
+          messages: seededMessages
+        },
+        respond: (msg) => {
+          if (msg.accountId === 'acc_coord') {
+            coordTurns++
+            return coordTurns === 1 ? '@Worker3 please cross-check' : '[FINAL]\nAll worker reports verified'
+          }
+          return 'Worker3 cross-check complete'
+        }
+      })
+
+      await useOutboxStore.getState().enqueue({
+        id: 'out_coord_report',
+        target: { kind: 'room-member', roomId: 'room-coord-defer', memberBotId: 'coord', accountId: 'acc_coord' },
+        text: 'Worker1 report ready',
+        roomTriggerId: 'm2',
+        roomHandoffId: 'm2',
+        roomRoundBudget: 6
+      })
+      const queued = useOutboxStore.getState().queues['room:room-coord-defer:coord']!.items[0]!
+      const outcome = await deliverQueuedRoomMemberTurn(queued)
+
+      expect(outcome.ok).toBe(true)
+      expect(sent.map((m) => m.accountId)).toEqual(['acc_coord', 'acc_w3', 'acc_coord'])
+      expect(useRooms.getState().roundLimitPauses['room-coord-defer']).toBeUndefined()
+      expect(useRooms.getState().rooms[0]?.finalId).toBe(useRooms.getState().rooms[0]?.messages.at(-1)?.id)
+
+      // Same exemption applies when continueRoom resumes a paused coordinator report.
+      sent.length = 0
+      coordTurns = 0
+      useOutboxStore.setState({ queues: {} })
+      useRooms.setState((s) => ({
+        rooms: s.rooms.map((r) => ({
+          ...r,
+          finalId: undefined,
+          relayChain: { hops: 1, memberTurns: { coord: 1, w1: 1 } }
+        })),
+        roundLimitPauses: {
+          ...s.roundLimitPauses,
+          'room-coord-defer': {
+            limit: 2,
+            reason: 'max-relay-hops',
+            pending: [{ botId: 'coord', triggerId: 'm2', handoffId: 'm2' }]
+          }
+        }
+      }))
+      await continueRoom('room-coord-defer')
+      expect(sent.map((m) => m.accountId)).toEqual(['acc_coord', 'acc_w3', 'acc_coord'])
+      expect(useRooms.getState().roundLimitPauses['room-coord-defer']).toBeUndefined()
+      expect(useRooms.getState().rooms[0]?.relayChain?.hops).toBe(1)
+    })
+
+    it('surfaces a blocked hand-back after the remaining queue drains instead of dropping it silently', async () => {
+      const roster3 = [makeMember('alpha', 'Alpha'), makeMember('beta', 'Beta'), makeMember('gamma', 'Gamma')]
+      let allowAlphaFinal = false
+      const { sent } = setupRoom({
+        roster: roster3,
+        room: { allowRelayReturn: false },
+        respond: (msg) => {
+          if (msg.accountId === 'acc_alpha') {
+            return allowAlphaFinal ? '[FINAL]\nAlpha synthesized after explicit Continue' : '@Beta @Gamma please review'
+          }
+          if (msg.accountId === 'acc_beta') return '@Alpha Beta result'
+          return 'Gamma notes without a final marker'
+        }
+      })
+
+      await submitBrief('room-relay', '@Alpha start parallel review')
+
+      // Gamma still ran, and Beta's blocked hand-back to Alpha is surfaced once the queue drains.
+      expect(sent.map((m) => m.accountId)).toEqual(['acc_alpha', 'acc_beta', 'acc_gamma'])
+      const pause = useRooms.getState().roundLimitPauses['room-relay']
+      expect(pause).toMatchObject({ reason: 'relay-return', relayMemberBotIds: ['alpha'] })
+      expect(pause?.pending.map((p) => p.botId)).toEqual(['alpha'])
+      expect(useRooms.getState().errors['room-relay']).toBe('已阻止立即回传接力（@Beta → @Alpha）')
+      expect(desktopNotice(useRooms.getState().errors['room-relay'])).toBe(
+        'Immediate relay return blocked (@Beta → @Alpha).'
+      )
+
+      // Continue lets the user explicitly allow the hand-back and finish.
+      allowAlphaFinal = true
+      await continueRoom('room-relay')
+      expect(sent.map((m) => m.accountId)).toEqual(['acc_alpha', 'acc_beta', 'acc_gamma', 'acc_alpha'])
+      expect(useRooms.getState().roundLimitPauses['room-relay']).toBeUndefined()
+      expect(useRooms.getState().rooms[0]?.finalId).toBe(useRooms.getState().rooms[0]?.messages.at(-1)?.id)
+    })
+
+    it('excludes in-flight sending outbox items from Still awaiting member names', async () => {
+      setupRoom({
+        room: {
+          limit: 6,
+          messages: [{ id: 'm1', author: 'User', text: 'start', createdAt: 1 }]
+        },
+        respond: () => 'ok'
+      })
+      useOutboxStore.setState({
+        queues: {
+          'room:room-relay:alpha': {
+            key: 'room:room-relay:alpha',
+            target: { kind: 'room-member', roomId: 'room-relay', memberBotId: 'alpha', accountId: 'acc_alpha' },
+            items: [
+              {
+                id: 'out_alpha_sending',
+                target: { kind: 'room-member', roomId: 'room-relay', memberBotId: 'alpha', accountId: 'acc_alpha' },
+                text: 'in flight',
+                status: 'sending',
+                createdAt: new Date(1).toISOString(),
+                updatedAt: new Date(1).toISOString()
+              }
+            ]
+          },
+          'room:room-relay:beta': {
+            key: 'room:room-relay:beta',
+            target: { kind: 'room-member', roomId: 'room-relay', memberBotId: 'beta', accountId: 'acc_beta' },
+            items: [
+              {
+                id: 'out_beta_queued',
+                target: { kind: 'room-member', roomId: 'room-relay', memberBotId: 'beta', accountId: 'acc_beta' },
+                text: 'still queued',
+                roomTriggerId: 'm1',
+                roomRoundBudget: 0,
+                status: 'queued',
+                createdAt: new Date(1).toISOString(),
+                updatedAt: new Date(1).toISOString()
+              }
+            ]
+          }
+        }
+      })
+
+      await deliverQueuedRoomMemberTurn(
+        useOutboxStore.getState().queues['room:room-relay:beta']!.items[0]!
+      )
+      expect(useRooms.getState().errors['room-relay']).toBe('已达 6 轮上限，待回复：@Beta')
+      expect(useRooms.getState().errors['room-relay']).not.toContain('@Alpha')
+    })
+
     it('keeps relay counters out of provider prompts and mobile snapshots', async () => {
       setupRoom({
         room: {
