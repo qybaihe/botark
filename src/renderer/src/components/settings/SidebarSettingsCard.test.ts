@@ -269,6 +269,19 @@ describe('SidebarSettingsCard', () => {
     expect(isOn('Connectors')).toBe(false)
   })
 
+  it('keeps switches disabled until persisted preferences have hydrated', async () => {
+    useSidebarVisibilityStore.setState({ hydrated: false })
+    await renderCard()
+    expect(switchOf('Show all advanced entries').disabled).toBe(true)
+    expect(switchOf('Connectors').disabled).toBe(true)
+
+    await act(async () => {
+      useSidebarVisibilityStore.getState().hydrate(remote)
+    })
+    expect(switchOf('Show all advanced entries').disabled).toBe(false)
+    expect(switchOf('Connectors').disabled).toBe(false)
+  })
+
   it('surfaces an error and reverts the switch when saving fails', async () => {
     await renderCard()
     failNext = true

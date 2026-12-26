@@ -327,6 +327,7 @@ function OpenInfoPanel({
   const activeTabLabel = inspector.tabs.find((item) => item.id === activeTab)?.label ?? 'Overview'
 
   const prefs = useSidebarVisibilityStore((s) => s.prefs)
+  const hydrated = useSidebarVisibilityStore((s) => s.hydrated)
   const activeEntry = useSidebarVisibilityStore((s) => s.activeEntry)
   const closeEntry = useSidebarVisibilityStore((s) => s.closeEntry)
   const dismissHint = useSidebarVisibilityStore((s) => s.dismissHint)
@@ -340,15 +341,19 @@ function OpenInfoPanel({
     [bot.platformId, activeAccount?.platformId, museRpcAvailable]
   )
   const visibleActiveEntry =
-    activeEntry && isSidebarEntryVisible(prefs, activeEntry, entryContext) ? activeEntry : null
+    hydrated && activeEntry && isSidebarEntryVisible(prefs, activeEntry, entryContext) ? activeEntry : null
   const [revealKeys, setRevealKeys] = useState<Partial<Record<SidebarEntryId, number>>>({})
+  const [pendingReveal, setPendingReveal] = useState<{ entry: SidebarEntryId; seq: number } | null>(null)
+  const revealSeq = useRef(0)
   const entryRefs = useRef<Partial<Record<SidebarEntryId, HTMLDivElement | null>>>({})
 
   // Keep the inspector off hidden/unsupported panels: fall back to Overview and
-  // hand focus back to the conversation; reveal visible panels jumped to from ⌘K.
+  // hand focus back to the conversation. For visible panels jumped to from ⌘K,
+  // queue a reveal that runs once the Overview DOM has committed.
   useEffect(() => {
-    if (!activeEntry) return
+    if (!hydrated || !activeEntry) return
     if (!visibleActiveEntry) {
+      setPendingReveal(null)
       closeEntry()
       setTab('overview')
       if (!useBotStore.getState().settingsOpen && typeof window !== 'undefined') {
@@ -357,12 +362,23 @@ function OpenInfoPanel({
       return
     }
     setTab('overview')
-    setRevealKeys((prev) => ({ ...prev, [visibleActiveEntry]: (prev[visibleActiveEntry] ?? 0) + 1 }))
-    entryRefs.current[visibleActiveEntry]?.scrollIntoView?.({ block: 'nearest' })
-  }, [activeEntry, visibleActiveEntry, closeEntry, setTab])
+    setPendingReveal({ entry: visibleActiveEntry, seq: ++revealSeq.current })
+  }, [hydrated, activeEntry, visibleActiveEntry, closeEntry, setTab])
+
+  // Apply the queued reveal only after Overview is mounted: a freshly mounted
+  // Section must observe revealKey *changing* (it ignores its initial value),
+  // and the scroll target only exists in the DOM after the tab switch commits.
+  useEffect(() => {
+    if (!pendingReveal || activeTab !== 'overview') return
+    const { entry, seq } = pendingReveal
+    setPendingReveal(null)
+    if (!isSidebarEntryVisible(prefs, entry, entryContext)) return
+    setRevealKeys((prev) => ({ ...prev, [entry]: seq }))
+    entryRefs.current[entry]?.scrollIntoView?.({ block: 'nearest' })
+  }, [pendingReveal, activeTab, prefs, entryContext])
 
   const showEntry = (entry: SidebarEntryId): boolean =>
-    Boolean(bot.activeAccountId) && isSidebarEntryVisible(prefs, entry, entryContext)
+    hydrated && Boolean(bot.activeAccountId) && isSidebarEntryVisible(prefs, entry, entryContext)
 
   const entryProps = (entry: SidebarEntryId) => ({
     revealKey: revealKeys[entry],
@@ -539,7 +555,7 @@ function OpenInfoPanel({
                 <HarkConnectorsSection accountId={bot.activeAccountId} />
               )}
 
-              {shouldShowSidebarHint(prefs, entryContext) && (
+              {hydrated && shouldShowSidebarHint(prefs, entryContext) && (
                 <div
                   data-sidebar-hint
                   className="mx-3 mt-2.5 flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2"

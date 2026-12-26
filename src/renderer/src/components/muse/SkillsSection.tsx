@@ -144,7 +144,7 @@ function AccountSkillsSection({
       action={<RefreshButton loading={loading} onClick={() => void refresh()} />}
     >
       {error && <p className="px-3 pt-2 text-[12px] text-status-error">{desktopNotice(error)}</p>}
-      {unavailable && items.length === 0 ? (
+      {error && items.length === 0 ? null : unavailable && items.length === 0 ? (
         <div className="px-3 pb-2">
           <EmptyLine>{t('Skills unavailable')}</EmptyLine>
         </div>

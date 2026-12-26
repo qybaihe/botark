@@ -155,13 +155,15 @@ function AccountConnectorsSection({ accountId, revealKey, onOpenChange }: Advanc
       {error && <p className="px-3 pt-2 text-[12px] text-status-error">{desktopNotice(error)}</p>}
       {hint && <p className="px-3 pt-2 text-[12px] text-ink-secondary">{desktopNotice(hint)}</p>}
       {items.length === 0 ? (
-        <EmptyLine>
-          {!connected && !unavailable
-            ? t('Reconnect this account to load {panel}.', { panel: t('Connectors') })
-            : unavailable
-              ? t('Connectors aren’t available for this account.')
-              : t('No connectors yet')}
-        </EmptyLine>
+        error ? null : (
+          <EmptyLine>
+            {!connected && !unavailable
+              ? t('Reconnect this account to load {panel}.', { panel: t('Connectors') })
+              : unavailable
+                ? t('Connectors aren’t available for this account.')
+                : t('No connectors yet')}
+          </EmptyLine>
+        )
       ) : (
         <>
           {items.length > 6 && (

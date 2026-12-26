@@ -30,6 +30,8 @@ function entryDetail(entry: SidebarEntryId, tr: TFn): string {
 export interface SidebarSettingsCardViewProps {
   prefs: SidebarVisibilityPreferences
   busy: boolean
+  /** False until persisted preferences have loaded; controls stay disabled to avoid flashing defaults. */
+  ready?: boolean
   error?: string
   onToggleEntry: (entry: SidebarEntryId, visible: boolean) => void
   onToggleShowAll: (showAll: boolean) => void
@@ -41,12 +43,14 @@ export interface SidebarSettingsCardViewProps {
 export function SidebarSettingsCardView({
   prefs,
   busy,
+  ready = true,
   error,
   onToggleEntry,
   onToggleShowAll,
   onReset,
   tr
 }: SidebarSettingsCardViewProps) {
+  const disabled = busy || !ready
   const customized = prefs.showAllAdvanced || SIDEBAR_ENTRY_IDS.some((id) => prefs.entries[id]) || prefs.hintDismissed
   return (
     <section
@@ -76,7 +80,7 @@ export function SidebarSettingsCardView({
         </div>
         <SwitchPill
           checked={prefs.showAllAdvanced}
-          disabled={busy}
+          disabled={disabled}
           aria-label={tr('Show all advanced entries')}
           onCheckedChange={onToggleShowAll}
         />
@@ -93,7 +97,7 @@ export function SidebarSettingsCardView({
             <SwitchPill
               size="sm"
               checked={isSidebarEntryEnabled(prefs, entry)}
-              disabled={busy}
+              disabled={disabled}
               aria-label={title}
               onCheckedChange={(checked) => onToggleEntry(entry, checked)}
             />
@@ -109,7 +113,7 @@ export function SidebarSettingsCardView({
             </p>
           )}
         </div>
-        <Button size="sm" variant="secondary" disabled={busy || !customized} onClick={onReset}>
+        <Button size="sm" variant="secondary" disabled={disabled || !customized} onClick={onReset}>
           <RotateCcw className="size-3.5" />
           {tr('Reset to defaults')}
         </Button>
@@ -121,6 +125,7 @@ export function SidebarSettingsCardView({
 export function SidebarSettingsCard() {
   const tr = useT()
   const prefs = useSidebarVisibilityStore((s) => s.prefs)
+  const hydrated = useSidebarVisibilityStore((s) => s.hydrated)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
 
@@ -139,6 +144,7 @@ export function SidebarSettingsCard() {
     <SidebarSettingsCardView
       prefs={prefs}
       busy={busy}
+      ready={hydrated}
       {...(error ? { error } : {})}
       onToggleEntry={(entry, visible) => run(() => useSidebarVisibilityStore.getState().setEntryVisible(entry, visible))}
       onToggleShowAll={(showAll) => run(() => useSidebarVisibilityStore.getState().setShowAllAdvanced(showAll))}

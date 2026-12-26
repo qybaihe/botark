@@ -533,6 +533,87 @@ describe('InfoPanel advanced sidebar entries', () => {
     ).toContain('bothub:focus-composer')
   })
 
+  it('expands collapsed entries jumped to from ⌘K even when the inspector was on another tab', async () => {
+    remote = applySidebarVisibilityRequest(
+      applySidebarVisibilityRequest(defaultSidebarVisibility(), { op: 'setEntry', entry: 'goals', visible: true }),
+      { op: 'setEntry', entry: 'museMemory', visible: true }
+    )
+    resetSidebarVisibilityStoreForTests(remote)
+    selectBot(makeBot('b1', 'meta-muse', 'a1'), makeAccount('a1', 'meta-muse'))
+    await renderPanel()
+
+    const tabButton = (label: string) =>
+      allNodes(container).find(
+        (node) => node.nodeName === 'BUTTON' && node.attributes.role === 'tab' && node.textContent === label
+      )!
+
+    for (const [entry, label] of [
+      ['goals', 'Goals'],
+      ['museMemory', 'Muse memory']
+    ] as const) {
+      // Move off Overview so the Overview subtree (and its Sections) unmounts,
+      // and forget any persisted open state so a fresh mount defaults to collapsed.
+      await clickNode(tabButton('Library'))
+      expect(sectionHeader(container, label)).toBeUndefined()
+      localStorage.removeItem('bothub.info.sections')
+
+      await act(async () => {
+        expect(openSidebarEntry(entry)).toBe(true)
+      })
+      expect(sectionHeader(container, label)?.attributes['aria-expanded'], label).toBe('true')
+    }
+  })
+
+  it('expands collapsed entries jumped to from ⌘K after Details was closed and reopened on another tab', async () => {
+    remote = applySidebarVisibilityRequest(
+      applySidebarVisibilityRequest(defaultSidebarVisibility(), { op: 'setEntry', entry: 'goals', visible: true }),
+      { op: 'setEntry', entry: 'museMemory', visible: true }
+    )
+    resetSidebarVisibilityStoreForTests(remote)
+    selectBot(makeBot('b1', 'meta-muse', 'a1'), makeAccount('a1', 'meta-muse'))
+    await renderPanel()
+
+    const libraryTab = allNodes(container).find(
+      (node) => node.nodeName === 'BUTTON' && node.attributes.role === 'tab' && node.textContent === 'Library'
+    )!
+
+    for (const [entry, label] of [
+      ['goals', 'Goals'],
+      ['museMemory', 'Muse memory']
+    ] as const) {
+      await clickNode(libraryTab)
+      // Close and reopen Details (OnDemandMount keeps InfoPanel mounted on the Library tab).
+      await act(async () => {
+        useBotStore.getState().toggleInfoPanel()
+      })
+      await act(async () => {
+        useBotStore.getState().toggleInfoPanel()
+      })
+      localStorage.removeItem('bothub.info.sections')
+
+      await act(async () => {
+        expect(openSidebarEntry(entry)).toBe(true)
+      })
+      expect(sectionHeader(container, label)?.attributes['aria-expanded'], label).toBe('true')
+    }
+  })
+
+  it('waits for persisted preferences before showing entries or the discovery hint', async () => {
+    remote = applySidebarVisibilityRequest(defaultSidebarVisibility(), { op: 'setEntry', entry: 'goals', visible: true })
+    resetSidebarVisibilityStoreForTests(remote)
+    useSidebarVisibilityStore.setState({ hydrated: false })
+    selectBot(makeBot('b1', 'meta-muse', 'a1'), makeAccount('a1', 'meta-muse'))
+    await renderPanel()
+
+    expect(entryWrappers(container)).toEqual([])
+    expect(container.textContent).not.toContain('Some advanced entries are hidden')
+
+    await act(async () => {
+      useSidebarVisibilityStore.getState().hydrate(remote)
+    })
+    expect(entryWrappers(container)).toEqual(['goals'])
+  })
+
   it('keeps the ⌘I details shortcut working with all advanced entries hidden', async () => {
     selectBot(makeBot('b1', 'meta-muse', 'a1'), makeAccount('a1', 'meta-muse'))
     await renderPanel()

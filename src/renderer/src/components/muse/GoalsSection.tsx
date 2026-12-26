@@ -174,7 +174,7 @@ function AccountGoalsSection({
           </Button>
         </div>
         {error && <p className="text-[12px] text-status-error">{desktopNotice(error)}</p>}
-        {unavailable && items.length === 0 ? (
+        {error && items.length === 0 ? null : unavailable && items.length === 0 ? (
           <EmptyLine>{desktopCopy("目标功能暂不可用", "Goals aren’t available here.")}</EmptyLine>
         ) : items.length === 0 ? (
           <EmptyLine>

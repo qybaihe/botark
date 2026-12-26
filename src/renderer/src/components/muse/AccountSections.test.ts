@@ -992,4 +992,30 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
     expect(container.textContent).not.toContain('501')
     expect(allNodes(container).some((n) => n.attributes.role === 'alert')).toBe(false)
   })
+
+  it('Connectors, Goals, and Skills show only the error message (no empty-state line) on genuine failures', async () => {
+    const listConnectors = vi.fn(async () => {
+      throw new Error('network exploded')
+    })
+    const rpc = vi.fn(async () => {
+      throw new Error('network exploded')
+    })
+    Object.assign(window, { electron: { muse: { rpc, listConnectors } } })
+
+    const cases: Array<[ReturnType<typeof createElement>, string]> = [
+      [createElement(ConnectorsSection, { accountId: 'acc_a' }), 'No connectors yet'],
+      [createElement(GoalsSection, { accountId: 'acc_a' }), 'No long-term goals yet'],
+      [createElement(SkillsSection, { accountId: 'acc_a' }), 'No skills']
+    ]
+    for (const [element, emptyCopy] of cases) {
+      await act(async () => {
+        root.render(element)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(container.textContent).toContain('network exploded')
+      expect(container.textContent).not.toContain(emptyCopy)
+      expect(container.textContent).not.toContain('unavailable')
+    }
+  })
 })

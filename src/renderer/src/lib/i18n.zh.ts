@@ -1689,7 +1689,7 @@ export const ZH: Record<string, string> = {
   "Approve BotArk in System Settings › General › Login Items to finish enabling launch at login.": "请在“系统设置 › 通用 › 登录项”中允许 BotArk，以完成登录时自动启动设置。",
   "No connectors yet": "暂无连接器",
   "Smart advice": "智能建议",
-  "Reconnect this account to load {panel}.": "重新连接此账号以加载{panel}。",
+  "Reconnect this account to load {panel}.": "重新连接此账号以加载 {panel}。",
   "Connectors aren’t available for this account.": "此账号暂不支持连接器。",
   "Some advanced entries are hidden to keep this panel tidy.": "部分进阶入口已隐藏，让面板更清爽。",
   "Customize": "自定义",
@@ -1704,5 +1704,5 @@ export const ZH: Record<string, string> = {
   "Turn Muse skills on or off. Only shown for Muse accounts.": "启用或停用 Muse 技能，仅对 Muse 账号显示。",
   "Reset to defaults": "恢复默认",
   "Could not save sidebar preferences.": "无法保存侧栏显示设置。",
-  "Open {panel}": "打开{panel}",
+  "Open {panel}": "打开 {panel}",
 }

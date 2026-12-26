@@ -112,7 +112,7 @@ describe('sidebar entry navigation & command palette rows', () => {
       visible: true
     })
     const zhT = (text: string, vars?: Record<string, string | number>) => translate('zh', text, vars)
-    expect(buildSidebarEntryCommands(prefs, ctx, zhT).map((c) => c.title)).toEqual(['打开Muse 记忆'])
+    expect(buildSidebarEntryCommands(prefs, ctx, zhT).map((c) => c.title)).toEqual(['打开 Muse 记忆'])
   })
 
   it('openSidebarEntry refuses hidden entries and opens visible ones in the details panel', () => {

@@ -90,6 +90,9 @@ describe('sidebar visibility copy', () => {
     }
     expect(translate('en', 'Open {panel}', { panel: 'Connectors' })).toBe('Open Connectors')
     expect(translate('zh', 'Sidebar entries')).toBe('界面精简（侧栏入口）')
-    expect(translate('zh', 'Open {panel}', { panel: translate('zh', 'Muse memory') })).toBe('打开Muse 记忆')
+    expect(translate('zh', 'Open {panel}', { panel: translate('zh', 'Muse memory') })).toBe('打开 Muse 记忆')
+    expect(translate('zh', 'Reconnect this account to load {panel}.', { panel: translate('zh', 'Goals') })).toBe(
+      '重新连接此账号以加载 长期目标。'
+    )
   })
 })
