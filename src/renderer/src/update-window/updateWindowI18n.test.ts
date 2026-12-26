@@ -64,9 +64,9 @@ describe('update window 6-locale copy parity', () => {
     }
     expect(KO['Update now']).toBe('지금 업데이트')
     expect(KO['Remind me later']).toBe('나중에 다시 알림')
-    expect(KO['Skip this version']).toBe('이 버전 걸너뛰기')
+    expect(KO['Skip this version']).toBe('이 버전 건너뛰기')
     expect(KO['Restart to update']).toBe('다시 시작하여 업데이트')
-    expect(KO['You previously skipped this version.']).toBe('이전에 걸너뛴 버전이에요.')
+    expect(KO['You previously skipped this version.']).toBe('이전에 건너뛴 버전이에요.')
   })
 
   it('keeps Japanese copy free of Simplified-only kanji, Hangul, and half-width kana', () => {

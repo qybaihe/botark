@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   RELEASE_NOTES_MAX_LENGTH,
+  RELEASE_NOTES_RAW_MAX_LENGTH,
   UPDATE_PROMPT_SNOOZE_MS,
   UpdatePromptGate,
   compareSemver,
@@ -9,6 +10,7 @@ import {
   normalizeSemver,
   parseUpdatePromptPreferences,
   sanitizeReleaseNotes,
+  type SanitizeStats,
   type UpdatePromptPreferences
 } from './updatePrompt'
 
@@ -136,6 +138,54 @@ describe('sanitizeReleaseNotes', () => {
 
     const short = sanitizeReleaseNotes('short notes')
     expect(short).toEqual({ text: 'short notes', truncated: false })
+  })
+
+  it('strips lone UTF-16 surrogates and entity-encoded bidi controls while keeping valid pairs', () => {
+    const { text } = sanitizeReleaseNotes('A\uD800B\uDC00C\uD83C\uDF89D&#x202E;E&#0;F')
+    expect(text).toBe('ABC\uD83C\uDF89DEF')
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i)
+      if (c >= 0xd800 && c <= 0xdbff) expect(text.charCodeAt(++i)).toBeGreaterThanOrEqual(0xdc00)
+      else expect(c >= 0xdc00 && c <= 0xdfff).toBe(false)
+    }
+  })
+
+  it('hard-caps raw input before scanning and marks the result truncated', () => {
+    const raw = 'a'.repeat(RELEASE_NOTES_RAW_MAX_LENGTH + 1)
+    const stats: SanitizeStats = { steps: 0 }
+    const out = sanitizeReleaseNotes(raw, RELEASE_NOTES_MAX_LENGTH, stats)
+    expect(out.truncated).toBe(true)
+    expect(out.text.length).toBe(RELEASE_NOTES_MAX_LENGTH)
+    expect(stats.steps).toBeLessThanOrEqual(RELEASE_NOTES_RAW_MAX_LENGTH * MAX_STEPS_PER_CHAR)
+  })
+
+  // Deterministic structural proof of linear scanning (step counter, no wall-clock timing):
+  // three forward passes (<= 1 step/char each) plus entity lookahead bounded at 12 chars per '&'.
+  const MAX_STEPS_PER_CHAR = 6
+  it.each([
+    ['![ x 50k', '!['.repeat(50_000)],
+    ['[ x 100k', '['.repeat(100_000)],
+    ['[ x 100k + ](url)', '['.repeat(100_000) + '](https://example.test)'],
+    ['<a x 34k', '<a '.repeat(34_000)],
+    ['<!-- x 25k', '<!--'.repeat(25_000)],
+    ['<script x 13k', '<script '.repeat(13_000)],
+    ['<https: x 15k', '<https:'.repeat(15_000)],
+    ['&aaaa x 20k', '&aaaa'.repeat(20_000)],
+    ['![]( x 25k', '![]('.repeat(25_000)]
+  ])('scans adversarial payload %s in linear steps without backtracking', (_label, payload) => {
+    expect(payload.length).toBeGreaterThanOrEqual(100_000)
+    const stats: SanitizeStats = { steps: 0 }
+    const out = sanitizeReleaseNotes(payload, RELEASE_NOTES_MAX_LENGTH, stats)
+    expect(stats.steps).toBeGreaterThan(0)
+    expect(stats.steps).toBeLessThanOrEqual(RELEASE_NOTES_RAW_MAX_LENGTH * MAX_STEPS_PER_CHAR)
+    expect(out.text.length).toBeLessThanOrEqual(RELEASE_NOTES_MAX_LENGTH)
+    // Doubling an uncapped input at most doubles the steps (+ small constant): quadratic scanning would ~4x.
+    const unit = payload.slice(0, 4)
+    const small: SanitizeStats = { steps: 0 }
+    const large: SanitizeStats = { steps: 0 }
+    sanitizeReleaseNotes(unit.repeat(2_000), RELEASE_NOTES_MAX_LENGTH, small)
+    sanitizeReleaseNotes(unit.repeat(4_000), RELEASE_NOTES_MAX_LENGTH, large)
+    expect(large.steps).toBeLessThanOrEqual(small.steps * 2 + unit.length * 8)
   })
 
   it('handles electron-updater note arrays and non-string payloads safely', () => {

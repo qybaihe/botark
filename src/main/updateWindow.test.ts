@@ -86,8 +86,11 @@ const mocks = await vi.hoisted(async () => {
     }
   }
 
+  const appEvents = new EventEmitter()
+
   return {
     FakeBrowserWindow,
+    appEvents,
     handlers: new Map<string, (event: unknown) => unknown>(),
     state: { locale: 'en-US' }
   }
@@ -101,7 +104,9 @@ vi.mock('electron', () => ({
   app: {
     isPackaged: true,
     getName: () => 'BotArk',
-    getLocale: () => mocks.state.locale
+    getLocale: () => mocks.state.locale,
+    on: (event: string, listener: () => void) => mocks.appEvents.on(event, listener),
+    removeListener: (event: string, listener: () => void) => mocks.appEvents.removeListener(event, listener)
   },
   BrowserWindow: mocks.FakeBrowserWindow,
   ipcMain: {
@@ -150,6 +155,7 @@ function popupEvent(win: FakeBrowserWindow) {
 beforeEach(() => {
   FakeBrowserWindow.instances = []
   handlers.clear()
+  mocks.appEvents.removeAllListeners()
   mocks.state.locale = 'en-US'
   vi.stubEnv('ELECTRON_RENDERER_URL', '')
 })
@@ -166,6 +172,7 @@ afterEach(() => {
 describe('updateWindow', () => {
   it('creates a hardened, non-resizable, centered, non-modal child window and shows it above others once', () => {
     const main = new FakeBrowserWindow({})
+    main.visible = true
     setup(main)
     const win = showUpdateWindow(draft) as unknown as FakeBrowserWindow
 
@@ -201,6 +208,25 @@ describe('updateWindow', () => {
     expect('parent' in win.options).toBe(false)
     win.webContents.emit('did-finish-load')
     expect(win.visible).toBe(true)
+  })
+
+  it('does not parent to a hidden main window so the popup is not hidden with it', () => {
+    const hiddenMain = new FakeBrowserWindow({})
+    hiddenMain.visible = false
+    setup(hiddenMain)
+    const win = showUpdateWindow(draft) as unknown as FakeBrowserWindow
+    expect('parent' in win.options).toBe(false)
+    win.emit('ready-to-show')
+    expect(win.visible).toBe(true)
+  })
+
+  it('does not snooze ("Remind me later") when the popup closes because the app is quitting', () => {
+    const callbacks = setup(null)
+    const win = showUpdateWindow(draft) as unknown as FakeBrowserWindow
+    mocks.appEvents.emit('before-quit')
+    win.close()
+    expect(callbacks.onRemindLater).not.toHaveBeenCalled()
+    expect(callbacks.onSkipVersion).not.toHaveBeenCalled()
   })
 
   it('reuses the open window and pushes updated info instead of opening a second popup', () => {

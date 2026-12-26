@@ -3220,7 +3220,7 @@ export const KO: Record<string, string> = {
   "Release notes were shortened to fit this window.": "릴리스 노트가 길어 창에 맞게 줄였어요.",
   "Update now": "지금 업데이트",
   "Remind me later": "나중에 다시 알림",
-  "Skip this version": "이 버전 걸너뛰기",
+  "Skip this version": "이 버전 건너뛰기",
   "Restart to update": "다시 시작하여 업데이트",
   "Downloading update… {percent}%": "업데이트 다운로드 중… {percent}%",
   "Preparing download…": "다운로드 준비 중…",
@@ -3229,6 +3229,6 @@ export const KO: Record<string, string> = {
   "Update downloaded. Restart to finish installing.": "업데이트를 다운로드했어요. 다시 시작하면 설치가 완료돼요.",
   "Opens the download page in your browser.": "브라우저에서 다운로드 페이지를 열어요.",
   "Opened the download page in your browser.": "브라우저에서 다운로드 페이지를 열었어요.",
-  "You previously skipped this version.": "이전에 걸너뛴 버전이에요.",
+  "You previously skipped this version.": "이전에 건너뛴 버전이에요.",
   "Update failed: {message}": "업데이트 실패: {message}",
 }

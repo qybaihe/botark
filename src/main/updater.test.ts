@@ -379,6 +379,27 @@ describe('updater', () => {
     expect(mocks.FakeBrowserWindow.popups).toHaveLength(1)
   })
 
+  it('does not carry stale release notes from a previous version into a release without notes', async () => {
+    await loadUpdater()
+    autoUpdaterMock.emit('update-available', { version: '0.28.0', releaseNotes: '<p>0.28 highlights</p>' })
+    const first = mocks.FakeBrowserWindow.popups[0]!
+    const firstInfo = (await handlers.get(UPDATE_WINDOW_CHANNELS.getInfo)!({
+      sender: first.webContents,
+      senderFrame: first.webContents.mainFrame
+    })) as UpdatePromptInfo
+    expect(firstInfo.releaseNotes).toBe('0.28 highlights')
+    first.close()
+
+    autoUpdaterMock.emit('update-available', { version: '0.29.0' })
+    expect(mocks.FakeBrowserWindow.popups).toHaveLength(2)
+    const second = mocks.FakeBrowserWindow.popups[1]!
+    const secondInfo = (await handlers.get(UPDATE_WINDOW_CHANNELS.getInfo)!({
+      sender: second.webContents,
+      senderFrame: second.webContents.mainFrame
+    })) as UpdatePromptInfo
+    expect(secondInfo).toMatchObject({ version: '0.29.0', releaseNotes: '', releaseNotesTruncated: false })
+  })
+
   it('validates the primary window sender on every primary update IPC handler', async () => {
     await loadUpdater()
     const channels = [UPDATE_CHANNELS.check, UPDATE_CHANNELS.install, UPDATE_CHANNELS.version, UPDATE_CHANNELS.openPrompt]

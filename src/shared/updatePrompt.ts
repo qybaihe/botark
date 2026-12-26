@@ -10,6 +10,8 @@ export const UPDATE_WINDOW_CHANNELS = {
 } as const
 
 export const RELEASE_NOTES_MAX_LENGTH = 8_000
+/** Hard cap applied to untrusted release-note input before any scanning. */
+export const RELEASE_NOTES_RAW_MAX_LENGTH = 32 * 1024
 export const UPDATE_PROMPT_SNOOZE_MS = 24 * 60 * 60 * 1000
 export const UPDATE_PREFERENCES_FILE = 'update-preferences.json'
 
@@ -122,6 +124,11 @@ function isSameVersion(a: string, b: string | undefined): boolean {
   return compareSemver(a, b) === 0
 }
 
+/** Optional step counter for deterministic linearity tests; unused in production. */
+export interface SanitizeStats {
+  steps: number
+}
+
 const NAMED_ENTITIES: Record<string, string> = {
   amp: '&',
   lt: '<',
@@ -131,38 +138,286 @@ const NAMED_ENTITIES: Record<string, string> = {
   nbsp: ' '
 }
 
-function decodeEntities(text: string): string {
-  return text.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (whole, entity: string) => {
-    const lower = entity.toLowerCase()
-    if (lower.startsWith('#x') || lower.startsWith('#')) {
-      const code = lower.startsWith('#x') ? Number.parseInt(lower.slice(2), 16) : Number.parseInt(lower.slice(1), 10)
-      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return ''
-      return String.fromCodePoint(code)
-    }
-    return Object.hasOwn(NAMED_ENTITIES, lower) ? NAMED_ENTITIES[lower]! : whole
-  })
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'iframe', 'noscript', 'template', 'object', 'svg', 'math', 'head'])
+const NEWLINE_CLOSE_TAGS = new Set([
+  'p', 'div', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'ul', 'ol', 'blockquote', 'pre', 'section', 'article'
+])
+const MAX_TAG_NAME = 16
+const MAX_AUTOLINK = 2_048
+const MAX_LINK_LABEL = 500
+const MAX_LINK_URL = 2_048
+const MAX_ENTITY = 12
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)
 }
 
-// C0 (except \t, \n), DEL, C1, bidi overrides/isolates/marks, zero-width space/joiner-non-joiner, BOM.
-// ZWJ (\u200D) is preserved so emoji sequences stay intact.
-const UNSAFE_CHARS_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b\u200c\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g
+function isTagBoundary(code: number): boolean {
+  return (
+    Number.isNaN(code) ||
+    code === 0x20 ||
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0d ||
+    code === 0x0c ||
+    code === 0x2f /* / */ ||
+    code === 0x3e /* > */
+  )
+}
 
-const RAW_TEXT_BLOCKS_RE = /<(script|style|iframe|noscript|template|object|svg|math|head)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi
-const HTML_COMMENTS_RE = /<!--[\s\S]*?(?:-->|$)/g
-const MARKDOWN_IMAGE_RE = /!\[([^\]\n]*)\]\([^)\n]*\)/g
-const AUTOLINK_RE = /<(https?:\/\/[^>\s]+)>/gi
+// C0 (except \t, \n), DEL, C1, bidi overrides/isolates/marks, zero-width space/non-joiner, BOM.
+// ZWJ (\u200D) is preserved so emoji sequences stay intact.
+function isUnsafeCodePoint(code: number): boolean {
+  return (
+    code <= 0x08 ||
+    (code >= 0x0b && code <= 0x1f) ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x061c ||
+    code === 0x200b ||
+    code === 0x200c ||
+    code === 0x200e ||
+    code === 0x200f ||
+    (code >= 0x202a && code <= 0x202e) ||
+    code === 0x2060 ||
+    (code >= 0x2066 && code <= 0x2069) ||
+    code === 0xfeff
+  )
+}
+
+/**
+ * Single forward pass that strips comments, raw-text blocks (<script>, <style>, ...), and HTML tags,
+ * keeping <https://...> autolinks as plain text. Every forward search either consumes everything it
+ * scanned or terminates the loop, so total work is strictly O(n) with no regex backtracking.
+ */
+function stripHtml(input: string, stats?: SanitizeStats): string {
+  const lower = input.toLowerCase()
+  const n = input.length
+  const out: string[] = []
+  let i = 0
+  while (i < n) {
+    if (stats) stats.steps++
+    if (input.charCodeAt(i) !== 0x3c /* < */) {
+      out.push(input[i]!)
+      i++
+      continue
+    }
+    if (input.startsWith('<!--', i)) {
+      const end = input.indexOf('-->', i + 4)
+      if (end === -1) break
+      i = end + 3
+      continue
+    }
+    if (lower.startsWith('<https://', i) || lower.startsWith('<http://', i)) {
+      const gt = input.indexOf('>', i + 1)
+      if (gt === -1) {
+        out.push(input.slice(i))
+        break
+      }
+      const inner = input.slice(i + 1, gt)
+      if (inner.length <= MAX_AUTOLINK && !/\s/.test(inner)) {
+        out.push(inner)
+        i = gt + 1
+        continue
+      }
+    }
+    const next = input.charCodeAt(i + 1)
+    const closing = next === 0x2f /* / */
+    const nameStart = closing ? i + 2 : i + 1
+    if (isAsciiLetter(input.charCodeAt(nameStart))) {
+      let nameEnd = nameStart
+      while (nameEnd < n && nameEnd - nameStart < MAX_TAG_NAME && isAsciiLetter(input.charCodeAt(nameEnd))) {
+        if (stats) stats.steps++
+        nameEnd++
+      }
+      if (isTagBoundary(input.charCodeAt(nameEnd))) {
+        const name = lower.slice(nameStart, nameEnd)
+        // No '>' anywhere ahead: nothing later can form a tag either, so stop in O(n).
+        const gt = input.indexOf('>', nameEnd)
+        if (gt === -1) break
+        if (closing) {
+          if (NEWLINE_CLOSE_TAGS.has(name)) out.push('\n')
+        } else if (RAW_TEXT_TAGS.has(name)) {
+          const closeIdx = lower.indexOf(`</${name}`, gt + 1)
+          if (closeIdx === -1) break
+          const closeGt = input.indexOf('>', closeIdx)
+          if (closeGt === -1) break
+          i = closeGt + 1
+          continue
+        } else if (name === 'br') {
+          out.push('\n')
+        } else if (name === 'hr') {
+          out.push('\n---\n')
+        } else if (name === 'li') {
+          out.push('\n- ')
+        } else if (name.length === 2 && name[0] === 'h' && name[1]! >= '1' && name[1]! <= '6') {
+          out.push('\n')
+        }
+        i = gt + 1
+        continue
+      }
+      out.push('<')
+      i++
+      continue
+    }
+    if (next === 0x21 /* ! */ || next === 0x3f /* ? */) {
+      const gt = input.indexOf('>', i + 2)
+      if (gt === -1) break
+      i = gt + 1
+      continue
+    }
+    // A lone '<' in prose (e.g. "a < b").
+    out.push('<')
+    i++
+  }
+  return out.join('')
+}
+
+/**
+ * Single forward pass decoding length-bounded HTML entities and dropping unsafe control/bidi
+ * characters and lone UTF-16 surrogates.
+ */
+function decodeAndClean(input: string, stats?: SanitizeStats): string {
+  const n = input.length
+  const out: string[] = []
+  let i = 0
+  while (i < n) {
+    if (stats) stats.steps++
+    const code = input.charCodeAt(i)
+    if (code === 0x26 /* & */) {
+      const limit = Math.min(n, i + MAX_ENTITY)
+      let semi = -1
+      for (let j = i + 1; j < limit; j++) {
+        if (stats) stats.steps++
+        if (input.charCodeAt(j) === 0x3b /* ; */) {
+          semi = j
+          break
+        }
+      }
+      if (semi !== -1) {
+        const entity = input.slice(i + 1, semi).toLowerCase()
+        let decoded: string | undefined
+        if (entity.startsWith('#x') || entity.startsWith('#')) {
+          const hex = entity.startsWith('#x')
+          const digits = hex ? entity.slice(2) : entity.slice(1)
+          if (digits.length > 0 && (hex ? /^[\da-f]+$/ : /^\d+$/).test(digits)) {
+            const cp = Number.parseInt(digits, hex ? 16 : 10)
+            decoded = cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) && !isUnsafeCodePoint(cp)
+              ? String.fromCodePoint(cp)
+              : ''
+          }
+        } else if (Object.hasOwn(NAMED_ENTITIES, entity)) {
+          decoded = NAMED_ENTITIES[entity]
+        }
+        if (decoded !== undefined) {
+          out.push(decoded)
+          i = semi + 1
+          continue
+        }
+      }
+      out.push('&')
+      i++
+      continue
+    }
+    if (isUnsafeCodePoint(code)) {
+      i++
+      continue
+    }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const low = input.charCodeAt(i + 1)
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        out.push(input[i]!, input[i + 1]!)
+        i += 2
+      } else {
+        i++
+      }
+      continue
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      i++
+      continue
+    }
+    out.push(input[i]!)
+    i++
+  }
+  return out.join('')
+}
+
+/**
+ * Single forward pass over Markdown images/links. The next `](` and `)` positions are cached and
+ * only recomputed forward, so adversarial runs like "[" x 100k or "![" x 50k stay amortized O(n).
+ */
+function flattenMarkdownLinks(input: string, stats?: SanitizeStats): string {
+  const n = input.length
+  const out: string[] = []
+  let bracketClose = -2 // -2 = unknown, -1 = none remaining
+  let parenClose = -2
+  let i = 0
+  while (i < n) {
+    if (stats) stats.steps++
+    const ch = input[i]!
+    const isImage = ch === '!' && input[i + 1] === '['
+    const open = isImage ? i + 1 : i
+    if (ch !== '[' && !isImage) {
+      out.push(ch)
+      i++
+      continue
+    }
+    if (bracketClose === -2 || bracketClose < open + 1) {
+      bracketClose = input.indexOf('](', open + 1)
+    }
+    if (bracketClose === -1) {
+      out.push(input.slice(i))
+      break
+    }
+    const labelLen = bracketClose - (open + 1)
+    if (labelLen > MAX_LINK_LABEL || (!isImage && labelLen === 0) || input[bracketClose + 1] !== '(') {
+      out.push(ch)
+      i++
+      continue
+    }
+    const urlStart = bracketClose + 2
+    if (parenClose === -2 || parenClose < urlStart) {
+      parenClose = input.indexOf(')', urlStart)
+    }
+    if (parenClose === -1 || parenClose - urlStart > MAX_LINK_URL) {
+      out.push(ch)
+      i++
+      continue
+    }
+    const label = input.slice(open + 1, bracketClose)
+    const rawTarget = input.slice(urlStart, parenClose)
+    if (rawTarget.includes('\n')) {
+      out.push(ch)
+      i++
+      continue
+    }
+    if (isImage) {
+      out.push(label)
+    } else {
+      const wsIdx = rawTarget.search(/\s/)
+      const url = wsIdx === -1 ? rawTarget : rawTarget.slice(0, wsIdx)
+      out.push(url && /^https?:\/\//i.test(url) ? `${label} (${url})` : label)
+    }
+    i = parenClose + 1
+  }
+  return out.join('')
+}
 
 function extractRawNotes(raw: unknown): string {
   if (typeof raw === 'string') return raw
   if (Array.isArray(raw)) {
     const parts: string[] = []
+    let total = 0
     for (const item of raw) {
       if (!item || typeof item !== 'object') continue
       const note = (item as { note?: unknown }).note
       const version = (item as { version?: unknown }).version
       if (typeof note !== 'string' || !note.trim()) continue
       const heading = raw.length > 1 && typeof version === 'string' && parseSemver(version) ? `## ${version.trim()}\n` : ''
-      parts.push(`${heading}${note}`)
+      const part = `${heading}${note}`
+      parts.push(part)
+      total += part.length + 2
+      if (total > RELEASE_NOTES_RAW_MAX_LENGTH) break
     }
     return parts.join('\n\n')
   }
@@ -171,44 +426,39 @@ function extractRawNotes(raw: unknown): string {
 
 /**
  * Turn untrusted GitHub release notes (Markdown or HTML) into safe plain text for React text-node rendering.
- * Never returns HTML; strips scripts/styles/tags/images, decodes entities, removes control/bidi characters,
- * drops non-http(s) link targets, and caps the output at `maxLength` without splitting surrogate pairs.
+ * Input is hard-capped at RELEASE_NOTES_RAW_MAX_LENGTH before any scanning; every pass is a single
+ * forward O(n) scan (no backtracking regexes). Strips scripts/styles/tags/images, decodes entities,
+ * removes control/bidi characters and lone surrogates, drops non-http(s) link targets, and caps the
+ * output at `maxLength` without splitting surrogate pairs.
  */
-export function sanitizeReleaseNotes(raw: unknown, maxLength = RELEASE_NOTES_MAX_LENGTH): { text: string; truncated: boolean } {
+export function sanitizeReleaseNotes(
+  raw: unknown,
+  maxLength = RELEASE_NOTES_MAX_LENGTH,
+  stats?: SanitizeStats
+): { text: string; truncated: boolean } {
   let text = extractRawNotes(raw).replace(/\r\n?/g, '\n')
   if (!text) return { text: '', truncated: false }
 
-  text = text
-    .replace(RAW_TEXT_BLOCKS_RE, '')
-    .replace(HTML_COMMENTS_RE, '')
-    .replace(MARKDOWN_IMAGE_RE, '$1')
-    .replace(AUTOLINK_RE, '$1')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<hr\b[^>]*>/gi, '\n---\n')
-    .replace(/<li\b[^>]*>/gi, '\n- ')
-    .replace(/<\/(?:p|div|li|h[1-6]|tr|ul|ol|blockquote|pre|section|article)\s*>/gi, '\n')
-    .replace(/<h[1-6]\b[^>]*>/gi, '\n')
-    // Strip any remaining tags, declarations, processing instructions, and dangling tag openers.
-    .replace(/<\/?[a-zA-Z][^>]*>/g, '')
-    .replace(/<[!?][^>]*>?/g, '')
-    .replace(/<\/?[a-zA-Z][^>]*$/g, '')
+  let truncated = false
+  if (text.length > RELEASE_NOTES_RAW_MAX_LENGTH) {
+    let cut = RELEASE_NOTES_RAW_MAX_LENGTH
+    const last = text.charCodeAt(cut - 1)
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1
+    text = text.slice(0, cut)
+    truncated = true
+  }
 
-  text = decodeEntities(text).replace(UNSAFE_CHARS_RE, '')
-
-  // Markdown links: keep http(s) targets as plain text; drop javascript:/data:/file: targets.
-  text = text.replace(/\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_whole, label: string, url: string) =>
-    /^https?:\/\//i.test(url) ? `${label} (${url})` : label
-  )
+  text = stripHtml(text, stats)
+  text = decodeAndClean(text, stats)
+  text = flattenMarkdownLinks(text, stats)
 
   text = text
-    .split('\n')
-    .map((line) => line.replace(/[ \t]+$/g, ''))
-    .join('\n')
+    .replace(/[ \t]+$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 
   const cap = Math.max(0, Math.floor(maxLength))
-  if (text.length <= cap) return { text, truncated: false }
+  if (text.length <= cap) return { text, truncated }
   let end = cap
   const last = text.charCodeAt(end - 1)
   if (end > 0 && last >= 0xd800 && last <= 0xdbff) end -= 1

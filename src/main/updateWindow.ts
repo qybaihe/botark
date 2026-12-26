@@ -22,10 +22,29 @@ const WINDOW_HEIGHT = 600
 let popup: BrowserWindow | null = null
 let currentInfo: UpdatePromptInfo | null = null
 let actionHandled = false
+let quitting = false
+let quitHookRegistered = false
 let ipcRegistered = false
 let getMainWindow: () => BrowserWindow | null = () => null
 let callbacks: UpdateWindowCallbacks | null = null
 let unsubscribeLocale: (() => void) | null = null
+
+/** Quitting closes every window; that must not be mistaken for the user clicking X ("Remind me later"). */
+function markQuitting(): void {
+  quitting = true
+  actionHandled = true
+}
+
+function registerQuitHookOnce(): void {
+  if (quitHookRegistered || typeof app.on !== 'function') return
+  quitHookRegistered = true
+  app.on('before-quit', markQuitting)
+}
+
+function isVisibleParent(win: BrowserWindow | null): win is BrowserWindow {
+  if (!win || win.isDestroyed()) return false
+  return typeof win.isVisible !== 'function' || win.isVisible()
+}
 
 function windowTitle(): string {
   return nativeDisplayCopy('BotArk 更新', 'BotArk Update')
@@ -124,6 +143,7 @@ export function configureUpdateWindow(options: {
   getMainWindow = options.getMainWindow
   callbacks = options.callbacks
   registerIpcOnce()
+  registerQuitHookOnce()
   if (!unsubscribeLocale) {
     unsubscribeLocale = onNativeDisplayLocaleChange((locale) => {
       if (!currentInfo) return
@@ -156,9 +176,13 @@ export function showUpdateWindow(draft: UpdatePromptDraft): BrowserWindow {
     return existing
   }
 
-  const parent = getMainWindow()
+  // Parent only to a visible main window: some platforms hide/close children along with a hidden
+  // (e.g. close-to-tray) parent, which would swallow the popup.
+  const candidateParent = getMainWindow()
+  const parent = isVisibleParent(candidateParent) ? candidateParent : undefined
   const windowIcon = getAppWindowIcon()
   actionHandled = false
+  quitting = false
 
   const win = new BrowserWindow({
     width: WINDOW_WIDTH,
@@ -175,7 +199,7 @@ export function showUpdateWindow(draft: UpdatePromptDraft): BrowserWindow {
     autoHideMenuBar: true,
     backgroundColor: '#f7f7f8',
     title: windowTitle(),
-    ...(parent && !parent.isDestroyed() ? { parent } : {}),
+    ...(parent ? { parent } : {}),
     ...(windowIcon ? { icon: windowIcon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/updateWindow.js'),
@@ -207,9 +231,9 @@ export function showUpdateWindow(draft: UpdatePromptDraft): BrowserWindow {
   win.once('ready-to-show', reveal)
   win.webContents.once('did-finish-load', reveal)
 
-  // Closing via the window's X button is equivalent to "Remind me later".
+  // Closing via the window's X button is equivalent to "Remind me later" (but not on app quit).
   win.on('close', () => {
-    if (actionHandled) return
+    if (actionHandled || quitting) return
     actionHandled = true
     if (currentInfo) callbacks?.onRemindLater(currentInfo.version)
   })
@@ -237,6 +261,11 @@ export function resetUpdateWindowForTests(): void {
   getMainWindow = () => null
   unsubscribeLocale?.()
   unsubscribeLocale = null
+  if (quitHookRegistered && typeof app.removeListener === 'function') {
+    app.removeListener('before-quit', markQuitting)
+  }
+  quitHookRegistered = false
+  quitting = false
   if (ipcRegistered) {
     for (const channel of [
       UPDATE_WINDOW_CHANNELS.getInfo,

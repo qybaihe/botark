@@ -6,6 +6,7 @@ import { UPDATE_CHANNELS, type UpdateStatusEvent } from '@shared/ipc'
 import {
   UPDATE_PREFERENCES_FILE,
   UpdatePromptGate,
+  normalizeSemver,
   sanitizeReleaseNotes,
   type UpdatePromptPhase
 } from '@shared/updatePrompt'
@@ -37,8 +38,8 @@ let downloadInFlight = false
 let installWhenDownloaded = false
 let mainWindowProvider: () => BrowserWindow | null = () => null
 let promptGate: UpdatePromptGate | null = null
-let promptNotes = ''
-let promptNotesTruncated = false
+let promptRawNotes: unknown
+let promptNotesVersion: string | null = null
 let promptManualInstall = false
 let promptPhase: UpdatePromptPhase = 'available'
 let promptWasSkipped = false
@@ -105,11 +106,14 @@ function getPromptGate(): UpdatePromptGate {
 }
 
 function buildPromptDraft(version: string): UpdatePromptDraft {
+  const normalized = normalizeSemver(version) ?? version.trim()
+  const notes =
+    promptNotesVersion === normalized ? sanitizeReleaseNotes(promptRawNotes) : { text: '', truncated: false }
   return {
     currentVersion: app.getVersion(),
     version,
-    releaseNotes: promptNotes,
-    releaseNotesTruncated: promptNotesTruncated,
+    releaseNotes: notes.text,
+    releaseNotesTruncated: notes.truncated,
     manualInstall: promptManualInstall,
     phase: promptPhase,
     ...(promptPhase === 'downloading' && lastSentPercent >= 0 ? { percent: lastSentPercent } : {}),
@@ -118,8 +122,9 @@ function buildPromptDraft(version: string): UpdatePromptDraft {
 }
 
 /**
- * Remember release notes / install mode for `version` and open the dedicated popup when the
- * session gate allows it (once per version per session for background checks; always for manual).
+ * Remember raw release notes (keyed by version) / install mode and open the dedicated popup when
+ * the session gate allows it (once per version per session for background checks; always for manual).
+ * Untrusted notes are sanitized lazily in `buildPromptDraft`, so suppressed checks never scan them.
  */
 function maybeShowUpdatePopup(
   version: string,
@@ -127,11 +132,8 @@ function maybeShowUpdatePopup(
 ): void {
   const gate = getPromptGate()
   const decision = gate.evaluate(version, { manual: opts.manual })
-  if (opts.releaseNotes !== undefined) {
-    const sanitized = sanitizeReleaseNotes(opts.releaseNotes)
-    promptNotes = sanitized.text
-    promptNotesTruncated = sanitized.truncated
-  }
+  promptRawNotes = opts.releaseNotes
+  promptNotesVersion = normalizeSemver(version) ?? version.trim()
   promptManualInstall = opts.manualInstall
   if (!decision.show) return
   promptWasSkipped = decision.wasSkipped
@@ -456,8 +458,8 @@ export function resetUpdaterForTests(): void {
   installWhenDownloaded = false
   mainWindowProvider = () => null
   promptGate = null
-  promptNotes = ''
-  promptNotesTruncated = false
+  promptRawNotes = undefined
+  promptNotesVersion = null
   promptManualInstall = false
   promptPhase = 'available'
   promptWasSkipped = false
