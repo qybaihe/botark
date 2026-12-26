@@ -435,6 +435,7 @@ export interface BotHubBridge {
   readonly schedules?: SchedulesBridge
   readonly outbox?: OutboxBridge
   readonly promptTemplates?: PromptTemplatesBridge
+  readonly sidebarVisibility?: import('./sidebarVisibility').SidebarVisibilityBridge
   readonly vault?: VaultBridge
   readonly transcriptExport?: import('./transcriptExport').TranscriptExportBridge
   readonly tray?: import('./tray').TrayBridge

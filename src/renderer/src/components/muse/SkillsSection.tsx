@@ -4,7 +4,7 @@ import { EmptyLine, Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
 import { RefreshButton } from '@/components/muse/RefreshButton'
 import { getBridge } from '@/lib/bridge'
-import { cleanSidebarError, isOnlineAccountStatus } from '@/lib/sidebarCompat'
+import { cleanSidebarError, isIncompatibleApiError, isOnlineAccountStatus } from '@/lib/sidebarCompat'
 import { useBotStore } from '@/store/botStore'
 import { t } from '@/lib/i18n'
 
@@ -39,11 +39,27 @@ function asSkills(raw: unknown): SkillRow[] {
   return out
 }
 
-export function SkillsSection({ accountId }: { accountId: string }) {
-  return <AccountSkillsSection key={accountId} accountId={accountId} />
+export function SkillsSection({
+  accountId,
+  revealKey,
+  onOpenChange
+}: {
+  accountId: string
+  revealKey?: number
+  onOpenChange?: (open: boolean) => void
+}) {
+  return <AccountSkillsSection key={accountId} accountId={accountId} revealKey={revealKey} onOpenChange={onOpenChange} />
 }
 
-function AccountSkillsSection({ accountId }: { accountId: string }) {
+function AccountSkillsSection({
+  accountId,
+  revealKey,
+  onOpenChange
+}: {
+  accountId: string
+  revealKey?: number
+  onOpenChange?: (open: boolean) => void
+}) {
   useDesktopLocale()
   const [items, setItems] = useState<SkillRow[]>([])
   const [loading, setLoading] = useState(false)
@@ -82,7 +98,11 @@ function AccountSkillsSection({ accountId }: { accountId: string }) {
     } catch (err) {
       if (!current()) return
       setItems([])
-      setError(cleanSidebarError(err))
+      if (isIncompatibleApiError(err)) {
+        setError(undefined)
+      } else {
+        setError(cleanSidebarError(err))
+      }
       setUnavailable(true)
     } finally {
       if (current()) setLoading(false)
@@ -119,6 +139,8 @@ function AccountSkillsSection({ accountId }: { accountId: string }) {
       title={t('Muse skills')}
       count={items.length || undefined}
       flush={items.length > 0}
+      revealKey={revealKey}
+      onOpenChange={onOpenChange}
       action={<RefreshButton loading={loading} onClick={() => void refresh()} />}
     >
       {error && <p className="px-3 pt-2 text-[12px] text-status-error">{desktopNotice(error)}</p>}
@@ -128,7 +150,11 @@ function AccountSkillsSection({ accountId }: { accountId: string }) {
         </div>
       ) : items.length === 0 ? (
         <div className="px-3 pb-2">
-          <EmptyLine>{t('No skills')}</EmptyLine>
+          <EmptyLine>
+            {connected
+              ? t('No skills')
+              : t('Reconnect this account to load {panel}.', { panel: t('Muse skills') })}
+          </EmptyLine>
         </div>
       ) : (
         <ul className="flex flex-col">
