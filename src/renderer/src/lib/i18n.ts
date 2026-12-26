@@ -79,7 +79,15 @@ export const SCOPED_EN: Record<string, string> = {
   'quotaOverview.resetsAt': 'Resets {time}',
   'quotaOverview.noAlternative': 'No other account with known quota',
   'quotaOverview.showAll': 'Show all ({count})',
-  'quotaOverview.showLess': 'Show less'
+  'quotaOverview.showLess': 'Show less',
+  'quotaOverview.fleetSummary': '{healthy}/{total} accounts healthy',
+  'quotaOverview.fleetSummaryWithDetail': '{summary} · {detail}',
+  'quotaOverview.fleetIssueReset': '{name} resets in {time}',
+  'quotaOverview.fleetIssueStatus': '{name} {status}',
+  'quotaOverview.fleetIssueRemaining': '{name} {remaining}',
+  'quotaOverview.durationMinutes': '{m}m',
+  'quotaOverview.durationHoursMinutes': '{h}h {m}m',
+  'quotaOverview.durationDaysHours': '{d}d {h}h'
 }
 
 /** Lightweight i18n: English source strings are keys; zh-CN/ja/es/ko/ca dictionaries override. `{name}` placeholders. */

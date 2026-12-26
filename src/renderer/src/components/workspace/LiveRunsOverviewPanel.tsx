@@ -36,9 +36,13 @@ import {
   formatDesktopRunElapsed,
   isDesktopRunStuck,
   jumpToDesktopLiveRun,
+  resolveDesktopRunAccountId,
   resolveDesktopRunTarget,
   sortDesktopLiveRuns
 } from '@/workspace/desktopLiveRunsModel'
+import { formatQuotaFleetSummary, type AccountQuotaSummary } from '@/workspace/quotaOverview'
+import { AccountQuotaHint, QuotaStatusBadge } from './AccountQuotaHint'
+import { useNormalizedQuotas, useQuotaSnapshots } from './quotaSnapshotStore'
 
 const PHASE_TONE: Record<DesktopLiveRunView['phase'], string> = {
   queued: 'bg-sunken text-ink-secondary',
@@ -226,6 +230,8 @@ interface LiveRunOverviewRowProps {
   now: number
   stuckThresholdMs: number
   stopping: boolean
+  accountId?: string
+  quota?: AccountQuotaSummary
   onRequestStop: (run: DesktopLiveRunView, trigger: HTMLElement | null) => void
   onJump: (run: DesktopLiveRunView) => void
 }
@@ -239,6 +245,8 @@ const LiveRunOverviewRow = memo(function LiveRunOverviewRow({
   now,
   stuckThresholdMs,
   stopping,
+  accountId,
+  quota,
   onRequestStop,
   onJump
 }: LiveRunOverviewRowProps) {
@@ -325,7 +333,22 @@ const LiveRunOverviewRow = memo(function LiveRunOverviewRow({
                 {t('liveRunsOverview.stuck')}
               </span>
             )}
+            {quota && (
+              <span data-testid="live-run-quota" className="inline-flex min-w-0 items-center gap-1">
+                <QuotaStatusBadge quota={quota} />
+                <span className="truncate text-[10.5px] text-ink-muted">{quota.label}</span>
+              </span>
+            )}
           </div>
+
+          {quota && accountId && (quota.status === 'low' || quota.status === 'exhausted') && (
+            <AccountQuotaHint
+              className="mt-2"
+              platformId={quota.platformId}
+              currentAccountId={accountId}
+              botId={run.botId}
+            />
+          )}
 
           {run.lastSummary && (
             <p data-testid="live-run-summary" className="mt-1.5 line-clamp-2 text-[12px] leading-4 text-ink-secondary">
@@ -379,7 +402,10 @@ export function LiveRunsOverviewPanel(props: LiveRunsOverviewPanelProps) {
   const runs = useDesktopLiveRunsStore((s) => s.runs)
   const stuckThresholdMs = useDesktopLiveRunsStore((s) => s.stuckThresholdMs)
   const bots = useBotStore((s) => s.bots)
+  const accountsMap = useBotStore((s) => s.accounts)
   const rooms = useRooms((s) => s.rooms)
+  const accountList = useMemo(() => Object.values(accountsMap), [accountsMap])
+  useQuotaSnapshots(accountList, true)
   const [pendingStop, setPendingStop] = useState<DesktopLiveRunView | undefined>(undefined)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -401,6 +427,12 @@ export function LiveRunsOverviewPanel(props: LiveRunsOverviewPanelProps) {
     [sortedRuns, now, stuckThresholdMs]
   )
   const botsById = useMemo(() => new Map(bots.map((bot) => [bot.id, bot])), [bots])
+  const { byAccount: quotaByAccount } = useNormalizedQuotas()
+  const quotaList = useMemo(
+    () => Object.values(quotaByAccount).filter((quota): quota is AccountQuotaSummary => Boolean(quota)),
+    [quotaByAccount]
+  )
+  const fleetSummary = useMemo(() => formatQuotaFleetSummary(quotaList, now, t), [quotaList, now, t])
 
   const handleRequestStop = useCallback((run: DesktopLiveRunView, trigger: HTMLElement | null) => {
     triggerRef.current = trigger
@@ -459,6 +491,15 @@ export function LiveRunsOverviewPanel(props: LiveRunsOverviewPanelProps) {
               {t('liveRunsOverview.stuckCount', { count: stuckCount })}
             </span>
           )}
+          {fleetSummary && (
+            <span
+              data-testid="live-runs-fleet-summary"
+              title={fleetSummary}
+              className="min-w-0 truncate text-[11px] text-ink-muted tabular-nums"
+            >
+              {fleetSummary}
+            </span>
+          )}
         </div>
         <IconButton
           label={t('liveRunsOverview.refresh')}
@@ -497,6 +538,7 @@ export function LiveRunsOverviewPanel(props: LiveRunsOverviewPanelProps) {
             <ul aria-label={t('liveRunsOverview.listLabel')} className="flex list-none flex-col gap-2.5 p-0">
               {sortedRuns.map((run) => {
                 const target = resolveDesktopRunTarget(run, { bots, rooms })
+                const accountId = resolveDesktopRunAccountId(run, { bots, rooms })
                 return (
                   <LiveRunOverviewRow
                     key={run.runId}
@@ -508,6 +550,8 @@ export function LiveRunsOverviewPanel(props: LiveRunsOverviewPanelProps) {
                     now={now}
                     stuckThresholdMs={stuckThresholdMs}
                     stopping={stoppingIds.has(run.runId)}
+                    accountId={accountId}
+                    quota={accountId ? quotaByAccount[accountId] : undefined}
                     onRequestStop={handleRequestStop}
                     onJump={handleJump}
                   />
