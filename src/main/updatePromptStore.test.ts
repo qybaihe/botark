@@ -25,7 +25,10 @@ describe('UpdatePromptStore', () => {
     const store = new UpdatePromptStore(filePath)
     store.save({ skippedVersion: 'v1.4.0' })
 
-    expect(statSync(filePath).mode & 0o777).toBe(0o600)
+    // Windows honors only the read-only bit of `mode` (see jsonFile.ts).
+    if (process.platform !== 'win32') {
+      expect(statSync(filePath).mode & 0o777).toBe(0o600)
+    }
     expect(readdirSync(dir)).toEqual(['update-preferences.json'])
     expect(JSON.parse(readFileSync(filePath, 'utf8'))).toEqual({ skippedVersion: '1.4.0' })
     expect(new UpdatePromptStore(filePath).load()).toEqual({ skippedVersion: '1.4.0' })
