@@ -895,12 +895,21 @@ export function DispatchMcpSettingsPanel() {
         {tunnelMode === 'tailscale' && (
           <div className="mt-4 flex flex-col gap-3 rounded-xl bg-main p-3.5 ring-1 ring-line/60" data-tailscale-section="true">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2" data-tailscale-status={tailscaleStatus?.backendState ?? 'unknown'}>
+              <div
+                className="flex items-center gap-2"
+                data-tailscale-status={
+                  tailscaleStatus?.canBind && !tailscaleStatus.cliInstalled
+                    ? 'unverified'
+                    : (tailscaleStatus?.backendState ?? 'unknown')
+                }
+              >
                 <span
                   className={cn(
                     'size-2 shrink-0 rounded-full',
                     tailscaleStatus?.canBind
-                      ? 'bg-status-online'
+                      ? tailscaleStatus.cliInstalled
+                        ? 'bg-status-online'
+                        : 'bg-status-attention'
                       : tailscaleStatus?.backendState === 'needs_login'
                         ? 'bg-status-attention'
                         : 'bg-status-error'
@@ -913,11 +922,13 @@ export function DispatchMcpSettingsPanel() {
                       ? tr('Tailscale is installed but not signed in. Sign in to Tailscale to join your tailnet.')
                       : !tailscaleStatus.canBind
                         ? tr('Tailscale is not connected. Start Tailscale and connect to your tailnet.')
-                        : tr('Connected to Tailscale · {ip}', { ip: tailscaleStatus.tailscaleIpv4 ?? '' })}
+                        : !tailscaleStatus.cliInstalled
+                          ? tr('100.64.0.0/10 interface detected (Tailscale CLI not found — unverified)')
+                          : tr('Connected to Tailscale · {ip}', { ip: tailscaleStatus.tailscaleIpv4 ?? '' })}
                 </span>
-                {tailscaleStatus?.canBind && tailscaleStatus.dnsName && (
+                {tailscaleStatus?.canBind && (tailscaleStatus.dnsName || !tailscaleStatus.cliInstalled) && (
                   <code className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary ring-1 ring-line/60">
-                    {tailscaleStatus.dnsName}
+                    {tailscaleStatus.dnsName ?? tailscaleStatus.tailscaleIpv4}
                   </code>
                 )}
               </div>
@@ -934,7 +945,9 @@ export function DispatchMcpSettingsPanel() {
 
             <p className="text-[11.5px] text-ink-muted">
               {tailscaleStatus?.tailscaleIpv4
-                ? tr('Binds only your Tailscale IP ({ip}) and 127.0.0.1 — never 0.0.0.0 or a LAN address. Requests from outside loopback and 100.64.0.0/10 are rejected with HTTP 403.', { ip: tailscaleStatus.tailscaleIpv4 })
+                ? tailscaleStatus.cliInstalled
+                  ? tr('Binds only your Tailscale IP ({ip}) and 127.0.0.1 — never 0.0.0.0 or a LAN address. Requests from outside loopback and 100.64.0.0/10 are rejected with HTTP 403.', { ip: tailscaleStatus.tailscaleIpv4 })
+                  : tr('Binds only the detected 100.64.0.0/10 IP ({ip}) and 127.0.0.1 — never 0.0.0.0 or a LAN address. Requests from outside loopback and 100.64.0.0/10 are rejected with HTTP 403.', { ip: tailscaleStatus.tailscaleIpv4 })
                 : tr('Binds only your detected Tailscale IP (100.64.0.0/10) and 127.0.0.1 — never 0.0.0.0 or a LAN address. Fails closed when Tailscale is disconnected.')}
             </p>
 

@@ -79,7 +79,11 @@ export interface StoredTailscaleServeMarker {
 export interface TailscaleServeStatus {
   /** Map of lowercase `"<host>:<port>"` -> root handler proxy URL. */
   webProxyByHostPort: Map<string, string>
-  /** Ports with any TCP or Web serve rule configured. */
+  /** Map of lowercase `"<host>:<port>"` -> all configured handler mount paths (e.g. `"/"`, `"/grafana"`). */
+  webHandlerPathsByHostPort: Map<string, string[]>
+  /** Lowercase `"<host>:<port>"` entries with Tailscale Funnel (public internet exposure) enabled. */
+  funnelEnabledHostPorts: Set<string>
+  /** Ports with any TCP, Web, or Funnel serve rule configured. */
   configuredPorts: Set<number>
 }
 
@@ -107,12 +111,26 @@ export interface TailscaleServeDeps {
 
 export interface TailscaleServeTeardownResult {
   removed: boolean
-  reason: 'removed' | 'no_marker' | 'cli_missing' | 'already_absent' | 'not_ours' | 'status_unavailable' | 'remove_failed'
+  reason:
+    | 'removed'
+    | 'no_marker'
+    | 'cli_missing'
+    | 'already_absent'
+    | 'not_ours'
+    | 'shared_port'
+    | 'status_unavailable'
+    | 'remove_failed'
 }
 
-/** Strict `100.64.0.0/10` dotted-quad check (rejects brackets, IPv6, and `100.63.x` / `100.128.x`). */
+/** Strict `100.64.0.0/10` dotted-quad check (rejects brackets, IPv6, `%zone` suffixes, and `100.63.x` / `100.128.x`). */
 export function isTailscaleIpv4(raw: unknown): raw is string {
-  return typeof raw === 'string' && !raw.includes(':') && !raw.includes('[') && isTailscaleAddress(raw)
+  return (
+    typeof raw === 'string' &&
+    !raw.includes(':') &&
+    !raw.includes('[') &&
+    !raw.includes('%') &&
+    isTailscaleAddress(raw)
+  )
 }
 
 /** First local non-internal Tailscale IPv4 (`100.64.0.0/10`) from `os.networkInterfaces()`. */
@@ -379,11 +397,16 @@ export async function detectTailscaleStatus(deps: TailscaleDetectDeps = {}): Pro
   }
 }
 
-/** Parses `tailscale serve status --json` into a port/host proxy index. */
+/** Parses `tailscale serve status --json` into a port/host proxy, handler-path, and Funnel index. */
 export function parseTailscaleServeStatusJson(raw: string): TailscaleServeStatus | null {
   const trimmed = raw.trim()
   if (!trimmed || trimmed === 'null') {
-    return { webProxyByHostPort: new Map(), configuredPorts: new Set() }
+    return {
+      webProxyByHostPort: new Map(),
+      webHandlerPathsByHostPort: new Map(),
+      funnelEnabledHostPorts: new Set(),
+      configuredPorts: new Set()
+    }
   }
   let parsed: unknown
   try {
@@ -394,7 +417,16 @@ export function parseTailscaleServeStatusJson(raw: string): TailscaleServeStatus
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const rec = parsed as Record<string, unknown>
   const webProxyByHostPort = new Map<string, string>()
+  const webHandlerPathsByHostPort = new Map<string, string[]>()
+  const funnelEnabledHostPorts = new Set<string>()
   const configuredPorts = new Set<number>()
+
+  const addPortFromHostPort = (hostPort: string): void => {
+    const portMatch = /:(\d{1,5})$/.exec(hostPort)
+    if (!portMatch) return
+    const port = Number(portMatch[1])
+    if (isValidTailscalePort(port)) configuredPorts.add(port)
+  }
 
   const tcp = rec['TCP']
   if (tcp && typeof tcp === 'object' && !Array.isArray(tcp)) {
@@ -406,27 +438,35 @@ export function parseTailscaleServeStatusJson(raw: string): TailscaleServeStatus
     }
   }
 
-  const web = rec['Web']
-  if (web && typeof web === 'object' && !Array.isArray(web)) {
-    for (const [hostPort, value] of Object.entries(web as Record<string, unknown>)) {
-      const portMatch = /:(\d{1,5})$/.exec(hostPort)
-      if (portMatch) {
-        const port = Number(portMatch[1])
-        if (isValidTailscalePort(port)) configuredPorts.add(port)
-      }
-      if (!value || typeof value !== 'object' || Array.isArray(value)) continue
-      const handlers = (value as Record<string, unknown>)['Handlers']
-      if (!handlers || typeof handlers !== 'object' || Array.isArray(handlers)) continue
-      const root = (handlers as Record<string, unknown>)['/']
-      if (!root || typeof root !== 'object' || Array.isArray(root)) continue
-      const proxy = (root as Record<string, unknown>)['Proxy']
-      if (typeof proxy === 'string' && proxy) {
-        webProxyByHostPort.set(hostPort.toLowerCase(), proxy)
+  const allowFunnel = rec['AllowFunnel']
+  if (allowFunnel && typeof allowFunnel === 'object' && !Array.isArray(allowFunnel)) {
+    for (const [hostPort, enabled] of Object.entries(allowFunnel as Record<string, unknown>)) {
+      if (enabled === true) {
+        funnelEnabledHostPorts.add(hostPort.toLowerCase())
+        addPortFromHostPort(hostPort)
       }
     }
   }
 
-  return { webProxyByHostPort, configuredPorts }
+  const web = rec['Web']
+  if (web && typeof web === 'object' && !Array.isArray(web)) {
+    for (const [hostPort, value] of Object.entries(web as Record<string, unknown>)) {
+      addPortFromHostPort(hostPort)
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+      const handlers = (value as Record<string, unknown>)['Handlers']
+      if (!handlers || typeof handlers !== 'object' || Array.isArray(handlers)) continue
+      const key = hostPort.toLowerCase()
+      webHandlerPathsByHostPort.set(key, Object.keys(handlers))
+      const root = (handlers as Record<string, unknown>)['/']
+      if (!root || typeof root !== 'object' || Array.isArray(root)) continue
+      const proxy = (root as Record<string, unknown>)['Proxy']
+      if (typeof proxy === 'string' && proxy) {
+        webProxyByHostPort.set(key, proxy)
+      }
+    }
+  }
+
+  return { webProxyByHostPort, webHandlerPathsByHostPort, funnelEnabledHostPorts, configuredPorts }
 }
 
 export function findServeProxyForPort(
@@ -446,6 +486,33 @@ export function findServeProxyForPort(
     if (hostPort.endsWith(suffix)) return proxy
   }
   return undefined
+}
+
+/** True when Tailscale Funnel (public internet exposure) is enabled on `httpsPort` for `dnsName` or any host. */
+export function isFunnelEnabledForPort(
+  status: TailscaleServeStatus,
+  httpsPort: number,
+  dnsName?: string
+): boolean {
+  if (dnsName) {
+    const normalized = normalizeTailscaleDnsName(dnsName)
+    if (normalized && status.funnelEnabledHostPorts.has(`${normalized}:${httpsPort}`)) return true
+  }
+  const suffix = `:${httpsPort}`
+  for (const hostPort of status.funnelEnabledHostPorts) {
+    if (hostPort.endsWith(suffix)) return true
+  }
+  return false
+}
+
+/** True when any Web entry on `httpsPort` has handlers beyond the single root `'/'` path (e.g. `/grafana`). */
+export function hasExtraServeHandlersOnPort(status: TailscaleServeStatus, httpsPort: number): boolean {
+  const suffix = `:${httpsPort}`
+  for (const [hostPort, paths] of status.webHandlerPathsByHostPort) {
+    if (!hostPort.endsWith(suffix)) continue
+    if (paths.length > 1 || paths.some((p) => p !== '/')) return true
+  }
+  return false
 }
 
 export function tailscaleServeMarkerPath(): string {
@@ -555,6 +622,15 @@ export async function setupTailscaleServe(
       nativeDisplayCopy('tailscale serve 状态返回了无效的 JSON。', 'tailscale serve status returned invalid JSON.')
     )
   }
+  if (isFunnelEnabledForPort(existingStatus, options.httpsPort, host)) {
+    throw new Error(
+      nativeDisplayCopy(
+        'Tailscale HTTPS 端口 {0} 已启用 Funnel 公网暴露；BotArk 仅限 Tailnet 内访问，已拒绝配置 tailscale serve。请先关闭该端口的 Funnel 或更换端口。',
+        'Tailscale Funnel (public internet exposure) is enabled on HTTPS port {0}; BotArk is tailnet-only and refused to configure tailscale serve. Disable Funnel on that port or choose a different port first.',
+        [options.httpsPort]
+      )
+    )
+  }
   if (existingStatus.configuredPorts.has(options.httpsPort)) {
     const existingProxy = findServeProxyForPort(existingStatus, options.httpsPort, host)
     if (existingProxy !== target) {
@@ -636,6 +712,10 @@ export async function teardownTailscaleServe(
 
   const proxy = findServeProxyForPort(status, marker.httpsPort, marker.host)
   if (proxy === marker.target) {
+    if (hasExtraServeHandlersOnPort(status, marker.httpsPort)) {
+      // Another handler path (e.g. /grafana) shares this HTTPS port; never drop the whole port.
+      return { removed: false, reason: 'shared_port' }
+    }
     const offRes = await runCli(binary, ['serve', `--https=${marker.httpsPort}`, 'off'], { timeoutMs })
     if (!offRes.ok) return { removed: false, reason: 'remove_failed' }
     clearTailscaleServeMarker(markerPath)

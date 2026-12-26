@@ -586,4 +586,49 @@ describe('Dispatch MCP Tailscale IPC & lifecycle (#325)', () => {
     expect(fakeCli.calls.some((c) => c.includes('reset'))).toBe(false)
     expect(readTailscaleServeMarker()).toBeUndefined()
   })
+
+  it('G1: refuses to start tailscale serve when AllowFunnel is enabled on the target host:port and closes the listener', async () => {
+    const dnsName = 'my-mac.tail1234.ts.net'
+    const calls: string[][] = []
+    const runCli: TailscaleCliRunner = async (_binary, args) => {
+      calls.push([...args])
+      if (args[0] === 'status') {
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            BackendState: 'Running',
+            Self: { DNSName: `${dnsName}.` },
+            TailscaleIPs: [SIMULATED_TS_IP]
+          }),
+          stderr: ''
+        }
+      }
+      if (args[0] === 'serve' && args[1] === 'status') {
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            TCP: { '443': { HTTPS: true } },
+            AllowFunnel: { [`${dnsName}:443`]: true }
+          }),
+          stderr: ''
+        }
+      }
+      return { ok: true, stdout: '', stderr: '' }
+    }
+    setDispatchTailscaleDepsForTests({
+      detect: { ifaces: TS_IFACES, binary: '/usr/bin/tailscale', runCli },
+      serve: { binary: '/usr/bin/tailscale', runCli }
+    })
+
+    await ipc({ op: 'setAllowlist', targets: [{ accountId: 'acc-1', agentId: 'agent-1' }] })
+    await ipc({ op: 'setTunnelMode', mode: 'tailscale' })
+    await ipc({ op: 'setTailscaleConfig', serveHttps: true, httpsPort: 443 })
+
+    const started = await ipc({ op: 'start' })
+    expect(started.runtime.running).toBe(false)
+    expect(started.runtime.error).toMatch(/Tailscale Funnel \(public internet exposure\) is enabled on HTTPS port 443/)
+    expect(activeListenerCount()).toBe(0)
+    expect(calls.some((c) => c[0] === 'serve' && c[1] === '--bg')).toBe(false)
+    expect(readTailscaleServeMarker()).toBeUndefined()
+  })
 })

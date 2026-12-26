@@ -509,4 +509,31 @@ describe('DispatchMcpSettingsPanel named tunnel & Cloudflare Access UI (#245)', 
     expect(clipboardWrites).toContain('https://my-mac.tail1234.ts.net:8443/mcp')
     expect(consoleError).not.toHaveBeenCalled()
   })
+
+  it('G3: labels interface-only 100.64.0.0/10 fallback as unverified when Tailscale CLI is missing', async () => {
+    const tailscaleStatus: DispatchMcpStateView['tailscaleStatus'] = {
+      cliInstalled: false,
+      backendState: 'running',
+      tailscaleIpv4: '100.101.102.103',
+      canBind: true,
+      serveAvailable: false
+    }
+    const request = vi.fn<DispatchMcpBridge['request']>(async () => ({
+      ...makeState({ tunnelMode: 'tailscale', tailscale: { serveHttps: false, httpsPort: 443 } }),
+      runtime: { running: false, tunnelMode: 'tailscale' },
+      tailscaleStatus
+    }))
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    await act(async () => {
+      root.render(createElement(DispatchMcpSettingsPanel))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    const statusEl = allNodes(container).find((n) => n.attributes['data-tailscale-status'] === 'unverified')
+    expect(statusEl).toBeDefined()
+    expect(container.textContent).toContain('100.64.0.0/10 interface detected (Tailscale CLI not found — unverified)')
+    expect(container.textContent).not.toContain('Connected to Tailscale')
+    expect(container.textContent).toContain('Binds only the detected 100.64.0.0/10 IP (100.101.102.103)')
+    expect(consoleError).not.toHaveBeenCalled()
+  })
 })

@@ -16,7 +16,9 @@ import {
   detectTailscaleStatus,
   discoverTailscaleIpv4,
   findServeProxyForPort,
+  hasExtraServeHandlersOnPort,
   isDispatchTailscaleRemoteAllowed,
+  isFunnelEnabledForPort,
   isTailscaleIpv4,
   normalizeTailscaleDnsName,
   parseTailscaleServeStatusJson,
@@ -154,6 +156,8 @@ describe('discoverTailscaleIpv4 & isTailscaleIpv4', () => {
     expect(isTailscaleIpv4('100.127.255.255')).toBe(true)
     expect(isTailscaleIpv4('100.63.255.255')).toBe(false)
     expect(isTailscaleIpv4('100.128.0.0')).toBe(false)
+    expect(isTailscaleIpv4('100.64.0.1%utun3')).toBe(false)
+    expect(isTailscaleIpv4('100.64.0.1%en0')).toBe(false)
     expect(isTailscaleIpv4('[fd7a:115c:a1e0::1]')).toBe(false)
     expect(isTailscaleIpv4('fd7a:115c:a1e0::1')).toBe(false)
     expect(isTailscaleIpv4('192.168.1.5')).toBe(false)
@@ -286,16 +290,25 @@ describe('parseTailscaleServeStatusJson', () => {
     const status = parseTailscaleServeStatusJson(
       JSON.stringify({
         TCP: { '443': { HTTPS: true }, '8443': { HTTPS: true } },
+        AllowFunnel: { 'My-Mac.tail1234.ts.net:8443': true, 'my-mac.tail1234.ts.net:9000': false },
         Web: {
-          'my-mac.tail1234.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:54321' } } },
+          'my-mac.tail1234.ts.net:443': {
+            Handlers: { '/': { Proxy: 'http://127.0.0.1:54321' }, '/grafana': { Proxy: 'http://127.0.0.1:3001' } }
+          },
           'my-mac.tail1234.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3000' } } }
         }
       })
     )!
     expect(status.configuredPorts.has(443)).toBe(true)
     expect(status.configuredPorts.has(8443)).toBe(true)
+    expect(status.configuredPorts.has(9000)).toBe(false)
     expect(findServeProxyForPort(status, 443, 'my-mac.tail1234.ts.net')).toBe('http://127.0.0.1:54321')
     expect(findServeProxyForPort(status, 8443)).toBe('http://127.0.0.1:3000')
+    expect(isFunnelEnabledForPort(status, 443, 'my-mac.tail1234.ts.net')).toBe(false)
+    expect(isFunnelEnabledForPort(status, 8443, 'my-mac.tail1234.ts.net')).toBe(true)
+    expect(isFunnelEnabledForPort(status, 9000, 'my-mac.tail1234.ts.net')).toBe(false)
+    expect(hasExtraServeHandlersOnPort(status, 443)).toBe(true)
+    expect(hasExtraServeHandlersOnPort(status, 8443)).toBe(false)
   })
 })
 
@@ -445,5 +458,64 @@ describe('tailscale serve setup & teardown safety', () => {
       )
     ).rejects.toThrow()
     expect(runCli).not.toHaveBeenCalled()
+  })
+
+  it('G1: refuses setupTailscaleServe when AllowFunnel is true on host:httpsPort (never exposes to public internet)', async () => {
+    const calls: string[][] = []
+    const runCli = vi.fn<TailscaleCliRunner>(async (_binary, args) => {
+      calls.push([...args])
+      return cliOk(
+        JSON.stringify({
+          TCP: { '443': { HTTPS: true } },
+          AllowFunnel: { 'My-Mac.tail1234.ts.net:443': true },
+          Web: { 'my-mac.tail1234.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:54321' } } } }
+        })
+      )
+    })
+
+    await expect(
+      setupTailscaleServe(
+        { localPort: 54321, httpsPort: 443, dnsName: 'my-mac.tail1234.ts.net' },
+        { binary: '/usr/bin/tailscale', runCli }
+      )
+    ).rejects.toThrow(/Tailscale Funnel \(public internet exposure\) is enabled on HTTPS port 443/)
+    expect(calls).toEqual([['serve', 'status', '--json']])
+    expect(readTailscaleServeMarker()).toBeUndefined()
+  })
+
+  it('G2: skips port-wide teardown when another handler path shares the HTTPS port, then cleans up once exclusive', async () => {
+    writeTailscaleServeMarker({
+      httpsPort: 443,
+      target: 'http://127.0.0.1:54321',
+      host: 'my-mac.tail1234.ts.net',
+      createdAtMs: 1000
+    })
+    let hasGrafana = true
+    const calls: string[][] = []
+    const runCli = vi.fn<TailscaleCliRunner>(async (_binary, args) => {
+      calls.push([...args])
+      if (args[0] === 'serve' && args[1] === 'status') {
+        const handlers: Record<string, { Proxy: string }> = { '/': { Proxy: 'http://127.0.0.1:54321' } }
+        if (hasGrafana) handlers['/grafana'] = { Proxy: 'http://127.0.0.1:3001' }
+        return cliOk(
+          JSON.stringify({
+            TCP: { '443': { HTTPS: true } },
+            Web: { 'my-mac.tail1234.ts.net:443': { Handlers: handlers } }
+          })
+        )
+      }
+      return cliOk('')
+    })
+
+    const skipped = await teardownTailscaleServe({ binary: '/usr/bin/tailscale', runCli })
+    expect(skipped).toEqual({ removed: false, reason: 'shared_port' })
+    expect(calls).toEqual([['serve', 'status', '--json']])
+    expect(readTailscaleServeMarker()).toBeDefined()
+
+    hasGrafana = false
+    const removed = await teardownTailscaleServe({ binary: '/usr/bin/tailscale', runCli })
+    expect(removed).toEqual({ removed: true, reason: 'removed' })
+    expect(calls[calls.length - 1]).toEqual(['serve', '--https=443', 'off'])
+    expect(readTailscaleServeMarker()).toBeUndefined()
   })
 })
