@@ -12,6 +12,7 @@ Welcome to the **BotArk** documentation directory.
 
 ## Feature Guides
 
+- [Privacy & Outbound Network Inventory](../PRIVACY.md) — Code-verified list of every outbound request BotArk can make, what it sends, defaults, and how to disable each one.
 - [Dispatch MCP Connector](./dispatch-mcp/README.md) — ChatGPT / Dot task delegation over Quick or Named Cloudflare Tunnels, with optional origin-verified Cloudflare Access JWT defense-in-depth.
 
 ## Design drafts
