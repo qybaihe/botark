@@ -232,6 +232,8 @@ export interface UpdateBridge {
   check(): Promise<{ ok: true }>
   install(): Promise<{ ok: true }>
   version(): Promise<string>
+  /** Re-open the dedicated update popup for the latest known update, if any. */
+  openPrompt(): Promise<{ ok: true }>
   onEvent(listener: (event: UpdateStatusEvent) => void): () => void
 }
 

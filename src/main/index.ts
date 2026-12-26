@@ -329,7 +329,7 @@ app.whenReady().then(async () => {
   await applyAllStoredProxies()
   registerWebViewIpc()
   registerMuseIpc()
-  registerUpdaterIpc()
+  registerUpdaterIpc(() => mainWindow)
   registerGrokIpc()
   registerHarkIpc()
   registerDotIpc()
