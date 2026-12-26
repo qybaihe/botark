@@ -46,6 +46,12 @@ import {
   type SchedulesRequest,
   type SchedulesStateView
 } from '@shared/schedules'
+import {
+  SIDEBAR_VISIBILITY_CHANGED_CHANNEL,
+  SIDEBAR_VISIBILITY_CHANNEL,
+  type SidebarVisibilityPreferences,
+  type SidebarVisibilityRequest
+} from '@shared/sidebarVisibility'
 import type { GeminiEvent } from '@shared/gemini'
 import type { QwenEvent } from '@shared/qwen'
 import type { DoubaoEvent } from '@shared/doubao'
@@ -532,6 +538,14 @@ const bridge: BotHubBridge = {
       const handler = (_event: unknown, state: PromptTemplatesStateView) => listener(state)
       ipcRenderer.on(PROMPT_TEMPLATES_CHANGED_CHANNEL, handler)
       return () => { ipcRenderer.removeListener(PROMPT_TEMPLATES_CHANGED_CHANNEL, handler) }
+    }
+  },
+  sidebarVisibility: {
+    request: (request: SidebarVisibilityRequest) => ipcRenderer.invoke(SIDEBAR_VISIBILITY_CHANNEL, request),
+    onChanged: (listener) => {
+      const handler = (_event: unknown, prefs: SidebarVisibilityPreferences) => listener(prefs)
+      ipcRenderer.on(SIDEBAR_VISIBILITY_CHANGED_CHANNEL, handler)
+      return () => { ipcRenderer.removeListener(SIDEBAR_VISIBILITY_CHANGED_CHANNEL, handler) }
     }
   },
   schedules: {

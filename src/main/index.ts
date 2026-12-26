@@ -45,6 +45,7 @@ import { TRAY_OPEN_DECISION_INBOX_CHANNEL } from '@shared/tray'
 import { decideCloseAction } from './tray/trayLogic'
 import { createDesktopTray, registerTrayIpc } from './tray/trayIpc'
 import type { DesktopTrayManager } from './tray/trayManager'
+import { registerSidebarVisibilityIpc } from './sidebarVisibility/sidebarVisibilityIpc'
 import {
   notifySchedulesRendererUnavailable,
   registerSchedulesIpc,
@@ -469,6 +470,7 @@ app.whenReady().then(async () => {
     onDecisionInboxRendererReady: () => decisionInboxRequests.rendererReady()
   })
   trayManager.updateStatus({ services: { mobileSync: readRememberedMobileSyncEnabled() } })
+  registerSidebarVisibilityIpc(() => mainWindow)
   startSchedules()
   trayManager.updateStatus({ services: { scheduler: true } })
   startHiddenInTray = trayManager.shouldStartHidden()
