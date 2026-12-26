@@ -69,6 +69,20 @@ vi.mock('node:child_process', () => ({
     let stdout = JSON.stringify({ ok: true, result: {} })
     if (args[0] === 'agent' && args[1] === 'send') {
       stdout = JSON.stringify({ ok: true, result: { receipt: { requestId: `wait-${args[3]}` } } })
+    } else if (args[0] === 'orchestration' && args[1] === 'send') {
+      stdout = JSON.stringify({ ok: true, result: { messageId: 'msg-new' } })
+    } else if (args[0] === 'bot' && args[1] === 'chats') {
+      stdout = JSON.stringify({
+        ok: true,
+        result: {
+          bot: 'scout',
+          chats: [
+            { id: 'chat-home', title: 'Home', home: true, closed: false, lastActivityAt: 100 },
+            { id: 'chat-room', title: 'BotArk collaboration room', home: false, closed: false, lastActivityAt: 200 }
+          ]
+        },
+        _meta: {}
+      })
     } else if (args[0] === 'agent' && args[1] === 'read') {
       const entries = [...mock.completedReplies.entries()].flatMap(([text, reply]) => [
         { kind: 'message', role: 'user', text },
@@ -162,5 +176,51 @@ describe('Orca IPC hardening', () => {
     const idleEvents = mock.sent.filter((e) => e.type === 'activity' && !e.busy)
     expect(idleEvents).toHaveLength(1)
     expect(idleEvents[0]).toMatchObject({ accountId: 'acc1', requestId: 'req-2', activityCode: 'orca-idle' })
+  })
+
+  it('routes room sends to the dedicated chat and never resolves the Home session', async () => {
+    saveOrcaAccount({ accountId: 'acc-room', botName: 'scout', updatedAtMs: Date.now() })
+    // No sessionId passed and roomChat=true with a chatId: the send must go
+    // to the dedicated chat target, not trigger a `bot chats` Home lookup.
+    const pending = rpc({
+      accountId: 'acc-room',
+      op: 'sendMessage',
+      botId: 'room-turn-turn1',
+      requestId: 'req-room-1',
+      roomChat: true,
+      chatId: 'room-chat-9',
+      text: 'room prompt'
+    })
+    await vi.waitFor(() => expect(mock.waits.has('wait-room prompt')).toBe(true))
+    mock.completedReplies.set('room prompt', 'Room reply')
+    mock.waits.get('wait-room prompt')!.finish(JSON.stringify({ ok: true, result: { status: 'done', reason: 'success' } }), 0)
+    const res = await pending
+    expect(res).toMatchObject({ ok: true, data: { replyText: 'Room reply', noReply: false } })
+    expect(mock.sent.some((e) => e.type === 'stream' && e.conversationId === 'room-turn-turn1')).toBe(true)
+  })
+
+  it('rejects room sends without a chat id and resolves them through ensureRoomChat', async () => {
+    saveOrcaAccount({ accountId: 'acc-room2', botName: 'scout', updatedAtMs: Date.now() })
+    const missing = await rpc({
+      accountId: 'acc-room2',
+      op: 'sendMessage',
+      botId: 'room-turn-x',
+      requestId: 'req-room-missing',
+      roomChat: true,
+      text: 'no chat id'
+    })
+    expect(missing).toMatchObject({ ok: false, status: 400, code: 'invalid-input' })
+
+    const ensure = await rpc({ accountId: 'acc-room2', op: 'ensureRoomChat' })
+    expect(ensure).toMatchObject({ ok: true })
+    if (!ensure.ok) throw new Error('ensureRoomChat failed')
+    const chatId = (ensure.data as { chatId?: string }).chatId
+    expect(typeof chatId).toBe('string')
+    expect(chatId).not.toBe('')
+
+    // A Home chat id is not accepted as a room binding: main re-ensures a
+    // dedicated chat instead of validating Home.
+    const reEnsured = await rpc({ accountId: 'acc-room2', op: 'ensureRoomChat', chatId })
+    expect(reEnsured).toMatchObject({ ok: true })
   })
 })

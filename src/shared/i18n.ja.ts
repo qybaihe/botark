@@ -1503,7 +1503,7 @@ export const JA: Record<string, string> = {
   "Orca bot name": "Orca Bot 名",
   "Orca bot via local CLI": "ローカル CLI 経由の Orca ボット",
   "Orca bots": "Orca Bot",
-  "Orca bots are not supported in collaboration rooms yet (to keep room prompts out of their Home chat).": "Orca Bot はまだコラボレーションルームに対応していません（ルームのプロンプトが Home チャットに混入しないようにするため）。",
+  "Today bots are not supported in collaboration rooms yet.": "Today ボットはまだコラボレーションルームに対応していません。",
   "Orca bots reached through the local orca CLI, on this computer or a paired host. No credentials are stored; approvals stay in the Orca app.": "ローカルの orca CLI 経由で、このコンピュータまたはペアリング済みホスト上の Orca Bot に接続します。認証情報は保存されず、承認は Orca アプリ内で行われます。",
   "Orca bots via the local orca CLI · chat with bots on this or a paired host": "ローカルの orca CLI 経由で Orca Bot と、この端末またはペアリング済みホスト上の Bot と会話",
   "Orca message text is required": "Orca のメッセージ本文が必要です",

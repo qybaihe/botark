@@ -153,6 +153,10 @@ async function runOrcaRpc(req: OrcaRpcRequest): Promise<OrcaRpcResponse> {
         return { ok: true, data: await client.listChats(req.botName?.trim() || account.botName) }
       case 'getHistory':
         return { ok: true, data: await client.getHistory(account.botName) }
+      case 'ensureRoomChat': {
+        const chatId = typeof req.chatId === 'string' ? req.chatId : undefined
+        return { ok: true, data: { chatId: await client.ensureRoomChat(account.botName, chatId) } }
+      }
       case 'stopRun': {
         const stopped = stopAccountRuns(req.accountId, typeof req.requestId === 'string' ? req.requestId : undefined)
         return { ok: true, data: { stopped: stopped > 0 } }
@@ -160,6 +164,11 @@ async function runOrcaRpc(req: OrcaRpcRequest): Promise<OrcaRpcResponse> {
       case 'sendMessage': {
         if (typeof req.text !== 'string' || !req.text.trim()) {
           return { ok: false, status: 400, code: 'invalid-input', message: 'Orca 消息内容不能为空' }
+        }
+        const isRoomChat = req.roomChat === true
+        const roomChatId = isRoomChat && typeof req.chatId === 'string' ? req.chatId.trim() : undefined
+        if (isRoomChat && !roomChatId) {
+          return { ok: false, status: 400, code: 'invalid-input', message: 'Orca 协作会话 ID 不能为空' }
         }
         const requestId = typeof req.requestId === 'string' && req.requestId ? req.requestId : createId('orcareq')
         const controller = new AbortController()
@@ -173,14 +182,24 @@ async function runOrcaRpc(req: OrcaRpcRequest): Promise<OrcaRpcResponse> {
           busy: true
         })
         try {
-          const result = await client.sendAndWait({
-            botName: account.botName,
-            sessionId: typeof req.sessionId === 'string' ? req.sessionId : undefined,
-            text: req.text,
-            waitTimeoutSeconds: req.waitTimeoutSeconds,
-            signal: controller.signal,
-            onAccepted: () => broadcast({ type: 'accepted', accountId: req.accountId, requestId })
-          })
+          // Room sends target the member's dedicated chat and never resolve
+          // Home; main validates the chat (open + non-Home) before sending.
+          const result = isRoomChat
+            ? await client.sendToChat({
+                chatId: roomChatId!,
+                text: req.text,
+                waitTimeoutSeconds: req.waitTimeoutSeconds,
+                signal: controller.signal,
+                onAccepted: () => broadcast({ type: 'accepted', accountId: req.accountId, requestId })
+              })
+            : await client.sendAndWait({
+                botName: account.botName,
+                sessionId: typeof req.sessionId === 'string' ? req.sessionId : undefined,
+                text: req.text,
+                waitTimeoutSeconds: req.waitTimeoutSeconds,
+                signal: controller.signal,
+                onAccepted: () => broadcast({ type: 'accepted', accountId: req.accountId, requestId })
+              })
           if (result.replyText) {
             broadcast({
               type: 'stream',

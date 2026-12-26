@@ -427,12 +427,13 @@ export function refusesRoomFrame(platform: PlatformId): boolean {
 }
 
 /**
- * Orca bots message a single personal Home chat via the CLI; injecting room
- * transcripts and `[TOOL]` instructions there would pollute the owner's Home
- * conversation, so Orca stays 1-1 only in this slice.
+ * Orca bots message a dedicated per-room chat via the CLI (`ensureRoomChat`
+ * creates one and Home is never resolved for room traffic), so they can join
+ * rooms like any other platform. Today's adapter has no session/conversation
+ * model a room turn could target, so it stays 1-1 only.
  */
 export function supportsCollabRooms(platform: PlatformId): boolean {
-  return platform !== 'orca' && platform !== 'today'
+  return platform !== 'today'
 }
 
 /** Deterministic revision key for the room's current human brief. */

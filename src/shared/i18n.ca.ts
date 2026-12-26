@@ -1589,7 +1589,7 @@ export const CA: Record<string, string> = {
   "Orca bot name": "Nom del bot d'Orca",
   "Orca bot via local CLI": "Bot d'Orca mitjançant CLI local",
   "Orca bots": "Bots d'Orca",
-  "Orca bots are not supported in collaboration rooms yet (to keep room prompts out of their Home chat).": "Els bots d'Orca encara no són compatibles amb les sales de col·laboració (per a evitar que les instruccions de la sala apareguin en el seu xat principal).",
+  "Today bots are not supported in collaboration rooms yet.": "Els bots de Today encara no són compatibles amb les sales de col·laboració.",
   "Orca bots reached through the local orca CLI, on this computer or a paired host. No credentials are stored; approvals stay in the Orca app.": "Bots d'Orca accessibles mitjançant la CLI local d'orca, en aquest ordinador o en un amfitrió vinculat. No es desen credencials; les aprovacions romanen a l'aplicació d'Orca.",
   "Orca bots via the local orca CLI · chat with bots on this or a paired host": "Bots d'Orca mitjançant la CLI local d'orca · xateja amb bots en aquest ordinador o en un amfitrió vinculat",
   "Orca message text is required": "El text del missatge d'Orca és obligatori",

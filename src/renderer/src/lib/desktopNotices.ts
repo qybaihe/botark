@@ -448,7 +448,7 @@ export const desktopNotices: Record<string, string> = {
   "配置 Orca 连接": "Connect Orca",
   "已停止 Orca 运行": "Orca run stopped",
   "未能确认停止 Orca 运行": "Could not confirm that the Orca run stopped",
-  "Orca Bot 暂不支持加入协作群聊（避免向其 Home 会话注入群聊指令）": "Orca bots are not supported in collaboration rooms yet (to keep room prompts out of their Home chat).",
+  "Today Bot 暂不支持加入协作群聊": "Today bots are not supported in collaboration rooms yet.",
   "本机 orca CLI（JSON）连接 Orca 运行时 / 配对主机": "Local orca CLI (JSON) to the Orca runtime / paired host",
   "BotArk 不保存任何凭据；认证由用户本机 Orca 登录态与 CLI 托管": "No credentials stored in BotArk; authentication stays with the user's Orca login and CLI",
   "{0}不能为空": "{0} is required",

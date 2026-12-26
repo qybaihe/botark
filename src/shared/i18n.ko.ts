@@ -1505,7 +1505,7 @@ export const KO: Record<string, string> = {
   "Orca bot name": "Orca 봇 이름",
   "Orca bot via local CLI": "로컬 CLI를 통한 Orca 봇",
   "Orca bots": "Orca 봇",
-  "Orca bots are not supported in collaboration rooms yet (to keep room prompts out of their Home chat).": "Orca 봇은 아직 협업 대화방에서 지원되지 않아요(대화방 프롬프트가 Home 채팅에 들어가지 않도록).",
+  "Today bots are not supported in collaboration rooms yet.": "Today 봇은 아직 협업 대화방에서 지원되지 않아요.",
   "Orca bots reached through the local orca CLI, on this computer or a paired host. No credentials are stored; approvals stay in the Orca app.": "로컬 orca CLI로 이 컴퓨터나 페어링된 호스트의 Orca 봇에 연결해요. 자격 증명은 저장되지 않아요. 승인은 Orca 앱에 남아요.",
   "Orca bots via the local orca CLI · chat with bots on this or a paired host": "로컬 orca CLI를 통한 Orca 봇 · 이 컴퓨터나 페어링된 호스트의 봇과 채팅",
   "Orca message text is required": "Orca 메시지 텍스트가 필요해요",

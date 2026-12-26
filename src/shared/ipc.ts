@@ -1529,8 +1529,21 @@ export type OrcaRpcRequest =
       text: string
       /** Seconds to wait for the turn via `orca agent wait` (CLI caps at 600). */
       waitTimeoutSeconds?: number
+      /**
+       * Collaboration-room send: `chatId` names the member's dedicated room
+       * chat and is strictly validated (open, non-Home) before sending —
+       * Home is never resolved for room traffic.
+       */
+      roomChat?: boolean
+      chatId?: string
     }
   | { accountId: string; op: 'stopRun'; requestId?: string }
+  | {
+      accountId: string
+      op: 'ensureRoomChat'
+      /** Existing dedicated chat id to validate/repair; absent = create one. */
+      chatId?: string
+    }
 
 export type OrcaRpcResponse =
   | { ok: true; data: unknown }

@@ -691,6 +691,54 @@ export class OrcaCliClient {
     return parseOrcaStatus(value)
   }
 
+  /**
+   * Resolve the dedicated collaboration-room chat for a bot — never Home.
+   *
+   * With `chatId` given, the chat list is re-validated: the chat must still
+   * exist, be open, and NOT be the owner's Home chat (a stale or closed room
+   * chat is replaced with a fresh dedicated one). Without `chatId`, a new
+   * dedicated chat is created via `orca orchestration send --to bot:<name>
+   * --chat new --type handoff` (the documented way to open a bot chat), then
+   * the newest open non-Home chat is returned. Home chats are filtered out in
+   * every branch, so room traffic can never land in the owner's Home chat.
+   */
+  async ensureRoomChat(botName: string, chatId?: string, signal?: AbortSignal): Promise<string> {
+    const safeBotName = assertSafeOrcaArg(botName, 'Orca Bot 名称')
+    if (chatId) {
+      const safeChatId = assertSafeOrcaArg(chatId.replace(/^orca_session_id:/, ''), 'Orca 会话 ID')
+      const chats = await this.listChats(safeBotName, signal)
+      const chat = chats.find((c) => c.id === safeChatId && !c.closed && c.home !== true)
+      if (chat) return chat.id
+    }
+    const inviteSubject = 'BotArk collaboration room'
+    const inviteBody =
+      'This chat is the dedicated channel for a BotArk collaboration room. ' +
+      'Room messages from BotArk will arrive here; keep replies in this chat.'
+    await this.runJson(
+      [
+        'orchestration', 'send',
+        '--to', `bot:${safeBotName}`,
+        '--chat', 'new',
+        '--type', 'handoff',
+        '--subject', inviteSubject,
+        '--body', inviteBody
+      ],
+      { signal, timeoutMs: 60_000 }
+    )
+    const chats = await this.listChats(safeBotName, signal)
+    const byRecency = (a: OrcaChatInfo, b: OrcaChatInfo): number => {
+      const ta = typeof a.updatedAt === 'number' ? a.updatedAt : Date.parse(String(a.updatedAt ?? '')) || 0
+      const tb = typeof b.updatedAt === 'number' ? b.updatedAt : Date.parse(String(b.updatedAt ?? '')) || 0
+      return tb - ta
+    }
+    const dedicated = chats.filter((c) => !c.closed && c.home !== true).sort(byRecency)
+    const chat = dedicated[0]
+    if (!chat) {
+      throw new OrcaCliError('no-chat', `无法为 Orca Bot「${botName}」创建专用协作会话，请稍后重试。`)
+    }
+    return chat.id
+  }
+
   async listBots(signal?: AbortSignal): Promise<OrcaBotInfo[]> {
     const { value } = await this.runJson(['bot', 'list'], { signal })
     return parseOrcaBotList(value)
@@ -756,6 +804,23 @@ export class OrcaCliClient {
   }
 
   /**
+   * Send a message into one specific chat (by chat id / session id) and wait
+   * for the turn to finish. Collaboration rooms use this with the member's
+   * dedicated room chat; Home resolution never happens on this path.
+   * `onAccepted` fires as soon as `agent send` reports acceptance.
+   */
+  async sendToChat(args: {
+    chatId: string
+    text: string
+    waitTimeoutSeconds?: number
+    signal?: AbortSignal
+    onAccepted?: (requestId?: string) => void
+  }): Promise<OrcaSendResult> {
+    const chatId = assertSafeOrcaArg(args.chatId.replace(/^orca_session_id:/, ''), 'Orca 会话 ID')
+    return this.sendToSessionTarget(chatId, args)
+  }
+
+  /**
    * Send a message to a bot chat and wait for the turn to finish.
    * `onAccepted` fires as soon as `agent send` reports acceptance — after
    * that point a failure is a missing reply, never "not sent".
@@ -780,6 +845,23 @@ export class OrcaCliClient {
     const rawSession = args.sessionId?.replace(/^orca_session_id:/, '').trim()
     if (rawSession) assertSafeOrcaArg(rawSession, 'Orca 会话 ID')
     const sessionId = rawSession || (await this.resolveBotSession(args.botName, args.signal))
+    return this.sendToSessionTarget(sessionId, args)
+  }
+
+  /**
+   * Shared send / wait / read-back core for `sendAndWait` (1-1 Home chats)
+   * and `sendToChat` (dedicated room chats). `sessionId` is the resolved
+   * `orca_session_id:` target, already validated by the caller.
+   */
+  private async sendToSessionTarget(
+    sessionId: string,
+    args: {
+      text: string
+      waitTimeoutSeconds?: number
+      signal?: AbortSignal
+      onAccepted?: (requestId?: string) => void
+    }
+  ): Promise<OrcaSendResult> {
     const target = `orca_session_id:${sessionId}`
     // Baseline transcript snapshot before sending, so read-back only accepts
     // an assistant entry appended during this turn (even if identical to an
