@@ -678,6 +678,7 @@ async function startConnectorInternal(
 
   const failStart = (error: string, status?: DispatchTailscaleStatusView): Promise<DispatchMcpStateView> => {
     lastRuntimeError = error
+    emitConnectorState(Boolean(active))
     return withTailscaleStatus({ error, ...(status ? { status } : {}) })
   }
 
@@ -914,6 +915,7 @@ async function startConnectorInternal(
     ...(candidateEnvTokenHash ? { envTokenHash: candidateEnvTokenHash, envTokenCreatedAtMs: Date.now() } : {})
   }
   active = connector
+  emitConnectorState(true)
   tunnel?.once('exit', () => {
     if (active === connector) void stopDispatchConnector()
   })
@@ -944,6 +946,7 @@ function launchConnectorStart(
       const msg = error instanceof Error ? error.message : String(error)
       options.onError?.(msg)
       lastRuntimeError = msg
+      emitConnectorState(Boolean(active))
       return stateView({ error: msg })
     })
     .finally(() => {
@@ -986,12 +989,28 @@ export async function maybeStartDispatchConnectorFromEnv(
   })
 }
 
+let connectorStateListener: ((running: boolean) => void) | null = null
+
+/** Additive read-only observer for background tray status (#324); never alters connector lifecycle. */
+export function setDispatchConnectorStateListener(listener: ((running: boolean) => void) | null): void {
+  connectorStateListener = listener
+}
+
+function emitConnectorState(running: boolean): void {
+  try {
+    connectorStateListener?.(running)
+  } catch {
+    /* status observers must never break connector start/stop */
+  }
+}
+
 export async function stopDispatchConnector(opts: { awaitPending?: boolean } = {}): Promise<void> {
   stopGeneration += 1
   lastRuntimeError = undefined
   const inflight = pendingStart
   const connector = active
   active = undefined
+  emitConnectorState(false)
   approvals?.cancelAll()
   miniAppService?.stopAll()
   if (inflight) {

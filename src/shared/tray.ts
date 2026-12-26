@@ -7,7 +7,7 @@ export const TRAY_DECISION_INBOX_READY_CHANNEL = 'botark:tray:decision-inbox-rea
 export const TRAY_PREFS_VERSION = 1 as const
 export const TRAY_DECISION_BADGE_MAX = 999
 
-export type LaunchAtLoginUnsupportedReason = 'linux' | 'unsupported-platform' | 'unpackaged' | 'error'
+export type LaunchAtLoginUnsupportedReason = 'linux' | 'unsupported-platform' | 'unpackaged' | 'portable'
 
 /**
  * Persisted background-residence preferences (`tray.json`, mode `0600`).
@@ -39,6 +39,8 @@ export interface TrayStateView {
   launchAtLogin: boolean
   launchAtLoginSupported: boolean
   launchAtLoginUnsupportedReason?: LaunchAtLoginUnsupportedReason
+  /** macOS 13+ registered the login item but the user still must approve it in System Settings. */
+  launchAtLoginRequiresApproval?: boolean
   startMinimizedToTray: boolean
   hideDockIconInTray: boolean
   windowHiddenToTray: boolean

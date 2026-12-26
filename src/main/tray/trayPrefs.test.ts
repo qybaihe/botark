@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { LoginItemReadSettings, LoginItemWriteSettings } from './trayLogic'
+import type { LoginItemQueryOptions, LoginItemReadSettings, LoginItemWriteSettings } from './trayLogic'
 import { loadTrayPreferences, saveTrayPreferences, TrayPreferencesStore } from './trayPrefs'
 import { defaultTrayPreferences } from '@shared/tray'
 
@@ -74,6 +74,8 @@ describe('TrayPreferencesStore', () => {
     platform?: NodeJS.Platform
     isPackaged?: boolean
     os?: LoginItemReadSettings
+    env?: Record<string, string | undefined>
+    onQuery?: (query: LoginItemQueryOptions | undefined) => void
     setLogin?: (settings: LoginItemWriteSettings) => void
   } = {}) {
     const writes: LoginItemWriteSettings[] = []
@@ -83,7 +85,11 @@ describe('TrayPreferencesStore', () => {
       platform: opts.platform ?? 'darwin',
       isPackaged: opts.isPackaged ?? true,
       execPath: '/Applications/BotArk.app/Contents/MacOS/BotArk',
-      getLoginItemSettings: () => osState,
+      ...(opts.env ? { env: opts.env } : {}),
+      getLoginItemSettings: (query) => {
+        opts.onQuery?.(query)
+        return osState
+      },
       setLoginItemSettings:
         opts.setLogin ??
         ((settings) => {
@@ -175,15 +181,103 @@ describe('TrayPreferencesStore', () => {
     expect(setLogin).not.toHaveBeenCalled()
   })
 
-  it('surfaces OS errors without crashing and marks the reason as error', () => {
+  it('does not persist launchAtLogin when the OS login-item write throws (#324 review)', () => {
+    let shouldThrow = true
     const { store } = createStore({
+      platform: 'win32',
       setLogin: () => {
-        throw new Error('registry denied')
+        if (shouldThrow) throw new Error('registry denied')
       }
     })
-    const view = store.setLaunchAtLogin(true)
-    expect(view.error).toBe('registry denied')
-    expect(view.state.launchAtLoginUnsupportedReason).toBe('error')
+    const failed = store.setLaunchAtLogin(true)
+    expect(failed.error).toBe('registry denied')
+    expect(failed.state.launchAtLogin).toBe(false)
+    expect(failed.state.launchAtLoginUnsupportedReason).toBeUndefined()
+    // Nothing was written to disk, so a reload still reflects the real OS state (off).
+    expect(readdirSync(dir)).toEqual([])
+
+    // Once the OS accepts the write, the preference persists as enabled.
+    shouldThrow = false
+    expect(store.setLaunchAtLogin(true).state.launchAtLogin).toBe(true)
+    expect(JSON.parse(readFileSync(file, 'utf8')).launchAtLogin).toBe(true)
+
+    // A failing disable keeps the stored enabled value instead of falsely persisting false.
+    shouldThrow = true
+    const failedOff = store.setLaunchAtLogin(false)
+    expect(failedOff.error).toBe('registry denied')
+    expect(failedOff.state.launchAtLogin).toBe(true)
+    expect(JSON.parse(readFileSync(file, 'utf8')).launchAtLogin).toBe(true)
+
+    // Same rule for the start-minimized sub-option while launch-at-login is enabled.
+    const failedMin = store.setStartMinimizedToTray(true)
+    expect(failedMin.error).toBe('registry denied')
+    expect(failedMin.state.startMinimizedToTray).toBe(false)
+    expect(JSON.parse(readFileSync(file, 'utf8')).startMinimizedToTray).toBe(false)
+  })
+
+  it('surfaces macOS requires-approval status so Settings can prompt the user', () => {
+    const { store } = createStore({
+      platform: 'darwin',
+      os: { openAtLogin: true, status: 'requires-approval' }
+    })
+    expect(store.getState()).toMatchObject({
+      launchAtLogin: true,
+      launchAtLoginSupported: true,
+      launchAtLoginRequiresApproval: true
+    })
+
+    const { store: approved } = createStore({
+      platform: 'darwin',
+      os: { openAtLogin: true, status: 'enabled' }
+    })
+    expect(approved.getState().launchAtLoginRequiresApproval).toBeUndefined()
+  })
+
+  it('queries Windows login items with the registered --hidden args and trusts executableWillLaunchAtLogin', () => {
+    const queries: Array<LoginItemQueryOptions | undefined> = []
+    const { store } = createStore({
+      platform: 'win32',
+      os: { openAtLogin: false, executableWillLaunchAtLogin: true },
+      onQuery: (query) => queries.push(query)
+    })
+    // Registered with --hidden, so openAtLogin reads false under default args while the app IS registered.
+    expect(store.getState().launchAtLogin).toBe(true)
+    expect(queries[0]).toEqual({ path: '/Applications/BotArk.app/Contents/MacOS/BotArk', args: [] })
+
+    store.setStartMinimizedToTray(true)
+    expect(queries[queries.length - 1]).toEqual({
+      path: '/Applications/BotArk.app/Contents/MacOS/BotArk',
+      args: ['--hidden']
+    })
+  })
+
+  it('registers PORTABLE_EXECUTABLE_FILE on Windows Portable and disables launch-at-login when only the dir is known', () => {
+    const portable = createStore({
+      platform: 'win32',
+      env: {
+        PORTABLE_EXECUTABLE_DIR: 'D:\\Tools',
+        PORTABLE_EXECUTABLE_FILE: 'D:\\Tools\\BotArk-Portable.exe'
+      }
+    })
+    expect(portable.store.getState().launchAtLoginSupported).toBe(true)
+    portable.store.setLaunchAtLogin(true)
+    expect(portable.writes[0]).toEqual({
+      openAtLogin: true,
+      path: 'D:\\Tools\\BotArk-Portable.exe',
+      args: []
+    })
+
+    const dirOnly = createStore({
+      platform: 'win32',
+      env: { PORTABLE_EXECUTABLE_DIR: 'D:\\Tools' }
+    })
+    expect(dirOnly.store.getState()).toMatchObject({
+      launchAtLogin: false,
+      launchAtLoginSupported: false,
+      launchAtLoginUnsupportedReason: 'portable'
+    })
+    expect(dirOnly.store.setLaunchAtLogin(true).error).toContain('portable')
+    expect(dirOnly.writes).toEqual([])
   })
 
   it('broadcasts state changes when tray availability or window visibility changes', () => {

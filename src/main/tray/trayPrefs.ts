@@ -4,7 +4,6 @@ import {
   defaultTrayPreferences,
   normalizeTrayPreferences,
   toStoredTrayPreferences,
-  type LaunchAtLoginUnsupportedReason,
   type TrayPreferences,
   type TrayStateView,
   type TrayView
@@ -13,8 +12,13 @@ import { readJsonFile, writeJsonAtomic } from '../jsonFile'
 import {
   buildLoginItemSettings,
   getLaunchAtLoginSupport,
+  HIDDEN_LAUNCH_ARG,
   readOsOpenAtLogin,
   reconcileLaunchAtLogin,
+  resolveLoginItemExecPath,
+  type LaunchAtLoginSupport,
+  type LoginEnv,
+  type LoginItemQueryOptions,
   type LoginItemReadSettings,
   type LoginItemWriteSettings
 } from './trayLogic'
@@ -51,7 +55,8 @@ export interface TrayPreferencesStoreOptions {
   platform: NodeJS.Platform | string
   isPackaged: boolean
   execPath?: string
-  getLoginItemSettings?: () => LoginItemReadSettings | null | undefined
+  env?: LoginEnv
+  getLoginItemSettings?: (query?: LoginItemQueryOptions) => LoginItemReadSettings | null | undefined
   setLoginItemSettings?: (settings: LoginItemWriteSettings) => void
   onChange?: (state: TrayStateView) => void
 }
@@ -61,20 +66,21 @@ export class TrayPreferencesStore {
   private readonly platform: NodeJS.Platform | string
   private readonly isPackaged: boolean
   private readonly execPath?: string
-  private readonly readOsLogin?: () => LoginItemReadSettings | null | undefined
+  private readonly env?: LoginEnv
+  private readonly readOsLogin?: (query?: LoginItemQueryOptions) => LoginItemReadSettings | null | undefined
   private readonly writeOsLogin?: (settings: LoginItemWriteSettings) => void
   private readonly onChange?: (state: TrayStateView) => void
 
   private prefs: TrayPreferences
   private trayAvailable = false
   private windowHiddenToTray = false
-  private loginError: string | undefined
 
   constructor(options: TrayPreferencesStoreOptions) {
     this.filePath = options.filePath
     this.platform = options.platform
     this.isPackaged = options.isPackaged
     if (options.execPath !== undefined) this.execPath = options.execPath
+    if (options.env !== undefined) this.env = options.env
     this.readOsLogin = options.getLoginItemSettings
     this.writeOsLogin = options.setLoginItemSettings
     this.onChange = options.onChange
@@ -107,24 +113,22 @@ export class TrayPreferencesStore {
   }
 
   getState(): TrayStateView {
-    const support = getLaunchAtLoginSupport({ platform: this.platform, isPackaged: this.isPackaged })
-    const osOpenAtLogin = support.supported ? this.safeReadOsOpenAtLogin() : undefined
+    const support = this.loginSupport()
+    const osSettings = support.supported ? this.safeReadOsSettings() : undefined
     const launchAtLogin = reconcileLaunchAtLogin({
       stored: this.prefs.launchAtLogin,
       supported: support.supported,
-      osOpenAtLogin
+      osOpenAtLogin: readOsOpenAtLogin(osSettings, this.platform)
     })
-    const unsupportedReason: LaunchAtLoginUnsupportedReason | undefined = !support.supported
-      ? support.reason
-      : this.loginError
-        ? 'error'
-        : undefined
     return {
       trayAvailable: this.trayAvailable,
       minimizeToTrayOnClose: this.prefs.minimizeToTrayOnClose,
       launchAtLogin,
       launchAtLoginSupported: support.supported,
-      ...(unsupportedReason ? { launchAtLoginUnsupportedReason: unsupportedReason } : {}),
+      ...(support.reason ? { launchAtLoginUnsupportedReason: support.reason } : {}),
+      ...(support.supported && osSettings?.status === 'requires-approval'
+        ? { launchAtLoginRequiresApproval: true }
+        : {}),
       startMinimizedToTray: this.prefs.startMinimizedToTray,
       hideDockIconInTray: this.prefs.hideDockIconInTray,
       windowHiddenToTray: this.windowHiddenToTray,
@@ -153,30 +157,43 @@ export class TrayPreferencesStore {
   }
 
   setLaunchAtLogin(enabled: boolean): TrayView {
-    const support = getLaunchAtLoginSupport({ platform: this.platform, isPackaged: this.isPackaged })
+    const support = this.loginSupport()
     if (!support.supported) {
       return { state: this.getState(), error: `Launch at login is unsupported (${support.reason ?? 'unsupported'})` }
     }
     const next = enabled === true
     const error = this.applyOsLoginItem(next, this.prefs.startMinimizedToTray)
+    if (error) {
+      // Keep the previous preference untouched so the toggle reflects the real OS state.
+      return { state: this.getState(), error }
+    }
     this.prefs = { ...this.prefs, launchAtLogin: next }
     this.persist()
     this.emitChange()
-    return { state: this.getState(), ...(error ? { error } : {}) }
+    return { state: this.getState() }
   }
 
   setStartMinimizedToTray(enabled: boolean): TrayView {
     const next = enabled === true
     if (this.prefs.startMinimizedToTray === next) return { state: this.getState() }
-    this.prefs = { ...this.prefs, startMinimizedToTray: next }
-    this.persist()
+    const support = this.loginSupport()
     let error: string | undefined
-    const support = getLaunchAtLoginSupport({ platform: this.platform, isPackaged: this.isPackaged })
     if (support.supported && this.getState().launchAtLogin) {
       error = this.applyOsLoginItem(true, next)
+      if (error) return { state: this.getState(), error }
     }
+    this.prefs = { ...this.prefs, startMinimizedToTray: next }
+    this.persist()
     this.emitChange()
-    return { state: this.getState(), ...(error ? { error } : {}) }
+    return { state: this.getState() }
+  }
+
+  private loginSupport(): LaunchAtLoginSupport {
+    return getLaunchAtLoginSupport({
+      platform: this.platform,
+      isPackaged: this.isPackaged,
+      ...(this.env ? { env: this.env } : {})
+    })
   }
 
   private applyOsLoginItem(enabled: boolean, startMinimized: boolean): string | undefined {
@@ -185,27 +202,39 @@ export class TrayPreferencesStore {
       isPackaged: this.isPackaged,
       enabled,
       startMinimizedToTray: startMinimized,
-      ...(this.execPath ? { execPath: this.execPath } : {})
+      ...(this.execPath ? { execPath: this.execPath } : {}),
+      ...(this.env ? { env: this.env } : {})
     })
     if (!settings || typeof this.writeOsLogin !== 'function') {
-      this.loginError = 'Launch at login is unavailable'
-      return this.loginError
+      return 'Launch at login is unavailable'
     }
     try {
       this.writeOsLogin(settings)
-      this.loginError = undefined
       return undefined
     } catch (error) {
-      this.loginError = error instanceof Error ? error.message : String(error)
-      console.warn('[tray] setLoginItemSettings failed', this.loginError)
-      return this.loginError
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn('[tray] setLoginItemSettings failed', message)
+      return message
     }
   }
 
-  private safeReadOsOpenAtLogin(): boolean | undefined {
+  /** Query Windows with the same path/args we register so `openAtLogin` is accurate with `--hidden`. */
+  private safeReadOsSettings(): LoginItemReadSettings | undefined {
     if (typeof this.readOsLogin !== 'function') return undefined
     try {
-      return readOsOpenAtLogin(this.readOsLogin(), this.platform)
+      const path = resolveLoginItemExecPath({
+        platform: this.platform,
+        ...(this.execPath ? { execPath: this.execPath } : {}),
+        ...(this.env ? { env: this.env } : {})
+      })
+      const query: LoginItemQueryOptions | undefined =
+        this.platform === 'win32'
+          ? {
+              ...(path ? { path } : {}),
+              args: this.prefs.startMinimizedToTray ? [HIDDEN_LAUNCH_ARG] : []
+            }
+          : undefined
+      return this.readOsLogin(query) ?? undefined
     } catch {
       return undefined
     }

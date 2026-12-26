@@ -79,6 +79,22 @@ describe('TraySettingsCardView', () => {
       }
     })
     expect(dev).toContain('Launch at login is available in packaged builds of BotArk.')
+
+    const portable = render({
+      state: {
+        ...macState,
+        platform: 'win32',
+        launchAtLogin: false,
+        launchAtLoginSupported: false,
+        launchAtLoginUnsupportedReason: 'portable'
+      }
+    })
+    expect(portable).toContain('Launch at login is unavailable for this portable build')
+  })
+
+  it('prompts the user to approve BotArk in System Settings when macOS requires approval', () => {
+    const html = render({ state: { ...macState, launchAtLoginRequiresApproval: true } })
+    expect(html).toContain('Approve BotArk in System Settings › General › Login Items')
   })
 
   it('warns when the tray could not be created or the bridge is unavailable', () => {

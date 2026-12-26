@@ -1685,4 +1685,6 @@ export const ZH: Record<string, string> = {
   "Could not update the system login item setting.": "无法更新系统登录启动项设置。",
   "Launch at login is not available on this platform.": "当前平台不支持登录时自动启动。",
   "Tray settings are unavailable.": "托盘设置当前不可用。",
+  "Launch at login is unavailable for this portable build because its install path could not be determined.": "无法确定此便携版的安装路径，因此无法使用登录时自动启动。",
+  "Approve BotArk in System Settings › General › Login Items to finish enabling launch at login.": "请在“系统设置 › 通用 › 登录项”中允许 BotArk，以完成登录时自动启动设置。",
 }

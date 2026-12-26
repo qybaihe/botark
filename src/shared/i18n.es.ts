@@ -3184,4 +3184,6 @@ export const ES: Record<string, string> = {
   "Could not update the system login item setting.": "No se pudo actualizar el ajuste de inicio de sesión del sistema.",
   "Launch at login is not available on this platform.": "El inicio automático no está disponible en esta plataforma.",
   "Tray settings are unavailable.": "Los ajustes de la bandeja no están disponibles.",
+  "Launch at login is unavailable for this portable build because its install path could not be determined.": "El inicio automático no está disponible en esta versión portátil porque no se pudo determinar su ruta de instalación.",
+  "Approve BotArk in System Settings › General › Login Items to finish enabling launch at login.": "Aprueba BotArk en «Ajustes del Sistema › General › Elementos de inicio» para terminar de activar el inicio automático.",
 }

@@ -66,7 +66,7 @@ function setup(opts: {
   createTray?: () => TrayLike
   icon?: unknown
   login?: { openAtLogin?: boolean; wasOpenedAtLogin?: boolean }
-  dock?: { show: () => Promise<void>; hide: () => void } | null
+  dock?: { show: () => Promise<void>; hide: () => void; isVisible?: () => boolean } | null
 } = {}) {
   const platform = opts.platform ?? 'win32'
   const prefs = new TrayPreferencesStore({
@@ -216,6 +216,37 @@ describe('DesktopTrayManager', () => {
     manager.destroy()
     expect(dock.show).toHaveBeenCalledTimes(2)
     expect(manager.isTrayAlive()).toBe(false)
+  })
+
+  it('only records dockHidden when app.dock.hide() actually hid the Dock icon', async () => {
+    let visible = true
+    let hideTakesEffect = false
+    const dock = {
+      show: vi.fn(async () => {
+        visible = true
+      }),
+      hide: vi.fn(() => {
+        // Electron: a second dock.hide() within ~1s is a no-op and leaves the Dock visible.
+        if (hideTakesEffect) visible = false
+      }),
+      isVisible: vi.fn(() => visible)
+    }
+    const { manager, prefs } = setup({ platform: 'darwin', dock })
+    manager.init()
+    prefs.setHideDockIconInTray(true)
+
+    manager.onWindowHiddenToTray()
+    expect(dock.hide).toHaveBeenCalledTimes(1)
+    expect(manager.isDockHidden()).toBe(false)
+    await manager.ensureDockVisible()
+    expect(dock.show).not.toHaveBeenCalled()
+
+    hideTakesEffect = true
+    manager.onWindowHiddenToTray()
+    expect(manager.isDockHidden()).toBe(true)
+    await manager.ensureDockVisible()
+    expect(dock.show).toHaveBeenCalledTimes(1)
+    expect(manager.isDockHidden()).toBe(false)
   })
 
   it('detects a login-item hidden start only when the tray is alive', () => {

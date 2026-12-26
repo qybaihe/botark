@@ -23,8 +23,8 @@ function unsupportedLoginCopy(reason: LaunchAtLoginUnsupportedReason | undefined
       return tr('Launch at login is not available on Linux yet. Add BotArk in your desktop startup applications instead.')
     case 'unpackaged':
       return tr('Launch at login is available in packaged builds of BotArk.')
-    case 'error':
-      return tr('Could not update the system login item setting.')
+    case 'portable':
+      return tr('Launch at login is unavailable for this portable build because its install path could not be determined.')
     default:
       return tr('Launch at login is not available on this platform.')
   }
@@ -122,6 +122,11 @@ export function TraySettingsCardView({
           {available && state && !loginSupported && (
             <p className="mt-1.5 text-[12px] text-ink-muted">
               {unsupportedLoginCopy(state.launchAtLoginUnsupportedReason, tr)}
+            </p>
+          )}
+          {available && state && loginSupported && state.launchAtLoginRequiresApproval && (
+            <p className="mt-1.5 text-[12px] text-status-attention-ink">
+              {tr('Approve BotArk in System Settings › General › Login Items to finish enabling launch at login.')}
             </p>
           )}
         </div>

@@ -31,6 +31,7 @@ export interface TrayLike {
 export interface TrayDockLike {
   show(): Promise<void> | void
   hide(): void
+  isVisible?(): boolean
 }
 
 export interface TrayManagerOptions {
@@ -230,7 +231,9 @@ export class DesktopTrayManager {
     ) {
       try {
         this.dock.hide()
-        this.dockHidden = true
+        // Electron documents that a second dock.hide() within ~1s is a no-op; only record a
+        // hidden Dock when the hide actually took effect so reveal logic stays accurate.
+        this.dockHidden = typeof this.dock.isVisible === 'function' ? !this.dock.isVisible() : true
       } catch {
         /* dock unavailable */
       }

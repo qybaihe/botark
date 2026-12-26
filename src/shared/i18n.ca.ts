@@ -3311,4 +3311,6 @@ export const CA: Record<string, string> = {
   "Could not update the system login item setting.": "No s'ha pogut actualitzar l'ajust de l'element d'inici de sessió del sistema.",
   "Launch at login is not available on this platform.": "L'inici automàtic no està disponible en aquesta plataforma.",
   "Tray settings are unavailable.": "Els ajustos de la safata no estan disponibles.",
+  "Launch at login is unavailable for this portable build because its install path could not be determined.": "L'inici automàtic no està disponible en aquesta versió portàtil perquè no s'ha pogut determinar el camí d'instal·lació.",
+  "Approve BotArk in System Settings › General › Login Items to finish enabling launch at login.": "Aprova BotArk a «Configuració del Sistema › General › Elements d'inici de sessió» per acabar d'activar l'inici automàtic.",
 }

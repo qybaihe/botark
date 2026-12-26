@@ -54,7 +54,7 @@ describe('E2E: system tray residence & launch-at-login bridge', () => {
   let tray: FakeTray
   let actions: { show: number; inbox: number; quit: number; inboxReady: number }
 
-  function boot(opts: { platform?: NodeJS.Platform; isPackaged?: boolean } = {}): {
+  function boot(opts: { platform?: NodeJS.Platform; isPackaged?: boolean; failLogin?: boolean } = {}): {
     manager: DesktopTrayManager
     prefs: TrayPreferencesStore
   } {
@@ -69,6 +69,7 @@ describe('E2E: system tray residence & launch-at-login bridge', () => {
       execPath: '/opt/BotArk/BotArk',
       getLoginItemSettings: () => ({ openAtLogin: false }),
       setLoginItemSettings: (settings) => {
+        if (opts.failLogin) throw new Error('OS denied login item')
         loginWrites.push(settings)
       },
       onChange: (state) => {
@@ -163,6 +164,14 @@ describe('E2E: system tray residence & launch-at-login bridge', () => {
       path: '/opt/BotArk/BotArk',
       args: ['--hidden']
     })
+  })
+
+  it('keeps launchAtLogin false when the OS login-item write fails', async () => {
+    boot({ platform: 'win32', isPackaged: true, failLogin: true })
+    const view = await request({ op: 'setLaunchAtLogin', enabled: true })
+    expect(view.error).toBe('OS denied login item')
+    expect(view.state.launchAtLogin).toBe(false)
+    expect((await request({ op: 'getState' })).state.launchAtLogin).toBe(false)
   })
 
   it('updates the tray menu from validated status reports and routes Open / Decision Inbox / Quit', async () => {

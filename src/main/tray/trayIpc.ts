@@ -10,7 +10,7 @@ import {
   type TrayView
 } from '@shared/tray'
 import { getTrayIcon } from './trayIcon'
-import type { LoginItemReadSettings, LoginItemWriteSettings } from './trayLogic'
+import type { LoginItemQueryOptions, LoginItemReadSettings, LoginItemWriteSettings } from './trayLogic'
 import { DesktopTrayManager, type TrayDockLike, type TrayLike } from './trayManager'
 import { defaultTrayPrefsPath, TrayPreferencesStore } from './trayPrefs'
 
@@ -147,10 +147,10 @@ function readElectronDock(): TrayDockLike | null {
   }
 }
 
-function readElectronLoginSettings(): LoginItemReadSettings | null {
+function readElectronLoginSettings(query?: LoginItemQueryOptions): LoginItemReadSettings | null {
   try {
     if (typeof app.getLoginItemSettings !== 'function') return null
-    return app.getLoginItemSettings() as LoginItemReadSettings
+    return app.getLoginItemSettings(query) as LoginItemReadSettings
   } catch {
     return null
   }
@@ -173,6 +173,7 @@ export function createDesktopTray(options: CreateDesktopTrayOptions): {
     platform: process.platform,
     isPackaged: app.isPackaged === true,
     execPath: process.execPath,
+    env: process.env,
     getLoginItemSettings: readElectronLoginSettings,
     setLoginItemSettings: writeElectronLoginSettings,
     onChange: () => {

@@ -7,6 +7,7 @@ import {
   parseLoginLaunchContext,
   readOsOpenAtLogin,
   reconcileLaunchAtLogin,
+  resolveLoginItemExecPath,
   shouldStartHidden
 } from './trayLogic'
 
@@ -76,23 +77,15 @@ describe('launch-at-login support and settings', () => {
     expect(getLaunchAtLoginSupport({ platform: 'win32', isPackaged: true })).toEqual({ supported: true })
   })
 
-  it('builds macOS openAsHidden and Windows --hidden login item settings', () => {
-    expect(
-      buildLoginItemSettings({
-        platform: 'darwin',
-        isPackaged: true,
-        enabled: true,
-        startMinimizedToTray: true
-      })
-    ).toEqual({ openAtLogin: true, openAsHidden: true })
-    expect(
-      buildLoginItemSettings({
-        platform: 'darwin',
-        isPackaged: true,
-        enabled: true,
-        startMinimizedToTray: false
-      })
-    ).toEqual({ openAtLogin: true, openAsHidden: false })
+  it('builds macOS and Windows --hidden login item settings without legacy openAsHidden', () => {
+    const macEnabled = buildLoginItemSettings({
+      platform: 'darwin',
+      isPackaged: true,
+      enabled: true,
+      startMinimizedToTray: true
+    })
+    expect(macEnabled).toEqual({ openAtLogin: true })
+    expect(macEnabled).not.toHaveProperty('openAsHidden')
     expect(
       buildLoginItemSettings({
         platform: 'darwin',
@@ -100,7 +93,7 @@ describe('launch-at-login support and settings', () => {
         enabled: false,
         startMinimizedToTray: true
       })
-    ).toEqual({ openAtLogin: false, openAsHidden: false })
+    ).toEqual({ openAtLogin: false })
 
     expect(
       buildLoginItemSettings({
@@ -134,6 +127,62 @@ describe('launch-at-login support and settings', () => {
       buildLoginItemSettings({ platform: 'win32', isPackaged: false, enabled: true, startMinimizedToTray: false })
     ).toBeNull()
   })
+
+  it('registers PORTABLE_EXECUTABLE_FILE instead of the ephemeral %TEMP% execPath on Windows Portable', () => {
+    const portableEnv = {
+      PORTABLE_EXECUTABLE_DIR: 'D:\\Tools',
+      PORTABLE_EXECUTABLE_FILE: 'D:\\Tools\\BotArk-Portable-0.27.0-x64.exe'
+    }
+    expect(
+      resolveLoginItemExecPath({
+        platform: 'win32',
+        execPath: 'C:\\Users\\me\\AppData\\Local\\Temp\\3Hf9\\BotArk.exe',
+        env: portableEnv
+      })
+    ).toBe('D:\\Tools\\BotArk-Portable-0.27.0-x64.exe')
+    expect(getLaunchAtLoginSupport({ platform: 'win32', isPackaged: true, env: portableEnv })).toEqual({
+      supported: true
+    })
+    expect(
+      buildLoginItemSettings({
+        platform: 'win32',
+        isPackaged: true,
+        enabled: true,
+        startMinimizedToTray: true,
+        execPath: 'C:\\Users\\me\\AppData\\Local\\Temp\\3Hf9\\BotArk.exe',
+        env: portableEnv
+      })
+    ).toEqual({
+      openAtLogin: true,
+      path: 'D:\\Tools\\BotArk-Portable-0.27.0-x64.exe',
+      args: [HIDDEN_LAUNCH_ARG]
+    })
+  })
+
+  it('reports launch-at-login unsupported when only PORTABLE_EXECUTABLE_DIR is set', () => {
+    const dirOnly = { PORTABLE_EXECUTABLE_DIR: 'D:\\Tools' }
+    expect(getLaunchAtLoginSupport({ platform: 'win32', isPackaged: true, env: dirOnly })).toEqual({
+      supported: false,
+      reason: 'portable'
+    })
+    expect(
+      resolveLoginItemExecPath({ platform: 'win32', execPath: 'C:\\Temp\\BotArk.exe', env: dirOnly })
+    ).toBeUndefined()
+    expect(
+      buildLoginItemSettings({
+        platform: 'win32',
+        isPackaged: true,
+        enabled: true,
+        startMinimizedToTray: false,
+        execPath: 'C:\\Temp\\BotArk.exe',
+        env: dirOnly
+      })
+    ).toBeNull()
+    // Non-Windows platforms ignore portable env vars.
+    expect(getLaunchAtLoginSupport({ platform: 'darwin', isPackaged: true, env: dirOnly })).toEqual({
+      supported: true
+    })
+  })
 })
 
 describe('login launch detection and start-hidden decision', () => {
@@ -149,13 +198,6 @@ describe('login launch detection and start-hidden decision', () => {
         platform: 'darwin',
         argv: ['BotArk'],
         loginItemSettings: { wasOpenedAtLogin: true }
-      })
-    ).toEqual({ launchedAtLogin: true, hiddenSignal: true })
-    expect(
-      parseLoginLaunchContext({
-        platform: 'darwin',
-        argv: ['BotArk'],
-        loginItemSettings: { wasOpenedAsHidden: true }
       })
     ).toEqual({ launchedAtLogin: true, hiddenSignal: true })
     expect(
@@ -210,9 +252,13 @@ describe('reconcileLaunchAtLogin', () => {
     expect(reconcileLaunchAtLogin({ stored: true, supported: false, osOpenAtLogin: true })).toBe(false)
   })
 
-  it('reads Windows executableWillLaunchAtLogin when openAtLogin is absent', () => {
+  it('prefers Windows executableWillLaunchAtLogin so a --hidden registration still reads as enabled', () => {
     expect(readOsOpenAtLogin({ executableWillLaunchAtLogin: true }, 'win32')).toBe(true)
-    expect(readOsOpenAtLogin({ openAtLogin: false, executableWillLaunchAtLogin: true }, 'win32')).toBe(false)
+    // openAtLogin is false when queried with mismatched args; executableWillLaunchAtLogin ignores args.
+    expect(readOsOpenAtLogin({ openAtLogin: false, executableWillLaunchAtLogin: true }, 'win32')).toBe(true)
+    expect(readOsOpenAtLogin({ openAtLogin: true, executableWillLaunchAtLogin: false }, 'win32')).toBe(false)
+    expect(readOsOpenAtLogin({ openAtLogin: true }, 'win32')).toBe(true)
+    expect(readOsOpenAtLogin({ openAtLogin: true, executableWillLaunchAtLogin: false }, 'darwin')).toBe(true)
     expect(readOsOpenAtLogin(null, 'darwin')).toBeUndefined()
   })
 })

@@ -3312,4 +3312,6 @@ export const KO: Record<string, string> = {
   "Could not update the system login item setting.": "시스템 로그인 항목 설정을 업데이트하지 못했어요.",
   "Launch at login is not available on this platform.": "이 플랫폼에서는 로그인 시 자동 시작을 사용할 수 없어요.",
   "Tray settings are unavailable.": "트레이 설정을 사용할 수 없어요.",
+  "Launch at login is unavailable for this portable build because its install path could not be determined.": "이 포터블 빌드는 설치 경로를 확인할 수 없어 로그인 시 자동 시작을 사용할 수 없어요.",
+  "Approve BotArk in System Settings › General › Login Items to finish enabling launch at login.": "로그인 시 자동 시작을 완료하려면 '시스템 설정 › 일반 › 로그인 항목'에서 BotArk을 허용해 주세요.",
 }

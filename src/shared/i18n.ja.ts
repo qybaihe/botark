@@ -3310,4 +3310,6 @@ export const JA: Record<string, string> = {
   "Could not update the system login item setting.": "システムのログイン項目の設定を更新できませんでした。",
   "Launch at login is not available on this platform.": "このプラットフォームではログイン時の自動起動を利用できません。",
   "Tray settings are unavailable.": "トレイ設定を利用できません。",
+  "Launch at login is unavailable for this portable build because its install path could not be determined.": "このポータブル版はインストール先のパスを特定できないため、ログイン時の自動起動を利用できません。",
+  "Approve BotArk in System Settings › General › Login Items to finish enabling launch at login.": "ログイン時の自動起動を有効にするには、「システム設定 › 一般 › ログイン項目」で BotArk を許可してください。",
 }
