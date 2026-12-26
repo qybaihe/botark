@@ -35,11 +35,13 @@ import { isDomainAllowed, normalizeDomainList, parseCredentialTargetUrl } from '
 import { CredentialVaultError, toCredentialError } from './errors'
 import {
   computeKdbxFileIdentity,
+  isKdbxSymbolicLink,
   kdbxIdentitiesMatch,
   KdbxVaultProvider,
   type KdbxFileIdentity
 } from './kdbxProvider'
 import {
+  assertXml10Field,
   KdbxWriteRollbackError,
   MAX_KDBX_WRITE_PASSWORD_BYTES,
   normalizeKdbxGroupPath,
@@ -110,8 +112,10 @@ interface UnlockedSession {
   dek?: Buffer
   /** Main-process-only KeePass composite key (wiped on lock/expiry/quit); never crosses IPC. */
   kdbxCompositeKey?: Buffer
-  /** On-disk `(mtimeMs, size, sha256)` captured at unlock / last verified write. */
+  /** On-disk `(realPath, dev, ino, mtimeMs, size, sha256)` captured at unlock / last verified write. */
   kdbxIdentity?: KdbxFileIdentity
+  /** Real name of the KeePass root group, used for Decision Inbox group paths. */
+  kdbxRootGroupName?: string
   entries: Map<string, DecryptedCredentialEntry>
   unlockedAtMs: number
   expiresAtMs?: number
@@ -312,6 +316,7 @@ export class CredentialBroker {
     session.kdbxCompositeKey?.fill(0)
     session.kdbxCompositeKey = undefined
     session.kdbxIdentity = undefined
+    session.kdbxRootGroupName = undefined
     zeroizeEntries(session.entries.values())
     session.entries.clear()
   }
@@ -363,7 +368,7 @@ export class CredentialBroker {
     provider: CredentialProviderKind,
     entries: DecryptedCredentialEntry[],
     dek?: Buffer,
-    kdbxContext?: { compositeKey: Buffer; identity: KdbxFileIdentity }
+    kdbxContext?: { compositeKey: Buffer; identity: KdbxFileIdentity; rootGroupName: string }
   ): void {
     if (this.session) this.clearSessionSecrets(this.session)
     const map = new Map<string, DecryptedCredentialEntry>()
@@ -385,7 +390,13 @@ export class CredentialBroker {
     this.session = {
       provider,
       ...(dek ? { dek } : {}),
-      ...(kdbxContext ? { kdbxCompositeKey: kdbxContext.compositeKey, kdbxIdentity: kdbxContext.identity } : {}),
+      ...(kdbxContext
+        ? {
+            kdbxCompositeKey: kdbxContext.compositeKey,
+            kdbxIdentity: kdbxContext.identity,
+            kdbxRootGroupName: kdbxContext.rootGroupName
+          }
+        : {}),
       entries: map,
       unlockedAtMs: this.now()
     }
@@ -600,11 +611,18 @@ export class CredentialBroker {
 
   async attachKdbxKeyFile(keyFilePath: string): Promise<CredentialOperationResult> {
     return this.withOperation(async () => {
-      const epoch = this.advanceEpoch()
+      this.requireMutable()
       const existing = this.kdbxProvider.getConfigForMainProcess()
       if (!existing) {
         throw new CredentialVaultError('kdbx_not_configured', 'Choose a KeePass .kdbx database first.')
       }
+      const normalizedKeyFile = typeof keyFilePath === 'string' && keyFilePath.trim() ? keyFilePath.trim() : undefined
+      // Changing the key file invalidates the unlocked composite key and the write opt-in:
+      // lock (wiping secrets + revoking pending approvals) and require a fresh unlock.
+      if (existing.keyFilePath !== normalizedKeyFile && this.session?.provider === 'kdbx') {
+        this.lock('provider_switch')
+      }
+      const epoch = this.advanceEpoch()
       await this.kdbxProvider.configure({ databasePath: existing.databasePath, keyFilePath })
       this.requireEpoch(epoch)
       this.audit.record({ action: 'provider_configure', provider: 'kdbx', decision: 'ok' })
@@ -644,7 +662,8 @@ export class CredentialBroker {
         this.savePolicies()
         this.activateSession('kdbx', entries, undefined, {
           compositeKey,
-          identity: unlocked.identity
+          identity: unlocked.identity,
+          rootGroupName: unlocked.rootGroupName
         })
         committed = true
         this.audit.record({ action: 'unlock', provider: 'kdbx', decision: 'ok' })
@@ -670,6 +689,12 @@ export class CredentialBroker {
         const session = this.requireSession('kdbx')
         if (!session.kdbxCompositeKey || !session.kdbxIdentity) {
           throw new CredentialVaultError('vault_locked', 'Unlock the KeePass database again before enabling writes.')
+        }
+        if (session.kdbxIdentity.isSymbolicLink || isKdbxSymbolicLink(session.kdbxIdentity.databasePath)) {
+          throw new CredentialVaultError(
+            'kdbx_conflict',
+            'Refusing to enable writes for a KeePass database path that is a symbolic link. Select the real .kdbx file instead.'
+          )
         }
         const current = computeKdbxFileIdentity(session.kdbxIdentity.databasePath)
         if (!kdbxIdentitiesMatch(current, session.kdbxIdentity)) {
@@ -1148,17 +1173,20 @@ export class CredentialBroker {
           throw new CredentialVaultError('invalid_request', 'A KeePass entry title (1-160 characters) is required.')
         }
         title = request.title.trim()
+        assertXml10Field(title, 'Title')
       }
       if (request.username !== undefined) {
         if (typeof request.username !== 'string' || request.username.length > 320) {
           throw new CredentialVaultError('invalid_request', 'KeePass username must be at most 320 characters.')
         }
+        assertXml10Field(request.username, 'UserName')
         username = request.username
       }
       if (request.url !== undefined) {
         if (typeof request.url !== 'string') {
           throw new CredentialVaultError('invalid_url', 'A valid HTTPS login URL is required.')
         }
+        assertXml10Field(request.url, 'URL')
         const trimmed = request.url.trim()
         if (trimmed) {
           parseCredentialTargetUrl(trimmed)
@@ -1215,6 +1243,12 @@ export class CredentialBroker {
 
     const identity = session.kdbxIdentity!
     try {
+      if (identity.isSymbolicLink || isKdbxSymbolicLink(identity.databasePath)) {
+        throw new CredentialVaultError(
+          'kdbx_conflict',
+          'Refusing to write to a KeePass database path that is a symbolic link. Select the real .kdbx file instead.'
+        )
+      }
       const current = computeKdbxFileIdentity(identity.databasePath)
       if (!kdbxIdentitiesMatch(current, identity)) {
         throw new CredentialVaultError(
@@ -1246,7 +1280,10 @@ export class CredentialBroker {
             ...(passwordBuf ? (['Password'] as const) : []),
             ...(url !== undefined ? (['URL'] as const) : [])
           ]
-    const displayGroup = groupPath || 'Root'
+    const rootName = session.kdbxRootGroupName || 'Root'
+    const requestedSegments = groupPath ? groupPath.split('/') : []
+    const relativeSegments = requestedSegments[0] === rootName ? requestedSegments.slice(1) : requestedSegments
+    const displayGroup = [rootName, ...relativeSegments].join('/')
     const withMeta = { ...auditMeta, ...(targetOrigin ? { targetOrigin } : {}) }
     const nonce = randomUUID()
 

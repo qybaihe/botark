@@ -201,6 +201,20 @@ describe('credentialDecisionSource', () => {
     expect(updateItem.title).toContain('overwrite')
     expect(updateItem.detail).toContain('Overwrite existing entry')
 
+    // Metadata-only update (password unchanged): no masked password row or password copy.
+    const metaOnly = mapCredentialApprovalToDecision(
+      {
+        ...createCard,
+        id: 'credential:kdbx_write_3',
+        entryId: 'kdbx:1111',
+        kdbxWrite: { ...createCard.kdbxWrite!, mode: 'update', changedFields: ['UserName', 'URL'], passwordChanged: false }
+      },
+      NOW
+    )
+    expect(metaOnly.detail).not.toContain(CREDENTIAL_PASSWORD_MASK)
+    expect(metaOnly.detail).not.toContain('Password is written directly')
+    expect(metaOnly.detail).toContain('Overwrite existing entry')
+
     const locales: Locale[] = ['zh', 'en', 'ja', 'es', 'ko', 'ca']
     const englishTitle = item.title
     const englishDetail = item.detail

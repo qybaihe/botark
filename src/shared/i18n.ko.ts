@@ -2814,6 +2814,7 @@ export const KO: Record<string, string> = {
   "KeePass database: {file}": "KeePass 데이터베이스: {file}",
   "KeePass write": "KeePass 쓰기",
   "Off by default. When on, bots can request to add or update entries; you approve every write in Decision Inbox. BotArk backs up the file and verifies each write before saving.": "기본적으로 꺼져 있어요. 켜면 봇이 항목 추가나 업데이트를 요청할 수 있고, 모든 쓰기는 결정 받은편지함에서 직접 승인해요. BotArk은 저장 전에 파일을 백업하고 각 쓰기를 검증해요.",
+  "Open a local KDBX4 database (AES-KDF or Argon2d/Argon2id; AES-256 or ChaCha20). Approved writes are enabled for this database; every write requires your approval and creates a backup first.": "로컬 KDBX4 데이터베이스(AES-KDF 또는 Argon2d/Argon2id, AES-256 또는 ChaCha20)를 열어요. 이 데이터베이스에는 승인된 쓰기가 켜져 있어요. 모든 쓰기에는 직접 승인이 필요하며 먼저 백업을 만들어요.",
   "Password is written directly to your KeePass database and is never shown here or sent back to the bot.": "비밀번호는 KeePass 데이터베이스에 직접 기록되며, 여기에 표시되거나 봇에 다시 전송되지 않아요.",
   "Rolled back": "롤백됨",
   "Title: {title}": "제목: {title}",

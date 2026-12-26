@@ -2686,6 +2686,7 @@ export const ES: Record<string, string> = {
   "KeePass database: {file}": "Base de datos de KeePass: {file}",
   "KeePass write": "Escritura en KeePass",
   "Off by default. When on, bots can request to add or update entries; you approve every write in Decision Inbox. BotArk backs up the file and verifies each write before saving.": "Desactivado de forma predeterminada. Si lo activas, los bots podrán solicitar añadir o actualizar entradas; tú apruebas cada escritura en la Bandeja de decisiones. BotArk hace una copia de seguridad del archivo y verifica cada escritura antes de guardarla.",
+  "Open a local KDBX4 database (AES-KDF or Argon2d/Argon2id; AES-256 or ChaCha20). Approved writes are enabled for this database; every write requires your approval and creates a backup first.": "Abre una base de datos local KDBX4 (AES-KDF o Argon2d/Argon2id; AES-256 o ChaCha20). Las escrituras aprobadas están activadas para esta base de datos; cada escritura requiere tu aprobación y primero crea una copia de seguridad.",
   "Password is written directly to your KeePass database and is never shown here or sent back to the bot.": "La contraseña se escribe directamente en tu base de datos de KeePass y nunca se muestra aquí ni se devuelve al bot.",
   "Rolled back": "Revertido",
   "Title: {title}": "Título: {title}",

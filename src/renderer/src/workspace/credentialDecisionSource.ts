@@ -71,8 +71,12 @@ export function mapCredentialApprovalToDecision(
       tr('Username: {username}', { username: card.username || '—' }),
       ...(write.url ? [tr('URL: {url}', { url: write.url })] : []),
       tr('Fields changed: {fields}', { fields: fields || '—' }),
-      tr('Password: {masked}', { masked: CREDENTIAL_PASSWORD_MASK }),
-      tr('Password is written directly to your KeePass database and is never shown here or sent back to the bot.')
+      ...(write.passwordChanged
+        ? [
+            tr('Password: {masked}', { masked: CREDENTIAL_PASSWORD_MASK }),
+            tr('Password is written directly to your KeePass database and is never shown here or sent back to the bot.')
+          ]
+        : [])
     ]
     const status = isDecisionExpired({ status: 'pending', expiresAt: card.expiresAtMs }, now) ? 'expired' : 'pending'
     return {

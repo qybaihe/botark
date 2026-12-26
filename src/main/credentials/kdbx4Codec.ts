@@ -73,6 +73,8 @@ export interface DecryptedKdbx4Document {
   innerKeyLength: number
   /** True when the payload XML contained comments, which a re-serialization would drop. */
   hasXmlComments: boolean
+  /** True when the payload XML contained processing instructions other than the leading `<?xml ...?>` declaration. */
+  hasXmlProcessingInstructions: boolean
   root: KdbxXmlElement
   protectedValues: Map<KdbxXmlElement, Buffer>
   compositeKey: Buffer
@@ -647,6 +649,8 @@ export async function decryptKdbx4Document(
     xmlBytes = payloadPlain.subarray(innerOffset)
     const xmlText = xmlBytes.toString('utf8')
     const hasXmlComments = xmlText.includes('<!--')
+    // The leading XML declaration is re-emitted on write; any other `<?...?>` would be dropped.
+    const hasXmlProcessingInstructions = xmlText.replace(/^\uFEFF?\s*<\?xml\b[^?]*\?>/, '').includes('<?')
     xmlBytes.fill(0)
     payloadPlain.fill(0)
     xmlBytes = undefined
@@ -690,6 +694,7 @@ export async function decryptKdbx4Document(
       innerStreamId,
       innerKeyLength,
       hasXmlComments,
+      hasXmlProcessingInstructions,
       root,
       protectedValues,
       compositeKey: ownedCompositeKey,

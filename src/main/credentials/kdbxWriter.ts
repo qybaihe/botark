@@ -3,6 +3,7 @@ import {
   chmodSync,
   closeSync,
   fsyncSync,
+  lstatSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -31,7 +32,7 @@ import {
   readKdbxDatabaseFile,
   type KdbxFileIdentity
 } from './kdbxProvider'
-import { cloneKdbxXmlElement, firstChild, type KdbxXmlElement } from './kdbxXml'
+import { cloneKdbxXmlElement, findIllegalXml10CodePoint, firstChild, type KdbxXmlElement } from './kdbxXml'
 import { zeroizeEntries, type DecryptedCredentialEntry } from './localVaultProvider'
 
 export const KDBX_BACKUP_RETENTION = 5
@@ -95,6 +96,21 @@ function kdbxTimestamp(nowMs: number): string {
   return new Date(nowMs).toISOString().replace(/\.\d{3}Z$/, 'Z')
 }
 
+/**
+ * Rejects XML 1.0 illegal code points (C0 controls other than TAB/LF/CR, U+FFFE/U+FFFF,
+ * lone surrogates) so BotArk never writes a `.kdbx` that strict KeePassXC / KeePass 2.x
+ * XML parsers refuse to open.
+ */
+export function assertXml10Field(value: string, label: string): void {
+  const illegal = findIllegalXml10CodePoint(value)
+  if (illegal !== undefined) {
+    throw new CredentialVaultError(
+      'invalid_request',
+      `KeePass ${label} contains a character that is not allowed in XML (U+${illegal.toString(16).toUpperCase().padStart(4, '0')}).`
+    )
+  }
+}
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -104,10 +120,12 @@ export function normalizeKdbxGroupPath(raw: string | undefined): string[] {
   if (typeof raw !== 'string' || raw.length > MAX_KDBX_GROUP_PATH_CHARS || raw.includes('\0')) {
     throw new CredentialVaultError('invalid_request', 'KeePass group path is invalid.')
   }
-  return raw
+  const segments = raw
     .split('/')
     .map((segment) => segment.trim())
     .filter((segment) => segment.length > 0)
+  for (const segment of segments) assertXml10Field(segment, 'group path')
+  return segments
 }
 
 function groupName(group: KdbxXmlElement): string {
@@ -204,6 +222,7 @@ function readEntryString(
 }
 
 function setPlainString(entryEl: KdbxXmlElement, key: string, value: string, doc: DecryptedKdbx4Document): void {
+  assertXml10Field(value, key)
   const { stringEl, valueEl } = findStringValueEl(entryEl, key)
   if (stringEl && valueEl) {
     const previous = doc.protectedValues.get(valueEl)
@@ -319,10 +338,10 @@ export function applyKdbxEntryMutation(
   doc: DecryptedKdbx4Document,
   mutation: KdbxEntryMutation
 ): { entryUuidBytes: Buffer; plan: KdbxWritePlan; expectedEntryCount: number; expectedPassword: Buffer } {
-  if (doc.hasXmlComments) {
+  if (doc.hasXmlComments || doc.hasXmlProcessingInstructions) {
     throw new CredentialVaultError(
       'kdbx_unsupported',
-      'This KeePass database contains XML comments that BotArk cannot safely preserve; edit it in KeePassXC instead.'
+      'This KeePass database contains XML comments or processing instructions that BotArk cannot safely preserve; edit it in KeePassXC instead.'
     )
   }
   const beforeCount = countActiveEntries(doc)
@@ -450,13 +469,33 @@ function formatBackupStamp(nowMs: number): string {
   return `${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}-${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}-${iso.slice(20, 23)}`
 }
 
+/**
+ * Creates `filePath` exclusively (`wx`, `0600`), writes `data`, and fsyncs it. If writing or
+ * fsyncing fails after the file was created (e.g. ENOSPC), the partial file is unlinked so
+ * neither orphaned `.botark-tmp-*` files nor truncated `.botark-backup-*.kdbx` files remain.
+ */
 function writeExclusiveFile(filePath: string, data: Buffer): void {
   const fd = openSync(filePath, 'wx', 0o600)
+  let closed = false
   try {
     writeFileSync(fd, data)
     fsyncSync(fd)
-  } finally {
     closeSync(fd)
+    closed = true
+  } catch (error) {
+    if (!closed) {
+      try {
+        closeSync(fd)
+      } catch {
+        /* best effort */
+      }
+    }
+    try {
+      unlinkSync(filePath)
+    } catch {
+      /* best effort */
+    }
+    throw error
   }
   if (process.platform !== 'win32') {
     try {
@@ -563,7 +602,24 @@ function fsyncDirectory(dir: string): void {
   }
 }
 
+function assertNotSymlink(databasePath: string): void {
+  let isLink = false
+  try {
+    isLink = lstatSync(databasePath).isSymbolicLink()
+  } catch {
+    throw new CredentialVaultError('kdbx_not_configured', 'The selected KeePass database no longer exists.')
+  }
+  if (isLink) {
+    throw new CredentialVaultError(
+      'kdbx_conflict',
+      'Refusing to write to a KeePass database path that is a symbolic link. Select the real .kdbx file instead.'
+    )
+  }
+}
+
 function assertUnchangedOnDisk(databasePath: string, expected: KdbxFileIdentity): Buffer {
+  // Never rename over a symlink (which would replace the link and leave the real target untouched).
+  assertNotSymlink(databasePath)
   const bytes = readKdbxDatabaseFile(databasePath)
   let current: KdbxFileIdentity
   try {

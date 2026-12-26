@@ -2812,6 +2812,7 @@ export const JA: Record<string, string> = {
   "KeePass database: {file}": "KeePass データベース：{file}",
   "KeePass write": "KeePass への書き込み",
   "Off by default. When on, bots can request to add or update entries; you approve every write in Decision Inbox. BotArk backs up the file and verifies each write before saving.": "既定ではオフです。オンにすると、Bot がエントリの追加や更新をリクエストでき、すべての書き込みは Decision Inbox であなたが承認します。BotArk は保存前にファイルをバックアップし、各書き込みを検証します。",
+  "Open a local KDBX4 database (AES-KDF or Argon2d/Argon2id; AES-256 or ChaCha20). Approved writes are enabled for this database; every write requires your approval and creates a backup first.": "ローカルの KDBX4 データベース（AES-KDF または Argon2d/Argon2id、AES-256 または ChaCha20）を開きます。このデータベースでは承認付き書き込みが有効です。すべての書き込みにはあなたの承認が必要で、事前にバックアップを作成します。",
   "Password is written directly to your KeePass database and is never shown here or sent back to the bot.": "パスワードは KeePass データベースに直接書き込まれ、ここに表示されたり Bot に返されたりすることはありません。",
   "Rolled back": "ロールバック済み",
   "Title: {title}": "タイトル：{title}",

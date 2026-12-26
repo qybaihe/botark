@@ -555,6 +555,7 @@ describe('CredentialVaultSettingsPanel', () => {
 
     expect(container.textContent).toContain('Allow approved writes to this database')
     expect(container.textContent).toContain('KeePass .kdbx (read-only)')
+    expect(container.textContent).toContain('your .kdbx file is never modified.')
     const lockedToggle = findInput(container, 'data-kdbx-writes-toggle')!
     expect(lockedToggle.disabled).toBe(true)
     expect(container.textContent).toContain('Unlock this KeePass database to change write access.')
@@ -571,6 +572,8 @@ describe('CredentialVaultSettingsPanel', () => {
     })
     expect(requests).toContainEqual({ op: 'setKdbxWritesEnabled', enabled: true })
     expect(container.textContent).not.toContain('KeePass .kdbx (read-only)')
+    expect(container.textContent).not.toContain('your .kdbx file is never modified.')
+    expect(container.textContent).toContain('Approved writes are enabled for this database')
     expect(container.textContent).not.toContain('KdbxUiMaster!456')
 
     expect(container.textContent).toContain('KeePass write')

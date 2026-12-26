@@ -9,6 +9,36 @@ const MAX_XML_DEPTH = 64
 const MAX_XML_NODES = 200_000
 const NAME_CHAR = /[A-Za-z0-9_.:-]/
 
+/**
+ * XML 1.0 (Fifth Edition) `Char` production:
+ * `#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]`.
+ * Excludes C0 controls other than TAB/LF/CR, `#xFFFE`/`#xFFFF`, and lone surrogates,
+ * all of which strict parsers (Qt QXmlStreamReader, .NET XmlReader, libxml2) reject.
+ */
+export function isXml10CodePoint(code: number): boolean {
+  return (
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0d ||
+    (code >= 0x20 && code <= 0xd7ff) ||
+    (code >= 0xe000 && code <= 0xfffd) ||
+    (code >= 0x10000 && code <= 0x10ffff)
+  )
+}
+
+/** Returns the first XML 1.0 illegal code point in `text` (iterating by code point), or undefined. */
+export function findIllegalXml10CodePoint(text: string): number | undefined {
+  for (const ch of text) {
+    const code = ch.codePointAt(0)!
+    if (!isXml10CodePoint(code)) return code
+  }
+  return undefined
+}
+
+export function isXml10String(text: string): boolean {
+  return findIllegalXml10CodePoint(text) === undefined
+}
+
 function decodeEntities(raw: string): string {
   if (!raw.includes('&')) return raw
   return raw.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);|&[^;\s<>&]{0,32};?/g, (match, entity: string | undefined) => {
@@ -21,7 +51,7 @@ function decodeEntities(raw: string): string {
     const code = entity.startsWith('#x') || entity.startsWith('#X')
       ? Number.parseInt(entity.slice(2), 16)
       : Number.parseInt(entity.slice(1), 10)
-    if (!Number.isInteger(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+    if (!Number.isInteger(code) || !isXml10CodePoint(code)) {
       throw new Error('Invalid XML character reference.')
     }
     return String.fromCodePoint(code)
@@ -44,6 +74,11 @@ export function parseKdbxXml(
 
   function fail(message: string): never {
     throw new Error(`Malformed KeePass XML: ${message}`)
+  }
+
+  const illegal = findIllegalXml10CodePoint(input)
+  if (illegal !== undefined) {
+    fail(`illegal XML 1.0 character U+${illegal.toString(16).toUpperCase().padStart(4, '0')}`)
   }
 
   const stack: Array<{ element: KdbxXmlElement; textParts: string[] }> = []
@@ -166,6 +201,10 @@ export function firstChild(parent: KdbxXmlElement, name: string): KdbxXmlElement
 }
 
 function escapeXmlText(text: string): string {
+  const illegal = findIllegalXml10CodePoint(text)
+  if (illegal !== undefined) {
+    throw new Error(`Illegal XML 1.0 character U+${illegal.toString(16).toUpperCase().padStart(4, '0')} in text`)
+  }
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -174,6 +213,10 @@ function escapeXmlText(text: string): string {
 }
 
 function escapeXmlAttribute(text: string): string {
+  const illegal = findIllegalXml10CodePoint(text)
+  if (illegal !== undefined) {
+    throw new Error(`Illegal XML 1.0 character U+${illegal.toString(16).toUpperCase().padStart(4, '0')} in attribute`)
+  }
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')

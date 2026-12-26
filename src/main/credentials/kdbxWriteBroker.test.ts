@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -486,5 +486,115 @@ describe('CredentialBroker authorized KeePass writes (#326)', () => {
     expect(JSON.parse(toolOut!)).toMatchObject({ ok: true, mode: 'create' })
     expect(toolOut).not.toContain(CANARY)
     expect((await readPasswords(dbPath))['Tool Entry']).toBe(CANARY)
+  })
+
+  it.each([
+    { label: 'NUL', bad: 'Bad\x00Value' },
+    { label: 'vertical tab', bad: 'Bad\x0BValue' },
+    { label: 'U+FFFE', bad: 'Bad\uFFFEValue' },
+    { label: 'U+FFFF', bad: 'Bad\uFFFFValue' },
+    { label: 'lone surrogate', bad: 'Bad\uD800Value' }
+  ])('rejects XML 1.0 illegal code points ($label) before creating a Decision Inbox card', async ({ bad }) => {
+    const broker = makeBroker()
+    await setupUnlocked(broker, true)
+    const originalBytes = readFileSync(dbPath)
+
+    expect(
+      await broker.requestKdbxWrite({
+        mode: 'create',
+        title: bad,
+        password: CANARY,
+        botId: 'bot-1',
+        accountId: 'acc-1'
+      })
+    ).toMatchObject({ ok: false, code: 'invalid_request' })
+    expect(
+      await broker.requestKdbxWrite({
+        mode: 'create',
+        title: 'Valid',
+        username: bad,
+        password: CANARY,
+        botId: 'bot-1',
+        accountId: 'acc-1'
+      })
+    ).toMatchObject({ ok: false, code: 'invalid_request' })
+
+    expect(broker.listPendingDecisions()).toEqual([])
+    expect(readFileSync(dbPath)).toEqual(originalBytes)
+    const audit = broker.listAuditLog().filter((e) => e.action === 'kdbx_write')
+    expect(audit.every((e) => e.errorCode === 'invalid_request')).toBe(true)
+    expect(JSON.stringify(audit)).not.toContain(CANARY)
+  })
+
+  it('refuses to enable writes for a symlinked .kdbx database path', async () => {
+    const linkPath = join(dir, 'Linked Vault.kdbx')
+    symlinkSync(dbPath, linkPath)
+    const broker = makeBroker()
+    expect((await broker.selectKdbxDatabase(linkPath)).ok).toBe(true)
+    expect((await broker.unlockKdbx({ masterPassword: MASTER })).ok).toBe(true)
+    expect(await broker.setKdbxWritesEnabled(true)).toMatchObject({ ok: false, code: 'kdbx_conflict' })
+    expect((await broker.getStateView()).kdbx.writesEnabled).toBe(false)
+    expect(broker.canWriteKdbx()).toBe(false)
+    expect(
+      await broker.requestKdbxWrite({
+        mode: 'create',
+        title: 'Via Link',
+        password: CANARY,
+        botId: 'bot-1',
+        accountId: 'acc-1'
+      })
+    ).toMatchObject({ ok: false, code: 'kdbx_write_disabled' })
+    expect(broker.listPendingDecisions()).toEqual([])
+  })
+
+  it('shows the real KeePass root group name in Decision Inbox cards', async () => {
+    const customRootPath = join(dir, 'CustomRoot.kdbx')
+    writeFileSync(
+      customRootPath,
+      buildKdbx4Fixture(
+        fixtureOptions({
+          rootXml: ({ fieldXml }) =>
+            `<Root><Group><UUID>${Buffer.alloc(16, 1).toString('base64')}</UUID><Name>Personal Vault</Name>` +
+            `<Entry><UUID>${Buffer.from(ENTRY_UUID.replace(/-/g, ''), 'hex').toString('base64')}</UUID>` +
+            fieldXml('Title', 'Existing Portal') +
+            fieldXml('UserName', 'alice@example.com') +
+            fieldXml('Password', EXISTING_SECRET, true) +
+            '</Entry></Group></Root>'
+        })
+      ).bytes
+    )
+    const broker = makeBroker()
+    expect((await broker.selectKdbxDatabase(customRootPath)).ok).toBe(true)
+    expect((await broker.unlockKdbx({ masterPassword: MASTER })).ok).toBe(true)
+    expect((await broker.setKdbxWritesEnabled(true)).ok).toBe(true)
+
+    const pending = broker.requestKdbxWrite({
+      mode: 'create',
+      title: 'Root Entry',
+      password: CANARY,
+      botId: 'bot-1',
+      accountId: 'acc-1'
+    })
+    const cards = await waitForPending(broker)
+    expect(cards[0]!.kdbxWrite?.groupPath).toBe('Personal Vault')
+    await broker.decideApproval(cards[0]!.id, 'deny')
+    expect(await pending).toMatchObject({ ok: false, code: 'approval_denied' })
+  })
+
+  it('resets allowWrites and requires re-unlock when the key file changes on the same database', async () => {
+    const broker = makeBroker()
+    await setupUnlocked(broker, true)
+    expect(broker.canWriteKdbx()).toBe(true)
+    const keyPath = join(dir, 'Team.keyx')
+    writeFileSync(keyPath, Buffer.from('00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff', 'hex'))
+
+    expect((await broker.attachKdbxKeyFile(keyPath)).ok).toBe(true)
+    const state = await broker.getStateView()
+    expect(state.lockState).toBe('locked')
+    expect(state.kdbx.writesEnabled).toBe(false)
+    expect(broker.canWriteKdbx()).toBe(false)
+    expect(readFileSync(join(dir, 'botark-credential-kdbx.json'), 'utf8')).not.toContain('"allowWrites": true')
+    // Old composite key was wiped with the session: unlocking without the new key file now fails.
+    expect(await broker.unlockKdbx({ masterPassword: MASTER })).toMatchObject({ ok: false, code: 'invalid_master_password' })
   })
 })

@@ -2813,6 +2813,7 @@ export const CA: Record<string, string> = {
   "KeePass database: {file}": "Base de dades de KeePass: {file}",
   "KeePass write": "Escriptura a KeePass",
   "Off by default. When on, bots can request to add or update entries; you approve every write in Decision Inbox. BotArk backs up the file and verifies each write before saving.": "Desactivat per defecte. Si l'actives, els bots podran demanar afegir o actualitzar entrades; tu aproves cada escriptura a la Safata de decisions. BotArk fa una còpia de seguretat del fitxer i verifica cada escriptura abans de desar-la.",
+  "Open a local KDBX4 database (AES-KDF or Argon2d/Argon2id; AES-256 or ChaCha20). Approved writes are enabled for this database; every write requires your approval and creates a backup first.": "Obre una base de dades local KDBX4 (AES-KDF o Argon2d/Argon2id; AES-256 o ChaCha20). Les escriptures aprovades estan activades per a aquesta base de dades; cada escriptura requereix la teva aprovació i primer crea una còpia de seguretat.",
   "Password is written directly to your KeePass database and is never shown here or sent back to the bot.": "La contrasenya s'escriu directament a la teva base de dades de KeePass i mai es mostra aquí ni es retorna al bot.",
   "Rolled back": "Revertit",
   "Title: {title}": "Títol: {title}",

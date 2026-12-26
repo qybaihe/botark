@@ -1187,6 +1187,7 @@ export const ZH: Record<string, string> = {
   "KeePass database: {file}": "KeePass 数据库：{file}",
   "KeePass write": "KeePass 写入",
   "Off by default. When on, bots can request to add or update entries; you approve every write in Decision Inbox. BotArk backs up the file and verifies each write before saving.": "默认关闭。开启后，Bot 可请求新增或更新条目；每次写入都需你在决策收件箱中批准。BotArk 会先备份文件，并在保存前校验每次写入。",
+  "Open a local KDBX4 database (AES-KDF or Argon2d/Argon2id; AES-256 or ChaCha20). Approved writes are enabled for this database; every write requires your approval and creates a backup first.": "打开本地 KDBX4 数据库（支持 AES-KDF 或 Argon2d/Argon2id，以及 AES-256 或 ChaCha20）。已为此数据库开启经批准的写入；每次写入都需你批准，并会先创建备份。",
   "Password is written directly to your KeePass database and is never shown here or sent back to the bot.": "密码仅直接写入你的 KeePass 数据库，绝不会在此处显示或回传给 Bot。",
   "Rolled back": "已回滚",
   "Title: {title}": "标题：{title}",

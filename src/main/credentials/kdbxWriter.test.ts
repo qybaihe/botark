@@ -1,11 +1,55 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const fsFaults = vi.hoisted(() => ({
+  /** Path substring -> 'write' | 'fsync' fault to inject for files opened via `openSync`. */
+  fdPaths: new Map<number, string>(),
+  failWriteFor: undefined as string | undefined,
+  failFsyncFor: undefined as string | undefined
+}))
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  const enospc = (): NodeJS.ErrnoException => {
+    const err = new Error('ENOSPC: no space left on device, write') as NodeJS.ErrnoException
+    err.code = 'ENOSPC'
+    return err
+  }
+  return {
+    ...actual,
+    openSync: ((...args: Parameters<typeof actual.openSync>) => {
+      const fd = actual.openSync(...args)
+      if (typeof args[0] === 'string') fsFaults.fdPaths.set(fd, args[0])
+      return fd
+    }) as typeof actual.openSync,
+    closeSync: ((fd: number) => {
+      fsFaults.fdPaths.delete(fd)
+      return actual.closeSync(fd)
+    }) as typeof actual.closeSync,
+    writeFileSync: ((...args: Parameters<typeof actual.writeFileSync>) => {
+      const target = args[0]
+      if (typeof target === 'number' && fsFaults.failWriteFor) {
+        const path = fsFaults.fdPaths.get(target) ?? ''
+        if (path.includes(fsFaults.failWriteFor)) throw enospc()
+      }
+      return (actual.writeFileSync as (...rest: unknown[]) => unknown)(...args)
+    }) as typeof actual.writeFileSync,
+    fsyncSync: ((fd: number) => {
+      if (fsFaults.failFsyncFor) {
+        const path = fsFaults.fdPaths.get(fd) ?? ''
+        if (path.includes(fsFaults.failFsyncFor)) throw enospc()
+      }
+      return actual.fsyncSync(fd)
+    }) as typeof actual.fsyncSync
+  }
+})
+
 import { computeKdbxCompositeKey, decryptKdbx4Document, extractKdbxEntries } from './kdbx4Codec'
-import { computeKdbxFileIdentity } from './kdbxProvider'
+import { computeKdbxFileIdentity, parseKdbx4Database } from './kdbxProvider'
 import { buildKdbx4Fixture, type KdbxFixtureOptions } from './kdbxTestFixture'
 import {
   KDBX_BACKUP_RETENTION,
@@ -13,7 +57,7 @@ import {
   listKdbxBackups,
   writeKdbx4WithVerification
 } from './kdbxWriter'
-import { firstChild, type KdbxXmlElement } from './kdbxXml'
+import { firstChild, parseKdbxXml, type KdbxXmlElement } from './kdbxXml'
 import { zeroizeEntries } from './localVaultProvider'
 
 const MASTER = 'Kdbx-Write-Master!42'
@@ -200,6 +244,9 @@ describe('KDBX4 authorized writer (round-trip fidelity & data safety)', () => {
   })
 
   afterEach(() => {
+    fsFaults.failWriteFor = undefined
+    fsFaults.failFsyncFor = undefined
+    fsFaults.fdPaths.clear()
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -574,6 +621,209 @@ describe('KDBX4 authorized writer (round-trip fidelity & data safety)', () => {
       expect(readFileSync(commentedPath)).toEqual(commentedBytes)
     } finally {
       key2.fill(0)
+    }
+
+    const piPath = writeDb('WithPI.kdbx', { password: MASTER, extraXml: '<?kpex-plugin mode="strict"?>' })
+    const piBytes = readFileSync(piPath)
+    const key3 = composite()
+    try {
+      await expect(
+        writeKdbx4WithVerification({
+          databasePath: piPath,
+          expectedIdentity: computeKdbxFileIdentity(piPath),
+          compositeKey: key3,
+          mutation: { mode: 'create', title: 'X', password: Buffer.from(NEW_SECRET), nowMs: FIXED_NOW }
+        })
+      ).rejects.toMatchObject({ code: 'kdbx_unsupported' })
+      expect(readFileSync(piPath)).toEqual(piBytes)
+    } finally {
+      key3.fill(0)
+    }
+  })
+
+  it.each([
+    { label: 'NUL (\\x00)', bad: 'Bad\x00Title' },
+    { label: 'vertical tab (\\x0B)', bad: 'Bad\x0BTitle' },
+    { label: 'U+FFFE', bad: 'Bad\uFFFETitle' },
+    { label: 'U+FFFF', bad: 'Bad\uFFFFTitle' },
+    { label: 'lone high surrogate', bad: 'Bad\uD800Title' },
+    { label: 'lone low surrogate', bad: 'Bad\uDC00Title' }
+  ])('rejects XML 1.0 illegal code points in title/username ($label) without touching the file', async ({ bad }) => {
+    const dbPath = writeDb('IllegalChars.kdbx', { password: MASTER })
+    const originalBytes = readFileSync(dbPath)
+    const key = composite()
+    try {
+      await expect(
+        writeKdbx4WithVerification({
+          databasePath: dbPath,
+          expectedIdentity: computeKdbxFileIdentity(dbPath),
+          compositeKey: key,
+          mutation: { mode: 'create', title: bad, password: Buffer.from(NEW_SECRET), nowMs: FIXED_NOW }
+        })
+      ).rejects.toMatchObject({ code: 'invalid_request' })
+      await expect(
+        writeKdbx4WithVerification({
+          databasePath: dbPath,
+          expectedIdentity: computeKdbxFileIdentity(dbPath),
+          compositeKey: key,
+          mutation: {
+            mode: 'create',
+            title: 'Valid Title',
+            username: `user${bad}@example.com`,
+            password: Buffer.from(NEW_SECRET),
+            nowMs: FIXED_NOW
+          }
+        })
+      ).rejects.toMatchObject({ code: 'invalid_request' })
+      expect(readFileSync(dbPath)).toEqual(originalBytes)
+      expect(readdirSync(dir).filter((n) => n.includes('.botark-tmp-') || n.includes('.botark-backup-'))).toEqual([])
+    } finally {
+      key.fill(0)
+    }
+  })
+
+  it('rejects XML 1.0 illegal characters (raw or character reference) in existing database XML', async () => {
+    expect(() => parseKdbxXml('<KeePassFile><Meta><Generator>a\x00b</Generator></Meta></KeePassFile>')).toThrow(/illegal XML 1\.0/)
+    expect(() => parseKdbxXml('<KeePassFile><Meta><Generator>a\x0Bb</Generator></Meta></KeePassFile>')).toThrow(/illegal XML 1\.0/)
+    expect(() => parseKdbxXml('<KeePassFile><Meta><Generator>a&#0;b</Generator></Meta></KeePassFile>')).toThrow(/character reference/)
+    expect(() => parseKdbxXml('<KeePassFile><Meta><Generator>a&#11;b</Generator></Meta></KeePassFile>')).toThrow(/character reference/)
+    expect(() => parseKdbxXml('<KeePassFile><Meta><Generator>a&#xFFFE;b</Generator></Meta></KeePassFile>')).toThrow(/character reference/)
+    expect(() => parseKdbxXml('<KeePassFile><Meta><Generator>a&#xFFFF;b</Generator></Meta></KeePassFile>')).toThrow(/character reference/)
+    // Valid astral characters (surrogate pairs), TAB, LF, and CR references remain accepted.
+    expect(firstChild(firstChild(parseKdbxXml('<KeePassFile><Meta><Generator>ok 😀&#xD;&#xA;&#x9;</Generator></Meta></KeePassFile>'), 'Meta')!, 'Generator')!.text).toBe('ok 😀\r\n\t')
+
+    const dbPath = writeDb('BadEntity.kdbx', { password: MASTER, extraXml: '<Plugin>bad&#x0B;value</Plugin>' })
+    await expect(parseKdbx4Database(readFileSync(dbPath), { masterPassword: MASTER })).rejects.toMatchObject({
+      code: 'kdbx_corrupt'
+    })
+  })
+
+  it.each([
+    { target: '.botark-tmp-', fault: 'write' as const },
+    { target: '.botark-tmp-', fault: 'fsync' as const },
+    { target: '.botark-backup-', fault: 'write' as const },
+    { target: '.botark-backup-', fault: 'fsync' as const }
+  ])('unlinks partial $target files when $fault fails with ENOSPC', async ({ target, fault }) => {
+    const dbPath = writeDb('NoSpace.kdbx', { password: MASTER })
+    const originalBytes = readFileSync(dbPath)
+    // Seed one valid backup first to prove a failed backup never evicts or adds a truncated one.
+    const seedBackup = `${dbPath}.botark-backup-20260101-000000-000.kdbx`
+    writeFileSync(seedBackup, originalBytes, { mode: 0o600 })
+    const key = composite()
+    try {
+      if (fault === 'write') fsFaults.failWriteFor = target
+      else fsFaults.failFsyncFor = target
+      await expect(
+        writeKdbx4WithVerification({
+          databasePath: dbPath,
+          expectedIdentity: computeKdbxFileIdentity(dbPath),
+          compositeKey: key,
+          mutation: { mode: 'create', title: 'Disk Full', password: Buffer.from(NEW_SECRET), nowMs: FIXED_NOW }
+        })
+      ).rejects.toMatchObject({ code: 'kdbx_write_failed' })
+    } finally {
+      fsFaults.failWriteFor = undefined
+      fsFaults.failFsyncFor = undefined
+      key.fill(0)
+    }
+    expect(readFileSync(dbPath)).toEqual(originalBytes)
+    expect(readdirSync(dir).filter((n) => n.includes('.botark-tmp-'))).toEqual([])
+    const backups = listKdbxBackups(dbPath)
+    if (target === '.botark-backup-') {
+      // The truncated backup was unlinked; the pre-existing valid backup kept its slot.
+      expect(backups).toEqual([seedBackup])
+    } else {
+      // The backup step completed before the temp-file fault, so a complete backup remains.
+      expect(backups).toHaveLength(2)
+      expect(backups).toContain(seedBackup)
+      for (const backup of backups) expect(readFileSync(backup)).toEqual(originalBytes)
+    }
+    expect(readFileSync(seedBackup)).toEqual(originalBytes)
+  })
+
+  it('refuses to write to a pre-existing symlinked .kdbx without replacing the link or touching the target', async () => {
+    const realPath = writeDb('Real.kdbx', { password: MASTER })
+    const realBytes = readFileSync(realPath)
+    const linkPath = join(dir, 'Linked.kdbx')
+    symlinkSync(realPath, linkPath)
+    const identity = computeKdbxFileIdentity(linkPath)
+    expect(identity.isSymbolicLink).toBe(true)
+    const key = composite()
+    try {
+      await expect(
+        writeKdbx4WithVerification({
+          databasePath: linkPath,
+          expectedIdentity: identity,
+          compositeKey: key,
+          mutation: { mode: 'create', title: 'Via Symlink', password: Buffer.from(NEW_SECRET), nowMs: FIXED_NOW }
+        })
+      ).rejects.toMatchObject({ code: 'kdbx_conflict' })
+      expect(lstatSync(linkPath).isSymbolicLink()).toBe(true)
+      expect(readFileSync(realPath)).toEqual(realBytes)
+      expect(readdirSync(dir).filter((n) => n.includes('.botark-tmp-') || n.includes('.botark-backup-'))).toEqual([])
+    } finally {
+      key.fill(0)
+    }
+  })
+
+  it('detects a mid-flight symlink swap (even with identical bytes) right before rename', async () => {
+    const dbPath = writeDb('SwapTarget.kdbx', { password: MASTER })
+    const copyPath = join(dir, 'IdenticalCopy.kdbx')
+    writeFileSync(copyPath, readFileSync(dbPath))
+    const identity = computeKdbxFileIdentity(dbPath)
+    expect(identity.isSymbolicLink).toBe(false)
+    expect(identity.ino).not.toBe(0)
+    const key = composite()
+    try {
+      await expect(
+        writeKdbx4WithVerification({
+          databasePath: dbPath,
+          expectedIdentity: identity,
+          compositeKey: key,
+          mutation: { mode: 'create', title: 'Swap Attack', password: Buffer.from(NEW_SECRET), nowMs: FIXED_NOW },
+          hooks: {
+            afterTempWritten: () => {
+              unlinkSync(dbPath)
+              symlinkSync(copyPath, dbPath)
+            }
+          }
+        })
+      ).rejects.toMatchObject({ code: 'kdbx_conflict' })
+      // The symlink was not replaced by a regular file and the copy target was never modified.
+      expect(lstatSync(dbPath).isSymbolicLink()).toBe(true)
+      expect(readFileSync(copyPath)).toEqual(readFileSync(dbPath))
+      expect(readdirSync(dir).filter((n) => n.includes('.botark-tmp-'))).toEqual([])
+    } finally {
+      key.fill(0)
+    }
+  })
+
+  it('detects an atomic replace-with-identical-content (dev/ino change) before rename', async () => {
+    const dbPath = writeDb('InodeSwap.kdbx', { password: MASTER })
+    const originalBytes = readFileSync(dbPath)
+    const identity = computeKdbxFileIdentity(dbPath)
+    const replacement = join(dir, 'Replacement.kdbx')
+    writeFileSync(replacement, originalBytes)
+    const key = composite()
+    try {
+      await expect(
+        writeKdbx4WithVerification({
+          databasePath: dbPath,
+          expectedIdentity: identity,
+          compositeKey: key,
+          mutation: { mode: 'create', title: 'Inode Swap', password: Buffer.from(NEW_SECRET), nowMs: FIXED_NOW },
+          hooks: {
+            afterTempWritten: () => {
+              // Replace via rename so content matches but the inode (and possibly mtime) differs.
+              renameSync(replacement, dbPath)
+            }
+          }
+        })
+      ).rejects.toMatchObject({ code: 'kdbx_conflict' })
+      expect(readFileSync(dbPath)).toEqual(originalBytes)
+      expect(readdirSync(dir).filter((n) => n.includes('.botark-tmp-'))).toEqual([])
+    } finally {
+      key.fill(0)
     }
   })
 })

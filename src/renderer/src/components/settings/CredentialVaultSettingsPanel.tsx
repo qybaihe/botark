@@ -701,7 +701,9 @@ export function CredentialVaultSettingsPanel() {
                   {state?.kdbx.writesEnabled ? tr('KeePass (.kdbx)') : tr('KeePass .kdbx (read-only)')}
                 </p>
                 <p className="mt-0.5 text-[12px] text-ink-muted">
-                  {tr('Open a local KDBX4 database (AES-KDF or Argon2d/Argon2id; AES-256 or ChaCha20). Unlocked in memory only; your .kdbx file is never modified.')}
+                  {state?.kdbx.writesEnabled
+                    ? tr('Open a local KDBX4 database (AES-KDF or Argon2d/Argon2id; AES-256 or ChaCha20). Approved writes are enabled for this database; every write requires your approval and creates a backup first.')
+                    : tr('Open a local KDBX4 database (AES-KDF or Argon2d/Argon2id; AES-256 or ChaCha20). Unlocked in memory only; your .kdbx file is never modified.')}
                 </p>
               </div>
               {!state?.kdbx.configured && (

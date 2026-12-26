@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { app } from 'electron'
 import type { KdbxConnectionView } from '@shared/credentialVault'
@@ -8,11 +8,13 @@ import { CredentialVaultError } from './errors'
 import {
   decryptKdbx4Document,
   extractKdbxEntries,
+  getKdbxRootGroup,
   isKdbxSignature,
   MAX_KDBX_FILE_BYTES,
   MAX_KDBX_KEY_FILE_BYTES,
   unsupported
 } from './kdbx4Codec'
+import { firstChild } from './kdbxXml'
 import { zeroizeEntries, type DecryptedCredentialEntry } from './localVaultProvider'
 
 export {
@@ -34,9 +36,15 @@ interface StoredKdbxConfig {
   allowWrites?: boolean
 }
 
-/** On-disk fingerprint used to detect external edits before writing. */
+/** On-disk fingerprint used to detect external edits and symlink swaps before writing. */
 export interface KdbxFileIdentity {
   databasePath: string
+  /** Canonical path (resolves symlinks); a change means the path was swapped. */
+  realPath: string
+  /** `lstat` device/inode of `databasePath` itself (does not follow symlinks). */
+  dev: number
+  ino: number
+  isSymbolicLink: boolean
   mtimeMs: number
   size: number
   sha256: string
@@ -47,36 +55,55 @@ export interface UnlockedKdbxVault {
   /** Main-process-only 32-byte composite key (wiped by the broker on lock/expiry/quit). */
   compositeKey: Buffer
   identity: KdbxFileIdentity
+  /** Display name of the database's root group (e.g. `Root` or a custom KeePassXC name). */
+  rootGroupName: string
 }
 
 function isRecord(raw: unknown): raw is Record<string, unknown> {
   return Boolean(raw) && typeof raw === 'object' && !Array.isArray(raw)
 }
 
-export function computeKdbxFileIdentity(databasePath: string, fileBytes?: Buffer): KdbxFileIdentity {
-  let stats
+export function isKdbxSymbolicLink(databasePath: string): boolean {
   try {
-    stats = statSync(databasePath)
+    return lstatSync(databasePath).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+export function computeKdbxFileIdentity(databasePath: string, fileBytes?: Buffer): KdbxFileIdentity {
+  let lst
+  let stats
+  let realPath: string
+  try {
+    lst = lstatSync(databasePath)
+    stats = lst.isSymbolicLink() ? statSync(databasePath) : lst
+    realPath = realpathSync(databasePath)
   } catch {
     throw new CredentialVaultError('kdbx_not_configured', 'The selected KeePass database no longer exists.')
   }
   if (!stats.isFile()) {
     throw new CredentialVaultError('kdbx_not_configured', 'The selected KeePass database is not a regular file.')
   }
+  const base = {
+    databasePath,
+    realPath,
+    dev: lst.dev,
+    ino: lst.ino,
+    isSymbolicLink: lst.isSymbolicLink(),
+    mtimeMs: stats.mtimeMs,
+    size: stats.size
+  }
   if (fileBytes) {
     return {
-      databasePath,
-      mtimeMs: stats.mtimeMs,
-      size: stats.size,
+      ...base,
       sha256: createHash('sha256').update(fileBytes).digest('hex')
     }
   }
   const bytes = readBoundedFile(databasePath, MAX_KDBX_FILE_BYTES, 'KeePass database')
   try {
     return {
-      databasePath,
-      mtimeMs: stats.mtimeMs,
-      size: stats.size,
+      ...base,
       sha256: createHash('sha256').update(bytes).digest('hex')
     }
   } finally {
@@ -85,7 +112,18 @@ export function computeKdbxFileIdentity(databasePath: string, fileBytes?: Buffer
 }
 
 export function kdbxIdentitiesMatch(a: KdbxFileIdentity | undefined, b: KdbxFileIdentity | undefined): boolean {
-  return Boolean(a && b && a.databasePath === b.databasePath && a.mtimeMs === b.mtimeMs && a.size === b.size && a.sha256 === b.sha256)
+  return Boolean(
+    a &&
+      b &&
+      a.databasePath === b.databasePath &&
+      a.realPath === b.realPath &&
+      a.dev === b.dev &&
+      a.ino === b.ino &&
+      a.isSymbolicLink === b.isSymbolicLink &&
+      a.mtimeMs === b.mtimeMs &&
+      a.size === b.size &&
+      a.sha256 === b.sha256
+  )
 }
 
 /**
@@ -231,13 +269,14 @@ export class KdbxVaultProvider {
     }
     const previous = this.readConfig()
     const sameDb = previous?.databasePath === databasePath
+    const sameKeyFile = previous?.keyFilePath === keyFilePath
     this.writeConfig({
       version: 1,
       databasePath,
       ...(keyFilePath ? { keyFilePath } : {}),
       ...(sameDb && previous?.lastUnlockedAtMs ? { lastUnlockedAtMs: previous.lastUnlockedAtMs } : {}),
-      // Write opt-in is bound to this exact database path; switching files always resets it to off.
-      ...(sameDb && previous?.allowWrites === true ? { allowWrites: true } : {})
+      // Write opt-in is bound to this exact database path AND key file; changing either resets it to off.
+      ...(sameDb && sameKeyFile && previous?.allowWrites === true ? { allowWrites: true } : {})
     })
   }
 
@@ -277,8 +316,10 @@ export class KdbxVaultProvider {
       compositeKey = Buffer.from(doc.compositeKey)
       guard?.()
       this.writeConfig({ ...cfg, lastUnlockedAtMs: nowMs })
+      const rootGroup = getKdbxRootGroup(doc.root)
+      const rootGroupName = (rootGroup ? firstChild(rootGroup, 'Name')?.text.trim() : '') || 'Root'
       committed = true
-      return { entries, compositeKey, identity }
+      return { entries, compositeKey, identity, rootGroupName }
     } catch (error) {
       zeroizeEntries(entries ?? [])
       throw error
