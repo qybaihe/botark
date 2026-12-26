@@ -164,3 +164,75 @@ export function parseKdbxXml(
 export function firstChild(parent: KdbxXmlElement, name: string): KdbxXmlElement | undefined {
   return parent.children.find((child) => child.name === name)
 }
+
+function escapeXmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\r/g, '&#xD;')
+}
+
+function escapeXmlAttribute(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/\r/g, '&#xD;')
+    .replace(/\n/g, '&#xA;')
+    .replace(/\t/g, '&#x9;')
+}
+
+/**
+ * Serializes a parsed KeePass XML tree back to markup, preserving element order, every
+ * attribute, and leaf text verbatim (including `\r`, `\n`, `\t` via character references so
+ * XML normalization cannot alter values). Container whitespace is dropped; leaf text is kept
+ * even when blank. `resolveText` overrides text for specific elements (used to re-encrypt
+ * `<Value Protected="True">` in exact document order).
+ */
+export function serializeKdbxXml(
+  root: KdbxXmlElement,
+  resolveText?: (element: KdbxXmlElement) => string | undefined
+): string {
+  const parts: string[] = []
+  const visit = (el: KdbxXmlElement): void => {
+    parts.push('<', el.name)
+    for (const [attrName, attrValue] of Object.entries(el.attributes)) {
+      parts.push(' ', attrName, '="', escapeXmlAttribute(attrValue), '"')
+    }
+    parts.push('>')
+    const override = resolveText?.(el)
+    if (override !== undefined) {
+      parts.push(escapeXmlText(override))
+    } else if (el.children.length === 0) {
+      parts.push(escapeXmlText(el.text))
+    } else if (el.text.trim()) {
+      parts.push(escapeXmlText(el.text))
+    }
+    for (const child of el.children) visit(child)
+    parts.push('</', el.name, '>')
+  }
+  visit(root)
+  return parts.join('')
+}
+
+/** Deep-clones an element, optionally skipping a direct child tag (e.g. `<History>` when snapshotting). */
+export function cloneKdbxXmlElement(
+  source: KdbxXmlElement,
+  skipChildName?: string,
+  onClone?: (original: KdbxXmlElement, copy: KdbxXmlElement) => void
+): KdbxXmlElement {
+  const copy: KdbxXmlElement = {
+    name: source.name,
+    attributes: { ...source.attributes },
+    children: [],
+    text: source.text
+  }
+  onClone?.(source, copy)
+  for (const child of source.children) {
+    if (skipChildName && child.name === skipChildName) continue
+    copy.children.push(cloneKdbxXmlElement(child, undefined, onClone))
+  }
+  return copy
+}
