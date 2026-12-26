@@ -34,12 +34,17 @@ import { registerDsBotIpc } from './dsbot/dsBotIpc'
 import { registerOrcaIpc, cancelAllOrcaRuns } from './orca/orcaIpc'
 import { cancelAllDsBotRuns } from './dsbot/dsBotClient'
 import { autoStartMobileSyncServer, registerMobileSyncIpc, stopMobileSyncServer } from './mobileSync/mobileSyncIpc'
+import { defaultMobileSyncEnabledPath, readMobileSyncPrefs } from './mobileSync/mobileSyncPrefs'
 import { registerPeerSyncIpc, stopPeerSync } from './peersync/ipc'
 import { registerTodayIpc } from './today/todayIpc'
 import { registerTranscriptExportIpc } from './transcriptExportIpc'
 import { clearNotificationBadge, registerNotificationsIpc } from './notifications/notificationsIpc'
 import { notifyOutboxRendererUnavailable, registerOutboxIpc } from './outbox/outboxIpc'
 import { registerPromptTemplatesIpc } from './promptTemplates/promptTemplatesIpc'
+import { TRAY_OPEN_DECISION_INBOX_CHANNEL } from '@shared/tray'
+import { decideCloseAction } from './tray/trayLogic'
+import { createDesktopTray, registerTrayIpc } from './tray/trayIpc'
+import type { DesktopTrayManager } from './tray/trayManager'
 import {
   notifySchedulesRendererUnavailable,
   registerSchedulesIpc,
@@ -63,19 +68,65 @@ const isMac = process.platform === 'darwin'
 let mainWindow: BrowserWindow | null = null
 let quitting = false
 let readyForDeepLinks = false
+let startHiddenInTray = false
+let trayManager: DesktopTrayManager | null = null
 const pendingCueCallbacks: string[] = []
 const settingsRequests = createSettingsRequestQueue(() => {
   if (!mainWindow || mainWindow.isDestroyed()) return
   mainWindow.webContents.send(SETTINGS_MENU_CHANNEL.open)
 })
+const decisionInboxRequests = createSettingsRequestQueue(() => {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
+  mainWindow.webContents.send(TRAY_OPEN_DECISION_INBOX_CHANNEL)
+})
+
+/** Restore the Dock icon (if hidden), recreate the window if needed, and bring it to the front. */
+function revealMainWindow(): BrowserWindow {
+  startHiddenInTray = false
+  if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow()
+  const win = mainWindow
+  const show = (): void => {
+    if (win.isDestroyed()) return
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    trayManager?.onWindowShown()
+  }
+  if (trayManager?.isDockHidden()) {
+    void trayManager.ensureDockVisible().finally(show)
+  } else {
+    show()
+  }
+  return win
+}
+
+function hideMainWindowToTray(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isFullScreen()) {
+    mainWindow.once('leave-full-screen', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      mainWindow.hide()
+      trayManager?.onWindowHiddenToTray()
+    })
+    mainWindow.setFullScreen(false)
+    return
+  }
+  mainWindow.hide()
+  trayManager?.onWindowHiddenToTray()
+}
+
+function readRememberedMobileSyncEnabled(): boolean {
+  try {
+    return readMobileSyncPrefs(defaultMobileSyncEnabledPath(app.getPath('userData'))).enabled
+  } catch {
+    return false
+  }
+}
 
 function updateSettingsMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(settingsMenuTemplate(app.getName(), () => {
     if (quitting) return
-    if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow()
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
+    revealMainWindow()
     settingsRequests.request()
   }, getNativeDisplayLocale())))
 }
@@ -84,7 +135,10 @@ function registerDisplayIpc(): void {
   ipcMain.on(DISPLAY_LOCALE_CHANNEL, (event, locale: unknown) => {
     const contents = mainWindow?.webContents
     if (!contents || !event.senderFrame || event.sender !== contents || event.senderFrame !== contents.mainFrame) return
-    if (setNativeDisplayLocale(locale) && isMac) updateSettingsMenu()
+    if (setNativeDisplayLocale(locale)) {
+      if (isMac) updateSettingsMenu()
+      trayManager?.refreshMenu()
+    }
   })
   if (isMac) {
     ipcMain.on(SETTINGS_MENU_CHANNEL.ready, (event) => {
@@ -111,11 +165,7 @@ function dispatchCueCallback(rawUrl: string): void {
   void handleCueDesktopCallbackUrl(rawUrl).catch((err) =>
     console.error('[cue] desktop callback failed', err instanceof Error ? err.message : err)
   )
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
-  }
+  if (!quitting) revealMainWindow()
 }
 
 // macOS delivers `cuedev://oauth/desktop-callback?...` via `open-url` instead of `second-instance`.
@@ -151,12 +201,11 @@ if (!gotLock) {
     if (cueCallback) {
       dispatchCueCallback(cueCallback)
     }
-    if (!mainWindow || mainWindow.isDestroyed()) return
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
+    if (quitting) return
+    // A second launch always surfaces the existing window, even when hidden in the tray.
+    const win = revealMainWindow()
     if (Array.isArray(argv) && argv.includes('--open-grok-login')) {
-      void mainWindow.webContents
+      void win.webContents
         .executeJavaScript("window.dispatchEvent(new CustomEvent('bothub:open-grok-login'))")
         .catch(() => undefined)
     }
@@ -197,9 +246,11 @@ function createMainWindow(): BrowserWindow {
   })
 
   settingsRequests.rendererUnavailable()
+  decisionInboxRequests.rendererUnavailable()
   win.webContents.on('did-start-loading', () => {
     if (win.webContents.isLoadingMainFrame()) {
       settingsRequests.rendererUnavailable()
+      decisionInboxRequests.rendererUnavailable()
       notifySchedulesRendererUnavailable()
       notifyOutboxRendererUnavailable()
     }
@@ -210,26 +261,43 @@ function createMainWindow(): BrowserWindow {
   attachMuseSessionManager(win, views)
 
   const showMainWindow = (): void => {
-    if (win.isDestroyed()) return
+    if (win.isDestroyed() || startHiddenInTray) return
     if (!win.isVisible()) win.show()
   }
   win.once('ready-to-show', showMainWindow)
   win.webContents.once('did-finish-load', showMainWindow)
   setTimeout(showMainWindow, 1500)
 
-  // macOS: the red button hides the window instead of destroying it. A
-  // re-created window used to start a second Muse session manager while the
-  // old one kept its timers and gateways running (one leak per reopen).
+  win.on('show', () => {
+    trayManager?.onWindowShown()
+  })
+
+  // Closing hides instead of destroying when:
+  // - minimize-to-tray is on and the tray is alive (all platforms), or
+  // - macOS default (red button hides to Dock; a re-created window used to start
+  //   a second Muse session manager while the old one kept its timers running).
+  // Explicit quit (`quitting`) and a failed tray never trap the window.
   win.on('close', (event) => {
-    if (isMac && !quitting) {
-      event.preventDefault()
-      // Hiding a fullscreen window leaves an empty black Space behind.
-      if (win.isFullScreen()) {
-        win.once('leave-full-screen', () => win.hide())
-        win.setFullScreen(false)
-      } else {
-        win.hide()
-      }
+    const action = trayManager
+      ? trayManager.decideClose(quitting)
+      : decideCloseAction({
+          platform: process.platform,
+          isQuitting: quitting,
+          minimizeToTrayOnClose: false,
+          trayAlive: false
+        })
+    if (action === 'allow-close') return
+    event.preventDefault()
+    if (action === 'hide-to-tray') {
+      hideMainWindowToTray()
+      return
+    }
+    // Hiding a fullscreen window leaves an empty black Space behind.
+    if (win.isFullScreen()) {
+      win.once('leave-full-screen', () => win.hide())
+      win.setFullScreen(false)
+    } else {
+      win.hide()
     }
   })
   win.on('closed', () => {
@@ -283,6 +351,7 @@ let shutdownFinished = false
 app.on('before-quit', (event) => {
   quitting = true
   clearNotificationBadge()
+  trayManager?.destroy()
   if (shutdownFinished) return
   event.preventDefault()
   if (shutdownStarted) return
@@ -322,6 +391,11 @@ app.on('before-quit', (event) => {
   })
 })
 
+app.on('will-quit', () => {
+  quitting = true
+  trayManager?.destroy()
+})
+
 app.whenReady().then(async () => {
   if (!gotLock) return
   hardenVaultFilePermissions()
@@ -353,6 +427,10 @@ app.whenReady().then(async () => {
   registerDispatchMcpIpc(() => mainWindow)
   registerCredentialVaultIpc(() => mainWindow)
   void maybeStartDispatchConnectorFromEnv()
+    .then((view) => {
+      if (view) trayManager?.updateStatus({ services: { dispatchMcp: view.runtime.running } })
+    })
+    .catch(() => undefined)
   registerSlackIpc(() => mainWindow)
   registerDisplayIpc()
   if (process.platform === 'win32') {
@@ -366,8 +444,37 @@ app.whenReady().then(async () => {
   registerSchedulesIpc(() => mainWindow)
   registerOutboxIpc(() => mainWindow)
   registerPromptTemplatesIpc(() => mainWindow)
+  const tray = createDesktopTray({
+    argv: process.argv,
+    getWindow: () => mainWindow,
+    isWindowVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+    isWindowFocused: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()),
+    showWindow: () => {
+      revealMainWindow()
+    },
+    hideWindow: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide()
+    },
+    emitOpenDecisionInbox: () => decisionInboxRequests.request(),
+    requestQuit: () => {
+      quitting = true
+      app.quit()
+    }
+  })
+  trayManager = tray.manager
+  trayManager.init()
+  registerTrayIpc({
+    getWindow: () => mainWindow,
+    manager: tray.manager,
+    prefs: tray.prefs,
+    onDecisionInboxRendererReady: () => decisionInboxRequests.rendererReady()
+  })
+  trayManager.updateStatus({ services: { mobileSync: readRememberedMobileSyncEnabled() } })
   startSchedules()
+  trayManager.updateStatus({ services: { scheduler: true } })
+  startHiddenInTray = trayManager.shouldStartHidden()
   mainWindow = createMainWindow()
+  if (startHiddenInTray) trayManager.onWindowHiddenToTray()
   readyForDeepLinks = true
   const initialCueCallback = findCueCallbackArg(process.argv)
   if (initialCueCallback) pendingCueCallbacks.push(initialCueCallback)
@@ -378,8 +485,8 @@ app.whenReady().then(async () => {
   startAutoUpdater()
 
   app.on('activate', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show()
-    else mainWindow = createMainWindow()
+    if (quitting) return
+    revealMainWindow()
   })
 })
 

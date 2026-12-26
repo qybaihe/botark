@@ -51,6 +51,15 @@ import type { QwenEvent } from '@shared/qwen'
 import type { DoubaoEvent } from '@shared/doubao'
 import { SETTINGS_MENU_CHANNEL } from '@shared/settingsMenu'
 import { TRANSCRIPT_EXPORT_CHANNEL } from '@shared/transcriptExport'
+import {
+  TRAY_CHANNEL,
+  TRAY_DECISION_INBOX_READY_CHANNEL,
+  TRAY_OPEN_DECISION_INBOX_CHANNEL,
+  TRAY_STATE_CHANGED_CHANNEL,
+  TRAY_STATUS_CHANNEL,
+  type TrayStateView,
+  type TrayStatusReport
+} from '@shared/tray'
 import { SLACK_CHANNEL, SLACK_INBOUND, type SlackInbound } from '@shared/slack'
 import { WORKSPACE_CHANNEL } from '@shared/workspace'
 import { WORKSPACE_PORTAL_CHANNEL } from '@shared/workspacePortal'
@@ -663,6 +672,23 @@ const bridge: BotHubBridge = {
   },
   transcriptExport: {
     save: (request) => ipcRenderer.invoke(TRANSCRIPT_EXPORT_CHANNEL, request)
+  },
+  tray: {
+    request: (request) => ipcRenderer.invoke(TRAY_CHANNEL, request),
+    reportStatus: (status: TrayStatusReport) => {
+      ipcRenderer.send(TRAY_STATUS_CHANNEL, status)
+    },
+    onStateChanged: (listener) => {
+      const handler = (_event: unknown, state: TrayStateView) => listener(state)
+      ipcRenderer.on(TRAY_STATE_CHANGED_CHANNEL, handler)
+      return () => { ipcRenderer.removeListener(TRAY_STATE_CHANGED_CHANNEL, handler) }
+    },
+    onOpenDecisionInbox: (listener) => {
+      const handler = () => listener()
+      ipcRenderer.on(TRAY_OPEN_DECISION_INBOX_CHANNEL, handler)
+      ipcRenderer.send(TRAY_DECISION_INBOX_READY_CHANNEL)
+      return () => { ipcRenderer.removeListener(TRAY_OPEN_DECISION_INBOX_CHANNEL, handler) }
+    }
   }
 }
 
