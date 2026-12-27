@@ -155,7 +155,18 @@ async function runOrcaRpc(req: OrcaRpcRequest): Promise<OrcaRpcResponse> {
         return { ok: true, data: await client.getHistory(account.botName) }
       case 'ensureRoomChat': {
         const chatId = typeof req.chatId === 'string' ? req.chatId : undefined
-        return { ok: true, data: { chatId: await client.ensureRoomChat(account.botName, chatId) } }
+        const scope = typeof req.scope === 'string' ? req.scope.trim() || undefined : undefined
+        const requestId = typeof req.requestId === 'string' && req.requestId ? req.requestId : createId('orcareq')
+        const controller = new AbortController()
+        trackRun(req.accountId, requestId, controller)
+        try {
+          return {
+            ok: true,
+            data: { chatId: await client.ensureRoomChat(account.botName, chatId, controller.signal, scope) }
+          }
+        } finally {
+          untrackRun(req.accountId, requestId)
+        }
       }
       case 'stopRun': {
         const stopped = stopAccountRuns(req.accountId, typeof req.requestId === 'string' ? req.requestId : undefined)
@@ -186,6 +197,7 @@ async function runOrcaRpc(req: OrcaRpcRequest): Promise<OrcaRpcResponse> {
           // Home; main validates the chat (open + non-Home) before sending.
           const result = isRoomChat
             ? await client.sendToChat({
+                botName: account.botName,
                 chatId: roomChatId!,
                 text: req.text,
                 waitTimeoutSeconds: req.waitTimeoutSeconds,

@@ -21,6 +21,15 @@ const mock = vi.hoisted(() => ({
   sent: [] as OrcaMainEvent[],
   waits: new Map<string, WaitCall>(),
   completedReplies: new Map<string, string>(),
+  execArgs: [] as string[][],
+  chats: [] as Array<Record<string, unknown>>,
+  chatSeq: 0,
+  deferOrchestration: false,
+  deferred: [] as Array<{
+    args: string[]
+    opts: { signal?: AbortSignal }
+    cb: ExecCallback
+  }>,
   mainFrame: { id: 'main-frame' },
   webContents: {
     mainFrame: { id: 'main-frame' },
@@ -45,8 +54,19 @@ vi.mock('node:child_process', () => ({
     cb: ExecCallback
   ) => {
     const abortError = () => Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+    mock.execArgs.push(args)
     if (opts.signal?.aborted) {
       queueMicrotask(() => cb(abortError(), '', ''))
+      return
+    }
+    if (args[0] === 'orchestration' && args[1] === 'send' && mock.deferOrchestration) {
+      const entry = { args, opts, cb }
+      mock.deferred.push(entry)
+      opts.signal?.addEventListener('abort', () => {
+        const idx = mock.deferred.indexOf(entry)
+        if (idx >= 0) mock.deferred.splice(idx, 1)
+        cb(abortError(), '', '')
+      }, { once: true })
       return
     }
     if (args[0] === 'agent' && args[1] === 'wait') {
@@ -70,17 +90,19 @@ vi.mock('node:child_process', () => ({
     if (args[0] === 'agent' && args[1] === 'send') {
       stdout = JSON.stringify({ ok: true, result: { receipt: { requestId: `wait-${args[3]}` } } })
     } else if (args[0] === 'orchestration' && args[1] === 'send') {
-      stdout = JSON.stringify({ ok: true, result: { messageId: 'msg-new' } })
+      const newChatId = `chat-new-${++mock.chatSeq}`
+      mock.chats.push({
+        id: newChatId,
+        title: 'BotArk collaboration room',
+        home: false,
+        closed: false,
+        lastActivityAt: 300 + mock.chatSeq
+      })
+      stdout = JSON.stringify({ ok: true, result: { newChatId, messageId: 'msg-new' } })
     } else if (args[0] === 'bot' && args[1] === 'chats') {
       stdout = JSON.stringify({
         ok: true,
-        result: {
-          bot: 'scout',
-          chats: [
-            { id: 'chat-home', title: 'Home', home: true, closed: false, lastActivityAt: 100 },
-            { id: 'chat-room', title: 'BotArk collaboration room', home: false, closed: false, lastActivityAt: 200 }
-          ]
-        },
+        result: { bot: 'scout', chats: mock.chats },
         _meta: {}
       })
     } else if (args[0] === 'agent' && args[1] === 'read') {
@@ -111,6 +133,15 @@ beforeEach(() => {
   mock.sent.length = 0
   mock.waits.clear()
   mock.completedReplies.clear()
+  mock.execArgs.length = 0
+  mock.chatSeq = 0
+  mock.deferOrchestration = false
+  mock.deferred.length = 0
+  mock.chats = [
+    { id: 'chat-home', title: 'Home', home: true, closed: false, lastActivityAt: 100 },
+    { id: 'chat-closed', title: 'Closed', home: false, closed: true, lastActivityAt: 150 },
+    { id: 'chat-room', title: 'BotArk collaboration room', home: false, closed: false, lastActivityAt: 200 }
+  ]
   vi.spyOn(mock.webContents, 'send').mockImplementation((_channel: string, payload: OrcaMainEvent) => {
     mock.sent.push(payload)
   })
@@ -180,15 +211,16 @@ describe('Orca IPC hardening', () => {
 
   it('routes room sends to the dedicated chat and never resolves the Home session', async () => {
     saveOrcaAccount({ accountId: 'acc-room', botName: 'scout', updatedAtMs: Date.now() })
-    // No sessionId passed and roomChat=true with a chatId: the send must go
-    // to the dedicated chat target, not trigger a `bot chats` Home lookup.
+    // No sessionId passed and roomChat=true with a chatId: main validates
+    // the chat is open + non-Home, then sends to the dedicated chat target
+    // without resolving Home.
     const pending = rpc({
       accountId: 'acc-room',
       op: 'sendMessage',
       botId: 'room-turn-turn1',
       requestId: 'req-room-1',
       roomChat: true,
-      chatId: 'room-chat-9',
+      chatId: 'chat-room',
       text: 'room prompt'
     })
     await vi.waitFor(() => expect(mock.waits.has('wait-room prompt')).toBe(true))
@@ -197,6 +229,25 @@ describe('Orca IPC hardening', () => {
     const res = await pending
     expect(res).toMatchObject({ ok: true, data: { replyText: 'Room reply', noReply: false } })
     expect(mock.sent.some((e) => e.type === 'stream' && e.conversationId === 'room-turn-turn1')).toBe(true)
+    expect(mock.execArgs[0]?.slice(0, 4)).toEqual(['bot', 'chats', '--bot', 'scout'])
+    expect(mock.execArgs.some((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'orca_session_id:chat-room')).toBe(true)
+  })
+
+  it('rejects room sends to Home, closed, or unknown chats before reading or sending', async () => {
+    saveOrcaAccount({ accountId: 'acc-room-bad', botName: 'scout', updatedAtMs: Date.now() })
+    for (const chatId of ['chat-home', 'chat-closed', 'chat-missing']) {
+      const res = await rpc({
+        accountId: 'acc-room-bad',
+        op: 'sendMessage',
+        botId: 'room-turn-bad',
+        requestId: `req-bad-${chatId}`,
+        roomChat: true,
+        chatId,
+        text: 'room prompt'
+      })
+      expect(res).toMatchObject({ ok: false, status: 404, code: 'no-chat' })
+    }
+    expect(mock.execArgs.every((a) => a[0] === 'bot' && a[1] === 'chats')).toBe(true)
   })
 
   it('rejects room sends without a chat id and resolves them through ensureRoomChat', async () => {
@@ -222,5 +273,21 @@ describe('Orca IPC hardening', () => {
     // dedicated chat instead of validating Home.
     const reEnsured = await rpc({ accountId: 'acc-room2', op: 'ensureRoomChat', chatId })
     expect(reEnsured).toMatchObject({ ok: true })
+    if (!reEnsured.ok) throw new Error('re-ensure failed')
+    expect(chatId).not.toBe('chat-home')
+    expect(chatId).not.toBe('chat-closed')
+    expect((reEnsured.data as { chatId?: string }).chatId).toBe(chatId)
+  })
+
+  it('tracks ensureRoomChat so stopRun cancels an in-flight chat creation', async () => {
+    saveOrcaAccount({ accountId: 'acc-cancel', botName: 'scout', updatedAtMs: Date.now() })
+    mock.deferOrchestration = true
+    const pending = rpc({ accountId: 'acc-cancel', op: 'ensureRoomChat', scope: 'room-1' })
+    await vi.waitFor(() => expect(mock.deferred).toHaveLength(1))
+    const stopped = await rpc({ accountId: 'acc-cancel', op: 'stopRun' })
+    expect(stopped).toEqual({ ok: true, data: { stopped: true } })
+    const res = await pending
+    expect(res).toMatchObject({ ok: false, code: 'aborted' })
+    expect(mock.deferred).toHaveLength(0)
   })
 })

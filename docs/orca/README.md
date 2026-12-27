@@ -72,17 +72,22 @@ chat:
 
 - Before a member's first turn, BotArk resolves its room chat: an existing
   chat id persisted with the room member is re-validated (`orca bot chats
-  --bot <name> --json`), and must still exist, be open, and not be Home;
-  otherwise a fresh dedicated chat is created with `orca orchestration send
-  --to bot:<name> --chat new --type handoff`.
+  --bot <name> --json`), and must still exist, be open, and explicitly not
+  Home (`home: false`); otherwise a fresh dedicated chat is created with
+  `orca orchestration send --to bot:<name> --chat new --type handoff`, and
+  the exact created chat is verified from the send result / before-after
+  chat-list diff (never guessed by recency).
 - The turn itself is sent with `orca agent send orca_session_id:<chatId>`
   and awaited with `orca agent wait` exactly like a 1-1 chat. The member's
   persisted session id doubles as its room chat binding, so follow-up turns
   reuse the same dedicated chat; clearing the room transcript (or branching
   a room) resets it and the next turn ensures a chat again.
-- Main-side validation rejects Home chats (`home: true`) as room targets,
-  so room prompts can never land in the owner's Home conversation even if
-  a stale Home id is somehow persisted.
+- Main-side validation re-lists the bot's chats before every room send and
+  rejects missing, closed, Home (`home: true`), or home-unspecified chats as
+  room targets, so room prompts can never land in the owner's Home
+  conversation even if a stale binding is somehow persisted. Writing a
+  replacement chat resets the member's context cursor so the new chat gets
+  the full brief and room history, not a delta prompt.
 - History sync stays on the Home chat for the 1-1 conversation; room
   transcripts are local to BotArk.
 

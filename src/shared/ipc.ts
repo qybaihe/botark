@@ -1543,6 +1543,10 @@ export type OrcaRpcRequest =
       op: 'ensureRoomChat'
       /** Existing dedicated chat id to validate/repair; absent = create one. */
       chatId?: string
+      /** Cancellation id for `stopRun`; generated when absent. */
+      requestId?: string
+      /** Optional retry scope (e.g. room id) so a failed post-create check reuses only this scope's chat. */
+      scope?: string
     }
 
 export type OrcaRpcResponse =

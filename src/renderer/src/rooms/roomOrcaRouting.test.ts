@@ -22,6 +22,8 @@ describe('Collaboration room Orca dedicated-chat routing', () => {
   const listeners = new Set<AdapterListener & { id?: string }>()
   const sentMessages: OutgoingMessage[] = []
   const rpcCalls: OrcaRpcRequest[] = []
+  let suppressOrcaReply = false
+  const ensureReplacements = new Map<string, string>()
 
   const replyFrom = (id: PlatformId): PlatformAdapter => ({
     id,
@@ -45,6 +47,9 @@ describe('Collaboration room Orca dedicated-chat routing', () => {
       if (isOrca) {
         expect(msg.sessionId).toBeTruthy()
         expect(msg.sessionId).not.toBe('home-chat')
+      }
+      if (isOrca && suppressOrcaReply) {
+        return { messageId: `req_${sentMessages.length}`, acceptedAt: Date.now(), sessionId: msg.sessionId }
       }
       // The reply is delivered on the room-turn conversation id, exactly as
       // memberReply's onMessage listener collects it.
@@ -73,7 +78,7 @@ describe('Collaboration room Orca dedicated-chat routing', () => {
       // Main resolves/creates a dedicated chat; Home is never returned here
       // (enforced by orcaClient tests below).
       const requested = typeof req.chatId === 'string' ? req.chatId : undefined
-      return { ok: true, data: { chatId: requested ?? 'room-chat-1' } }
+      return { ok: true, data: { chatId: (requested && ensureReplacements.get(requested)) ?? requested ?? 'room-chat-1' } }
     }
     return { ok: true, data: {} }
   })
@@ -84,6 +89,8 @@ describe('Collaboration room Orca dedicated-chat routing', () => {
     listeners.clear()
     sentMessages.length = 0
     rpcCalls.length = 0
+    suppressOrcaReply = false
+    ensureReplacements.clear()
     for (const platform of ['meta-muse', 'orca'] as const) {
       originals.set(platform, registryMap().adapters.get(platform))
       registryMap().adapters.set(platform, replyFrom(platform))
@@ -161,5 +168,48 @@ describe('Collaboration room Orca dedicated-chat routing', () => {
     await submitBrief(room.id, `@Orcy again`)
     expect(sentMessages.at(-1)?.sessionId).toBe('room-chat-1')
     expect(rpcCalls.filter((r) => r.op === 'ensureRoomChat').length).toBe(ensureCount + 1)
+  })
+
+  it('resets cursor and full context when a stale Orca room chat is replaced', async () => {
+    suppressOrcaReply = true
+    ensureReplacements.set('stale-chat', 'fresh-chat')
+    const orcaMember = {
+      name: 'Orcy',
+      botId: 'bot_orca',
+      platform: 'orca' as const,
+      accountId: 'acc_o1',
+      sessionId: 'stale-chat',
+      cursor: 3,
+      briefKey: 'stale-brief'
+    }
+    const room: CollabRoom = {
+      id: 'room-orca-replace',
+      title: 'Orca replace room',
+      brief: 'old brief',
+      members: [orcaMember],
+      mode: 'auto',
+      limit: 2,
+      messages: [
+        { id: 'm1', author: 'User', text: 'EARLIER CONTEXT ALPHA' },
+        { id: 'm2', author: 'Orcy', authorBotId: 'bot_orca', text: 'EARLIER REPLY BETA' },
+        { id: 'm3', author: 'User', text: 'EARLIER CONTEXT GAMMA' }
+      ]
+    }
+    useRooms.setState((s) => ({ rooms: [...s.rooms, room] }))
+
+    await submitBrief(room.id, '@Orcy please continue')
+
+    const ensure = rpcCalls.find((r) => r.op === 'ensureRoomChat')
+    expect(ensure).toMatchObject({ chatId: 'stale-chat', scope: room.id })
+    const sent = sentMessages.at(-1)
+    expect(sent?.sessionId).toBe('fresh-chat')
+    // The brand-new chat must receive the full context, not a delta prompt.
+    expect(sent?.text).toContain('EARLIER CONTEXT ALPHA')
+    expect(sent?.text).toContain('EARLIER REPLY BETA')
+    expect(sent?.text).toContain('EARLIER CONTEXT GAMMA')
+    const afterMember = useRooms.getState().rooms.find((r) => r.id === room.id)!.members[0]!
+    expect(afterMember.sessionId).toBe('fresh-chat')
+    expect(afterMember.cursor).toBe(0)
+    expect(afterMember.briefKey).toBeUndefined()
   })
 })

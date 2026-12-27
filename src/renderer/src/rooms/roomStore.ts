@@ -1004,7 +1004,10 @@ async function openWorkspacePortal(scope: string): Promise<string> {
 export const NO_REPLY_ERROR = '已送达，但没有收到回复'
 export { roomFailureNotice }
 
-export const ROOM_PREP_TIMEOUT_MS = 60_000
+// Main's worst-case room chat prep is three Orca CLI calls (chat list 30s +
+// `orchestration send --chat new` 60s + post-create chat list 30s = 120s);
+// keep the renderer budget above that so it does not abandon a valid prep.
+export const ROOM_PREP_TIMEOUT_MS = 180_000
 export const ROOM_TURN_TIMEOUT_MS = SEND_HARD_TIMEOUT_MS
 export const ROOM_PREDECESSOR_GRACE_MS = 3_000
 
@@ -1282,7 +1285,8 @@ async function memberReply(
         (async () => getBridge()?.orca?.rpc({
           accountId: member.accountId,
           op: 'ensureRoomChat',
-          ...(sessionId ? { chatId: sessionId } : {})
+          ...(sessionId ? { chatId: sessionId } : {}),
+          scope: room.id
         }))(),
         signal,
         timeouts.prepMs,
@@ -1295,12 +1299,18 @@ async function memberReply(
       sessionId = ensured
     }
     signal.throwIfAborted()
-    if (sessionId && sessionId !== member.sessionId)
+    const sessionReplaced = Boolean(sessionId && sessionId !== member.sessionId)
+    if (sessionReplaced)
       update(room.id, (r) => ({
         ...r,
-        members: r.members.map((m) => (m.botId === member.botId ? { ...m, sessionId } : m))
+        members: r.members.map((m) => (m.botId === member.botId
+          ? { ...m, sessionId, cursor: 0, briefKey: undefined }
+          : m))
       }))
-    const contextMember = member.sessionId || hermesSessionKey ? member : { ...member, cursor: 0, briefKey: undefined }
+    const keepMemberContext = Boolean(member.sessionId && !sessionReplaced) || Boolean(hermesSessionKey)
+    const contextMember = keepMemberContext
+      ? member
+      : { ...member, sessionId, cursor: 0, briefKey: undefined }
     let prompt = turnPrompt(room, contextMember, trigger)
     if (refusesRoomFrame(member.platform)) {
       const portal = await boundedRoomStep(
