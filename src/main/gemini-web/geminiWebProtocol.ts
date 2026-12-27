@@ -11,8 +11,7 @@
  * unit-testable with recorded-shape fixtures.
  */
 
-import type { GeminiSearchWidget } from '@shared/gemini'
-import type { MuseMediaPartView, MuseToolCallView } from '@shared/ipc'
+import type { GeminiWebRichWidgetView, MuseMediaPartView, MuseRichWidgetView, MuseToolCallView } from '@shared/ipc'
 import {
   buildSapisidAuthHeader,
   googleAuthUserFromUrl,
@@ -101,7 +100,7 @@ export interface GeminiWebTranscriptMessage {
   thought?: string
   tools?: MuseToolCallView[]
   media?: MuseMediaPartView[]
-  richWidgets?: GeminiSearchWidget[]
+  richWidgets?: GeminiWebRichWidgetView[]
 }
 
 export interface GeminiWebConversationTranscript {
@@ -119,7 +118,12 @@ export interface GeminiWebTurnSnapshot {
   thought?: string
   tools: MuseToolCallView[]
   media: MuseMediaPartView[]
-  richWidgets: GeminiSearchWidget[]
+  richWidgets: GeminiWebRichWidgetView[]
+}
+
+export interface GeminiWebFollowUp {
+  label: string
+  query: string
 }
 
 export type GeminiWebTurnEvent = import('@shared/ipc').GeminiWebMainEvent & {
@@ -974,6 +978,250 @@ interface CandidateAccum {
  */
 const ANON_PRIMARY_CANDIDATE_KEY = 'anon'
 
+const MAX_FOLLOW_UPS = 12
+const MAX_FOLLOW_UP_TAG_CHARS = 4_096
+
+function decodeFollowUpEntities(raw: string): string {
+  return raw
+    .replace(/&quot;|&#34;/gi, '"')
+    .replace(/&apos;|&#39;/gi, "'")
+    .replace(/&lt;|&#60;/gi, '<')
+    .replace(/&gt;|&#62;/gi, '>')
+    .replace(/&amp;|&#38;/gi, '&')
+}
+
+function parseFollowUpAttrs(rawAttrs: string): { label?: string; query?: string } {
+  const attrs: { label?: string; query?: string } = {}
+  let i = 0
+  while (i < rawAttrs.length) {
+    while (i < rawAttrs.length && /\s/.test(rawAttrs[i]!)) i++
+    const nameStart = i
+    while (i < rawAttrs.length && /[A-Za-z0-9_:-]/.test(rawAttrs[i]!)) i++
+    if (i === nameStart) {
+      i++
+      continue
+    }
+    const name = rawAttrs.slice(nameStart, i).toLowerCase()
+    while (i < rawAttrs.length && /\s/.test(rawAttrs[i]!)) i++
+    if (rawAttrs[i] !== '=') continue
+    i++
+    while (i < rawAttrs.length && /\s/.test(rawAttrs[i]!)) i++
+    let value = ''
+    const quote = rawAttrs[i]
+    if (quote === '"' || quote === "'") {
+      i++
+      const valStart = i
+      while (i < rawAttrs.length && rawAttrs[i] !== quote) i++
+      value = rawAttrs.slice(valStart, i)
+      if (i < rawAttrs.length && rawAttrs[i] === quote) i++
+    } else {
+      const valStart = i
+      while (i < rawAttrs.length && !/[\s/>]/.test(rawAttrs[i]!)) i++
+      value = rawAttrs.slice(valStart, i)
+    }
+    const cleaned = decodeFollowUpEntities(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim()
+    if (name === 'label' && cleaned) attrs.label = cleaned
+    else if (name === 'query' && cleaned) attrs.query = cleaned
+  }
+  return attrs
+}
+
+function isFollowUpTagStart(text: string, index: number): boolean {
+  if (text[index] !== '<') return false
+  if (text.slice(index + 1, index + 9).toLowerCase() !== 'followup') return false
+  const next = text[index + 9]
+  return next === undefined || /[\s/>]/.test(next)
+}
+
+function findTagClose(text: string, start: number): number {
+  let quote = ''
+  const limit = Math.min(text.length, start + MAX_FOLLOW_UP_TAG_CHARS)
+  for (let i = start; i < limit; i++) {
+    const ch = text[i]!
+    if (quote) {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '>') return i
+  }
+  return -1
+}
+
+function findClosingFollowUpTag(text: string, from: number): { start: number; end: number } | null {
+  const limit = Math.min(text.length, from + MAX_FOLLOW_UP_TAG_CHARS)
+  const slice = text.slice(from, limit)
+  const match = /<\/followup\s*>/i.exec(slice)
+  if (!match) return null
+  return { start: from + match.index, end: from + match.index + match[0].length }
+}
+
+/**
+ * Strips Gemini Web's inline `<FollowUp label="..." query="..."/>` prompt-suggestion
+ * tags from assistant prose and returns them as structured follow-up items while
+ * preserving literal tags inside Markdown fenced or inline code blocks.
+ */
+export function extractGeminiWebFollowUps(
+  rawText: string,
+  opts?: { streaming?: boolean }
+): { text: string; followUps: GeminiWebFollowUp[] } {
+  if (!rawText || !/<followup(?=$|[\s/>])/i.test(rawText)) {
+    return { text: rawText, followUps: [] }
+  }
+
+  const streaming = opts?.streaming === true
+  const followUps: GeminiWebFollowUp[] = []
+  const seen = new Set<string>()
+  let out = ''
+  let strippedAny = false
+  let i = 0
+  let atLineStart = true
+
+  const recordFollowUp = (label?: string, query?: string) => {
+    const finalLabel = (label || query || '').trim()
+    const finalQuery = (query || label || '').trim()
+    if (!finalLabel && !finalQuery) return
+    const key = `${finalLabel}\0${finalQuery}`
+    if (seen.has(key) || followUps.length >= MAX_FOLLOW_UPS) return
+    seen.add(key)
+    followUps.push({ label: finalLabel, query: finalQuery })
+  }
+
+  while (i < rawText.length) {
+    // Preserve Markdown fenced code blocks (``` or ~~~).
+    if (atLineStart) {
+      let indent = i
+      while (indent < rawText.length && indent - i < 3 && rawText[indent] === ' ') indent++
+      const fenceCh = rawText[indent]
+      if (fenceCh === '`' || fenceCh === '~') {
+        let count = 0
+        while (indent + count < rawText.length && rawText[indent + count] === fenceCh) count++
+        if (count >= 3) {
+          let lineEnd = rawText.indexOf('\n', indent + count)
+          if (lineEnd < 0) {
+            out += rawText.slice(i)
+            break
+          }
+          let cursor = lineEnd + 1
+          let closed = false
+          while (cursor < rawText.length) {
+            let nextNl = rawText.indexOf('\n', cursor)
+            const endOfLine = nextNl < 0 ? rawText.length : nextNl
+            const line = rawText.slice(cursor, endOfLine).replace(/\r$/, '')
+            const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
+            cursor = nextNl < 0 ? rawText.length : nextNl + 1
+            if (closeMatch && closeMatch[1]![0] === fenceCh && closeMatch[1]!.length >= count) {
+              closed = true
+              break
+            }
+          }
+          out += rawText.slice(i, cursor)
+          i = cursor
+          atLineStart = true
+          if (!closed) break
+          continue
+        }
+      }
+    }
+
+    // Preserve inline code spans (`...`).
+    if (rawText[i] === '`') {
+      let ticks = 0
+      while (i + ticks < rawText.length && rawText[i + ticks] === '`') ticks++
+      const delim = '`'.repeat(ticks)
+      let closeIdx = rawText.indexOf(delim, i + ticks)
+      while (closeIdx >= 0) {
+        const after = closeIdx + ticks
+        if (rawText[after] !== '`') break
+        while (closeIdx < rawText.length && rawText[closeIdx] === '`') closeIdx++
+        closeIdx = rawText.indexOf(delim, closeIdx)
+      }
+      if (closeIdx >= 0) {
+        const segment = rawText.slice(i, closeIdx + ticks)
+        out += segment
+        i = closeIdx + ticks
+        atLineStart = segment.endsWith('\n')
+        continue
+      }
+      out += delim
+      i += ticks
+      atLineStart = false
+      continue
+    }
+
+    if (isFollowUpTagStart(rawText, i)) {
+      const closeIdx = findTagClose(rawText, i + 9)
+      if (closeIdx < 0) {
+        if (streaming) {
+          // Hide an incomplete trailing `<FollowUp ...` chunk while streaming.
+          strippedAny = true
+          break
+        }
+        out += rawText[i++]
+        atLineStart = false
+        continue
+      }
+      const beforeClose = rawText.slice(i + 9, closeIdx)
+      const selfClosing = /\/\s*$/.test(beforeClose)
+      const rawAttrs = selfClosing ? beforeClose.replace(/\/\s*$/, '') : beforeClose
+      const attrs = parseFollowUpAttrs(rawAttrs)
+      if (selfClosing) {
+        recordFollowUp(attrs.label, attrs.query)
+        strippedAny = true
+        i = closeIdx + 1
+        continue
+      }
+      const closing = findClosingFollowUpTag(rawText, closeIdx + 1)
+      if (closing) {
+        const innerText = decodeFollowUpEntities(rawText.slice(closeIdx + 1, closing.start)).trim()
+        recordFollowUp(attrs.label || innerText, attrs.query || innerText)
+        strippedAny = true
+        i = closing.end
+        continue
+      }
+      if (streaming) {
+        strippedAny = true
+        break
+      }
+      // Malformed unclosed `<FollowUp ...>` once done: strip only the opening tag if it had valid attrs.
+      if (attrs.label || attrs.query) {
+        recordFollowUp(attrs.label, attrs.query)
+        strippedAny = true
+        i = closeIdx + 1
+        continue
+      }
+    }
+
+    const ch = rawText[i++]!
+    out += ch
+    atLineStart = ch === '\n'
+  }
+
+  if (!strippedAny) return { text: rawText, followUps: [] }
+  const cleaned = out
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return { text: cleaned, followUps }
+}
+
+export function buildGeminiWebFollowUpWidget(
+  id: string,
+  followUps: readonly GeminiWebFollowUp[]
+): MuseRichWidgetView | undefined {
+  if (followUps.length === 0) return undefined
+  return {
+    kind: 'generic_list',
+    widgetId: `geminiweb_followup_${id}`,
+    items: followUps.map((item, idx) => ({
+      id: `followup_${idx}`,
+      title: item.label || item.query,
+      ...(item.label && item.query && item.query !== item.label ? { subtitle: item.query } : {}),
+      sendText: item.query || item.label
+    }))
+  }
+}
+
 export class GeminiWebStreamAccumulator {
   private readonly candidates = new Map<string, CandidateAccum>()
   private primaryId: string | undefined
@@ -1037,15 +1285,17 @@ export class GeminiWebStreamAccumulator {
     const responseId = primary?.responseId || this.fallbackResponseId
     const raw = primary?.latestRaw ?? []
     const tools = primary ? collectToolsFromCandidate(raw, conversationId, candidateId, done) : []
+    const extracted = extractGeminiWebFollowUps(primary?.text ?? '', { streaming: !done })
+    const followUpWidget = buildGeminiWebFollowUpWidget(candidateId, extracted.followUps)
     return {
       conversationId,
       responseId,
       candidateId,
-      text: primary?.text ?? '',
+      text: extracted.text,
       thought: primary?.thought,
       tools,
       media: primary ? [...primary.media.values()] : [],
-      richWidgets: []
+      richWidgets: followUpWidget ? [followUpWidget] : []
     }
   }
 
@@ -1179,9 +1429,12 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
   const flushAssistant = () => {
     if (!pendingAssistant) return
     const candId = pendingAssistant.candidateId || `turn_${turnSeq}`
-    const text = pendingAssistant.text.trim()
+    const extracted = extractGeminiWebFollowUps(pendingAssistant.text)
+    const text = extracted.text.trim()
+    const followUpWidget = buildGeminiWebFollowUpWidget(candId, extracted.followUps)
+    const richWidgets: GeminiWebRichWidgetView[] = followUpWidget ? [followUpWidget] : []
     const tools = collectToolsFromCandidate(pendingAssistant.latestRaw, conversationId, candId, true)
-    if (text || tools.length > 0 || pendingAssistant.media.size > 0) {
+    if (text || tools.length > 0 || pendingAssistant.media.size > 0 || richWidgets.length > 0) {
       messages.push({
         id: pendingAssistant.candidateId || `geminiweb_${conversationId}_a_${turnSeq}`,
         role: 'assistant',
@@ -1189,7 +1442,8 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
         createdAt: pendingAssistant.createdAt || (currentUserCreatedAt ? currentUserCreatedAt + 1000 : Date.now()),
         thought: pendingAssistant.thought,
         tools: tools.length > 0 ? tools : undefined,
-        media: pendingAssistant.media.size > 0 ? [...pendingAssistant.media.values()] : undefined
+        media: pendingAssistant.media.size > 0 ? [...pendingAssistant.media.values()] : undefined,
+        richWidgets: richWidgets.length > 0 ? richWidgets : undefined
       })
     }
     lastTurn = {
@@ -1244,11 +1498,14 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
       let assistantMsg: GeminiWebTranscriptMessage | undefined
       if (candidate && candRaw) {
         const candId = candidate.candidateId
-        const text = candidate.text.trim()
+        const extracted = extractGeminiWebFollowUps(candidate.text)
+        const text = extracted.text.trim()
+        const followUpWidget = buildGeminiWebFollowUpWidget(candId || `rpc_${rpcTurns.length}`, extracted.followUps)
+        const richWidgets: GeminiWebRichWidgetView[] = followUpWidget ? [followUpWidget] : []
         const tools = collectToolsFromCandidate(candidate.raw, conversationId, candId, true)
         const media = new Map<string, MuseMediaPartView>()
         collectMediaFromTree(candidate.raw, media)
-        if (text || tools.length > 0 || media.size > 0) {
+        if (text || tools.length > 0 || media.size > 0 || richWidgets.length > 0) {
           assistantMsg = {
             id: candId || `geminiweb_${conversationId}_a_rpc_${rpcTurns.length}`,
             role: 'assistant',
@@ -1256,7 +1513,8 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
             createdAt: candidate.createdAt || ts || Date.now(),
             thought: collectThoughtFromCandidate(candidate.raw),
             tools: tools.length > 0 ? tools : undefined,
-            media: media.size > 0 ? [...media.values()] : undefined
+            media: media.size > 0 ? [...media.values()] : undefined,
+            richWidgets: richWidgets.length > 0 ? richWidgets : undefined
           }
         }
       }

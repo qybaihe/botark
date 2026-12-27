@@ -3,6 +3,7 @@ import {
   buildBatchexecuteBody,
   buildDeleteConversationPayload,
   buildGeminiWebBatchexecuteUrl,
+  buildGeminiWebFollowUpWidget,
   buildGeminiWebSapisidHeader,
   buildGeminiWebStreamGenerateUrl,
   buildGetConversationPayload,
@@ -11,6 +12,7 @@ import {
   buildStreamGenerateBody,
   buildStreamGeneratePayload,
   extractGeminiWebBootstrap,
+  extractGeminiWebFollowUps,
   extractGeminiWebInitData,
   GEMINI_WEB_ORIGIN,
   GEMINI_WEB_RPC_IDS,
@@ -672,6 +674,140 @@ describe('image-only user turns in Gemini Web history', () => {
     expect(transcript.messages.find((m) => m.id === 'r_img_0')?.media).toEqual([
       expect.objectContaining({ kind: 'image', name: 'diagram.png', mimeType: 'image/png' })
     ])
+  })
+})
+
+describe('Gemini Web FollowUp tag extraction (#342)', () => {
+  it('strips inline <FollowUp .../> tags into optional generic_list widgets in AF_initDataCallback and hNvQHb history', () => {
+    const rawReply = 'OK\n<FollowUp label="需要继续吗？" query="请继续。"/>'
+
+    const initData = [
+      {
+        key: 'ds:1',
+        data: [
+          null,
+          [
+            [
+              ['r_fu_1', ['只回复 OK'], null, [1700000100, 0]],
+              [['rc_fu_1', [rawReply], null, [1700000102, 0]]]
+            ]
+          ]
+        ]
+      }
+    ]
+    const fromInit = parseGeminiWebConversation(initData, 'c_fu_init')
+    const initAssistant = fromInit.messages.find((m) => m.role === 'assistant')
+    expect(initAssistant?.text).toBe('OK')
+    expect(initAssistant?.text).not.toContain('<FollowUp')
+    expect(initAssistant?.richWidgets).toEqual([
+      {
+        kind: 'generic_list',
+        widgetId: 'geminiweb_followup_rc_fu_1',
+        items: [
+          {
+            id: 'followup_0',
+            title: '需要继续吗？',
+            subtitle: '请继续。',
+            sendText: '请继续。'
+          }
+        ]
+      }
+    ])
+
+    const rpcPayload = [
+      [
+        [
+          ['c_fu_rpc', 'r_rpc_fu'],
+          [1700000200, 0],
+          [['只回复 OK']],
+          [[['rc_rpc_fu', [rawReply], null, [1700000202, 0]]]]
+        ]
+      ]
+    ]
+    const fromRpc = parseGeminiWebConversation(rpcPayload, 'c_fu_rpc')
+    const rpcAssistant = fromRpc.messages.find((m) => m.role === 'assistant')
+    expect(rpcAssistant?.text).toBe('OK')
+    expect(rpcAssistant?.richWidgets).toEqual([
+      {
+        kind: 'generic_list',
+        widgetId: 'geminiweb_followup_rc_rpc_fu',
+        items: [
+          {
+            id: 'followup_0',
+            title: '需要继续吗？',
+            subtitle: '请继续。',
+            sendText: '请继续。'
+          }
+        ]
+      }
+    ])
+  })
+
+  it('handles attribute order, quotes, entities, > inside attrs, paired tags, deduplication, and empty tags', () => {
+    const input = [
+      'Answer body.',
+      `<followup query='Compare a &gt; b &amp; &quot;c&quot;' label='Compare a > b' />`,
+      '<FollowUp label="Same text" query="Same text"/>',
+      '<FollowUp label="Same text" query="Same text"/>',
+      '<FollowUp label="Details">Show full details</FollowUp>',
+      '<FollowUp />'
+    ].join('\n')
+
+    const extracted = extractGeminiWebFollowUps(input)
+    expect(extracted.text).toBe('Answer body.')
+    expect(extracted.followUps).toEqual([
+      { label: 'Compare a > b', query: 'Compare a > b & "c"' },
+      { label: 'Same text', query: 'Same text' },
+      { label: 'Details', query: 'Show full details' }
+    ])
+    expect(buildGeminiWebFollowUpWidget('cand_1', extracted.followUps)).toEqual({
+      kind: 'generic_list',
+      widgetId: 'geminiweb_followup_cand_1',
+      items: [
+        { id: 'followup_0', title: 'Compare a > b', subtitle: 'Compare a > b & "c"', sendText: 'Compare a > b & "c"' },
+        { id: 'followup_1', title: 'Same text', sendText: 'Same text' },
+        { id: 'followup_2', title: 'Details', subtitle: 'Show full details', sendText: 'Show full details' }
+      ]
+    })
+  })
+
+  it('preserves literal <FollowUp .../> tags inside fenced and inline Markdown code', () => {
+    const input = [
+      'Inline example: `<FollowUp label="inline" query="keep"/>` stays literal.',
+      '',
+      '```xml',
+      '<FollowUp label="fenced" query="keep"/>',
+      '```',
+      '',
+      '<FollowUp label="Real follow-up" query="Run this"/>'
+    ].join('\n')
+
+    const extracted = extractGeminiWebFollowUps(input)
+    expect(extracted.text).toContain('`<FollowUp label="inline" query="keep"/>`')
+    expect(extracted.text).toContain('```xml\n<FollowUp label="fenced" query="keep"/>\n```')
+    expect(extracted.text).not.toContain('Real follow-up')
+    expect(extracted.followUps).toEqual([{ label: 'Real follow-up', query: 'Run this' }])
+  })
+
+  it('hides incomplete trailing <FollowUp chunks during streaming and emits the widget once closed', () => {
+    const acc = new GeminiWebStreamAccumulator()
+    const partial = acc.push([[[['c_s', 'r_s', 'rc_s']], ['OK\n<FollowUp label="需要继']]])
+    expect(partial?.text).toBe('OK')
+    expect(partial?.richWidgets).toEqual([])
+
+    const complete = acc.push([[[['c_s', 'r_s', 'rc_s']], ['OK\n<FollowUp label="需要继续吗？" query="请继续。"/>']]])
+    expect(complete?.text).toBe('OK')
+    expect(complete?.richWidgets).toEqual([
+      {
+        kind: 'generic_list',
+        widgetId: 'geminiweb_followup_rc_s',
+        items: [{ id: 'followup_0', title: '需要继续吗？', subtitle: '请继续。', sendText: '请继续。' }]
+      }
+    ])
+
+    const finalSnap = acc.snapshot(true)
+    expect(finalSnap?.text).toBe('OK')
+    expect(finalSnap?.richWidgets).toHaveLength(1)
   })
 })
 

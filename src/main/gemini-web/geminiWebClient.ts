@@ -1276,7 +1276,7 @@ async function consumeGeminiWebStream(opts: {
     if (!replyId) {
       replyId = snap.candidateId.startsWith('rc_') ? `geminiweb_${snap.candidateId}` : `geminiweb_reply_${messageId}`
     }
-    const metaSig = JSON.stringify([snap.thought, snap.tools, snap.media])
+    const metaSig = JSON.stringify([snap.thought, snap.tools, snap.media, snap.richWidgets])
     if (!done && snap.text === lastText && metaSig === lastMetaSig) return
     if (snap.text.length > lastText.length || done) lastText = snap.text
     lastMetaSig = metaSig
@@ -1343,7 +1343,9 @@ async function consumeGeminiWebStream(opts: {
       if (value) handleChunk(decoder.decode(value, { stream: true }))
     }
     const finalSnap = accumulator.snapshot(true)
-    const hasFinalContent = Boolean(finalSnap && (finalSnap.text || finalSnap.media.length > 0 || finalSnap.tools.length > 0))
+    const hasFinalContent = Boolean(
+      finalSnap && (finalSnap.text || finalSnap.media.length > 0 || finalSnap.tools.length > 0 || finalSnap.richWidgets.length > 0)
+    )
     if (!hasFinalContent) {
       recoveryAttempted = true
       const recovered = await recoverGeminiWebReplyFromHistory(accountId, conversationId, messageId, run.sessionId, opts.promptText, replyId, overallSignal)
@@ -1352,7 +1354,7 @@ async function consumeGeminiWebStream(opts: {
         onEvent(recovered)
         return
       }
-      if (!finalSnap || (!finalSnap.conversationId && !finalSnap.text && !finalSnap.media.length && !finalSnap.tools.length)) {
+      if (!finalSnap || (!finalSnap.conversationId && !finalSnap.text && !finalSnap.media.length && !finalSnap.tools.length && !finalSnap.richWidgets.length)) {
         const emptyError = new GeminiWebRpcError(502, 'Gemini Web returned no StreamGenerate payload')
         if (!accepted) throw emptyError
         onEvent({
@@ -1417,7 +1419,9 @@ async function recoverGeminiWebReplyFromHistory(
       (normalizedPrompt ? m.text.trim() === normalizedPrompt : !m.text.trim() && Boolean(m.media?.length))
     )
     if (promptIdx < 0) continue
-    const reply = transcript.messages.slice(promptIdx + 1).find((m) => m.role === 'assistant' && (m.text || m.media?.length))
+    const reply = transcript.messages.slice(promptIdx + 1).find((m) =>
+      m.role === 'assistant' && (m.text || m.media?.length || m.richWidgets?.length)
+    )
     if (!reply) continue
     return {
       type: 'stream',
