@@ -2542,7 +2542,7 @@ export const KO: Record<string, string> = {
   "{summary} · {detail}": "{summary} · {detail}",
   "{name} resets in {time}": "{name} {time} 후 초기화",
   "{name} {status}": "{name} {status}",
-  "{name} {remaining}": "{name} {remaining} 남음",
+  "{name} {remaining}": "{name} {remaining}",
   "{m}m": "{m}분",
   "{h}h {m}m": "{h}시간 {m}분",
   "{d}d {h}h": "{d}일 {h}시간",

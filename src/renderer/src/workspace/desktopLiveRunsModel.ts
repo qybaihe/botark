@@ -128,9 +128,8 @@ export function resolveDesktopRunAccountId(
   const room = target.room
   if (!room) return undefined
   const member =
-    room.members.find((candidate) => candidate.botId === run.botId) ??
-    room.members.find((candidate) => candidate.botId === target.targetId) ??
-    room.members[0]
+    (run.botId ? room.members.find((candidate) => candidate.botId === run.botId) : undefined) ??
+    room.members.find((candidate) => candidate.platform === run.platformId)
   return member?.accountId || undefined
 }
 

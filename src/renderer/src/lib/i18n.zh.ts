@@ -939,7 +939,7 @@ export const ZH: Record<string, string> = {
   "{summary} · {detail}": "{summary} · {detail}",
   "{name} resets in {time}": "{name} 将在 {time} 后重置",
   "{name} {status}": "{name} {status}",
-  "{name} {remaining}": "{name} 剩余 {remaining}",
+  "{name} {remaining}": "{name} {remaining}",
   "{m}m": "{m} 分钟",
   "{h}h {m}m": "{h} 小时 {m} 分",
   "{d}d {h}h": "{d} 天 {h} 小时",

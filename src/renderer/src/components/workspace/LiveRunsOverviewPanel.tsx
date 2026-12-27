@@ -336,6 +336,7 @@ const LiveRunOverviewRow = memo(function LiveRunOverviewRow({
             {quota && (
               <span data-testid="live-run-quota" className="inline-flex min-w-0 items-center gap-1">
                 <QuotaStatusBadge quota={quota} />
+                {' '}
                 <span className="truncate text-[10.5px] text-ink-muted">{quota.label}</span>
               </span>
             )}

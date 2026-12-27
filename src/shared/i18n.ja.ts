@@ -2540,7 +2540,7 @@ export const JA: Record<string, string> = {
   "{summary} · {detail}": "{summary} · {detail}",
   "{name} resets in {time}": "{name} は {time} 後にリセット",
   "{name} {status}": "{name} {status}",
-  "{name} {remaining}": "{name} 残り {remaining}",
+  "{name} {remaining}": "{name} {remaining}",
   "{m}m": "{m}分",
   "{h}h {m}m": "{h}時間{m}分",
   "{d}d {h}h": "{d}日{h}時間",

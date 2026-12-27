@@ -163,6 +163,44 @@ describe('desktopLiveRunsModel — target resolution and jump', () => {
     expect(resolveDesktopRunAccountId(run({ runId: 'room:gone', kind: 'room', roomId: 'gone' }), lookup)).toBeUndefined()
   })
 
+  it('matches room fallback accounts by platform and omits cross-platform quota attribution', () => {
+    const mixedRoom: CollabRoom = {
+      ...room('r2'),
+      members: [
+        { botId: 'muse-bot', accountId: 'acc-muse', platform: 'meta-muse', name: 'Muse', cursor: 0 },
+        { botId: 'grok-bot', accountId: 'acc-grok', platform: 'grok', name: 'Grok', cursor: 0 }
+      ]
+    }
+    const lookup = { bots: [bot('b1')], rooms: [mixedRoom] }
+    expect(
+      resolveDesktopRunAccountId(
+        run({ runId: 'room:r2', kind: 'room', roomId: 'r2', botId: '', platformId: 'grok' }),
+        lookup
+      )
+    ).toBe('acc-grok')
+    expect(
+      resolveDesktopRunAccountId(
+        run({ runId: 'room:r2', kind: 'room', roomId: 'r2', botId: '', platformId: 'hermes' }),
+        lookup
+      )
+    ).toBeUndefined()
+    expect(
+      resolveDesktopRunAccountId(
+        run({ runId: 'room:r2', kind: 'room', roomId: 'r2', botId: 'muse-bot', platformId: 'meta-muse' }),
+        lookup
+      )
+    ).toBe('acc-muse')
+
+    // A room whose only member is on a different platform must not lend its account to the run.
+    const museOnly = { bots: [bot('b1')], rooms: [room('r3')] }
+    expect(
+      resolveDesktopRunAccountId(
+        run({ runId: 'room:r3', kind: 'room', roomId: 'r3', botId: '', platformId: 'grok' }),
+        museOnly
+      )
+    ).toBeUndefined()
+  })
+
   it('jumps to a bot chat or collaboration room and closes the Live Runs panel', () => {
     vi.spyOn(useBotStore.getState(), 'refreshBotHistory').mockResolvedValue(undefined)
     expect(jumpToDesktopLiveRun(run({ kind: 'bot', botId: 'b1' }))).toBe(true)

@@ -127,6 +127,18 @@ describe('summarizeMuseQuotaSnapshot', () => {
     expect(formatQuotaRemainingLabel(summary, en)).toBe('0% left')
     expect(formatQuotaShortText(summary, en)).toBe('0%')
   })
+
+  it('keeps a tiny positive remaining fraction low with a non-exhausted label', () => {
+    const summary = summarizeMuseAccountQuota(account('m1'), museSnapshot(99.9999))
+    expect(summary.status).toBe('low')
+    expect(summary.remainingRatio).toBe(0)
+    const en = (text: string, vars?: Record<string, string | number>) => translate('en', text, vars)
+    expect(formatQuotaRemainingLabel(summary, en)).toBe('0% left')
+    expect(formatQuotaShortText(summary, en)).toBe('0%')
+    expect(formatQuotaFleetSummary([summary], 1_800_000_000_000, en)).toBe(
+      '0/1 accounts healthy · Account m1 0% left'
+    )
+  })
 })
 
 describe('summarizeAntigravityAccountQuota', () => {
@@ -476,6 +488,31 @@ describe('staleness, ranking, timestamps, and fleet summary', () => {
       if (locale === 'ca') expect(line).toContain('2 h 5 min')
     }
     expect(formatQuotaFleetSummary(quotas, NOW, tZh)).not.toContain('accounts healthy')
+  })
+
+  it('does not duplicate the remaining word in localized fleet summaries without a reset time', () => {
+    const quotas: AccountQuotaSummary[] = [
+      summary({ accountId: 'ok', label: 'Muse', status: 'ok', remainingRatio: 0.9 }),
+      summary({ accountId: 'low', label: 'Low', status: 'low', remainingRatio: 0.15 })
+    ]
+    const expected: Record<'en' | 'zh' | 'ja' | 'es' | 'ko' | 'ca', string> = {
+      en: '1/2 accounts healthy · Low 15% left',
+      zh: '1/2 个账号健康 · Low 剩余 15%',
+      ja: '1/2 アカウントが正常 · Low 残り 15%',
+      es: '1/2 cuentas saludables · Low 15% restante',
+      ko: '1/2개 계정 정상 · Low 15% 남음',
+      ca: '1/2 comptes saludables · Low 15% restant'
+    }
+    for (const [locale, line] of Object.entries(expected) as Array<[keyof typeof expected, string]>) {
+      const t = (text: string, vars?: Record<string, string | number>) => translate(locale, text, vars)
+      expect(formatQuotaFleetSummary(quotas, NOW, t), locale).toBe(line)
+    }
+    const zh = (text: string, vars?: Record<string, string | number>) => translate('zh', text, vars)
+    const ja = (text: string, vars?: Record<string, string | number>) => translate('ja', text, vars)
+    const ko = (text: string, vars?: Record<string, string | number>) => translate('ko', text, vars)
+    expect(formatQuotaFleetSummary(quotas, NOW, zh)).not.toContain('剩余 剩余')
+    expect(formatQuotaFleetSummary(quotas, NOW, ja)).not.toContain('残り 残り')
+    expect(formatQuotaFleetSummary(quotas, NOW, ko)).not.toContain('남음 남음')
   })
 
   it('shows staleness and unknown details in the fleet summary, and handles empty input', () => {

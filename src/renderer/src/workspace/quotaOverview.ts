@@ -390,8 +390,10 @@ export function formatQuotaRemainingLabel(quota: AccountQuotaSummary, t: TFn): s
   if (isRateLimitedQuota(quota)) return t('quotaOverview.rateLimited')
   if (quota.status === 'exhausted') return t('quotaOverview.exhausted')
   if (quota.remainingRatio !== undefined) {
-    if (quota.remainingRatio <= 0) return t('quotaOverview.exhausted')
-    return t('quotaOverview.remaining', { pct: Math.round(quota.remainingRatio * 100) })
+    // Only `exhausted` (handled above) may claim exhaustion. A positive but tiny remaining
+    // fraction can clamp to `0` in AccountQuotaSummary while the status stays `low`.
+    const pct = Math.round(Math.max(0, Math.min(1, quota.remainingRatio)) * 100)
+    return t('quotaOverview.remaining', { pct })
   }
   return quota.remainingText ?? t('quotaOverview.unknown')
 }

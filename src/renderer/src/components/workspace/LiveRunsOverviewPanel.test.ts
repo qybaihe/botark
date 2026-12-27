@@ -565,9 +565,42 @@ describe('LiveRunsOverviewPanel', () => {
     )
     const row = findByTestId(host, 'live-run-bot:bot-1')!
     const quotaBadge = findByTestId(row, 'live-run-quota')!
-    expect(quotaBadge.textContent).toContain('8%')
-    expect(quotaBadge.textContent).toContain('Muse #2')
+    expect(quotaBadge.textContent).toBe('8% Muse #2')
     expect(findByTestId(row, 'quota-account-hint')!.textContent).toContain('Recommended: Other (90% left)')
+  })
+
+  it('omits quota badges and switch hints for room runs whose platform matches no room member', async () => {
+    useBotStore.setState({
+      bots: [makeBot('bot-1', 'Muse Writer')],
+      accounts: {
+        'acc-bot-1': {
+          id: 'acc-bot-1',
+          platformId: 'meta-muse',
+          label: 'Muse #2',
+          displayName: 'Muse #2',
+          handle: '@muse2',
+          status: 'online'
+        }
+      }
+    })
+    useQuotaSnapshotStore.setState({
+      muse: { 'acc-bot-1': museSnap(92, 42 * 60_000) },
+      loadedAt: { 'acc-bot-1': NOW }
+    })
+    const crossPlatformRoomRun: DesktopLiveRunView = {
+      ...ROOM_RUN,
+      botId: '',
+      botName: 'Grok',
+      platformId: 'grok'
+    }
+    seedRuns([crossPlatformRoomRun])
+    await act(async () => {
+      root!.render(createElement(LiveRunsOverviewPanel, { now: NOW, sync: false }))
+    })
+
+    const row = findByTestId(host, 'live-run-room:room-1')!
+    expect(findByTestId(row, 'live-run-quota')).toBeUndefined()
+    expect(findByTestId(row, 'quota-account-hint')).toBeUndefined()
   })
 
   it('renders the localized empty state across all 6 locales', async () => {
