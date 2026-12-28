@@ -809,5 +809,93 @@ describe('Gemini Web FollowUp tag extraction (#342)', () => {
     expect(finalSnap?.text).toBe('OK')
     expect(finalSnap?.richWidgets).toHaveLength(1)
   })
+
+  it('preserves fenced code blank lines/trailing spaces and Markdown hard breaks when stripping tags (PR #344 review)', () => {
+    const input = 'Intro  \n```js\nconst a = 1  \n\n\n\nconst b = 2\n```\n<FollowUp label="More" query="More?"/>'
+    const extracted = extractGeminiWebFollowUps(input)
+    expect(extracted.text).toBe('Intro  \n```js\nconst a = 1  \n\n\n\nconst b = 2\n```')
+    expect(extracted.followUps).toEqual([{ label: 'More', query: 'More?' }])
+
+    // Mid-message tag strips only its own line without touching surrounding hard breaks or distant blank lines.
+    const mid = 'Line 1  \n<FollowUp label="Mid" query="Mid?"/>\nLine 2\n\n\nLine 3'
+    const midOut = extractGeminiWebFollowUps(mid)
+    expect(midOut.text).toBe('Line 1  \nLine 2\n\n\nLine 3')
+    expect(midOut.followUps).toEqual([{ label: 'Mid', query: 'Mid?' }])
+
+    // Inline tags clean only immediately adjacent horizontal spaces.
+    const inline = extractGeminiWebFollowUps('Hello <FollowUp label="A" query="B"/> world')
+    expect(inline.text).toBe('Hello world')
+    expect(inline.followUps).toEqual([{ label: 'A', query: 'B' }])
+  })
+
+  it('never allows paired <FollowUp>...</FollowUp> to swallow multi-line prose, nested tags, or fenced code (PR #344 review)', () => {
+    const prose = 'Use <FollowUp> like this.\n\nHere is a long explanation…\n\nAnd close with </FollowUp> at the end.'
+    expect(extractGeminiWebFollowUps(prose)).toEqual({ text: prose, followUps: [] })
+
+    const withFence = 'Use <FollowUp> tag.\n```xml\n</FollowUp>\n```\nMore text after.'
+    expect(extractGeminiWebFollowUps(withFence)).toEqual({ text: withFence, followUps: [] })
+
+    const withInlineCode = 'Use <FollowUp> with `code` </FollowUp> here.'
+    expect(extractGeminiWebFollowUps(withInlineCode)).toEqual({ text: withInlineCode, followUps: [] })
+
+    const withNestedTag = 'Use <FollowUp><b>bold</b></FollowUp> here.'
+    expect(extractGeminiWebFollowUps(withNestedTag)).toEqual({ text: withNestedTag, followUps: [] })
+
+    // Streaming prose mentioning <FollowUp> across lines must not be hidden.
+    expect(extractGeminiWebFollowUps(prose, { streaming: true })).toEqual({ text: prose, followUps: [] })
+  })
+
+  it('strips C0 controls, bidi overrides, and lone surrogates from attrs and paired innerText, caps lengths, and avoids double-decoding entities', () => {
+    const longLabel = 'L'.repeat(300)
+    const longQuery = 'Q'.repeat(1200)
+    const input = [
+      'Body',
+      `<FollowUp label="Hi\u0007\u202E\u2066\uD800there &amp;lt;ok&amp;gt;" query="Run\u0000\u061C\uDC00now"/>`,
+      `<FollowUp label="Pair\u202A">Inner\u0007\u202E\uD800text\u2069</FollowUp>`,
+      `<FollowUp label="${longLabel}" query="${longQuery}"/>`,
+      `<FollowUp label="${'a'.repeat(239)}🚀" query="${'b'.repeat(999)}🚀"/>`
+    ].join('\n')
+
+    const extracted = extractGeminiWebFollowUps(input)
+    expect(extracted.text).toBe('Body')
+    expect(extracted.followUps[0]).toEqual({ label: 'Hithere &lt;ok&gt;', query: 'Runnow' })
+    expect(extracted.followUps[1]).toEqual({ label: 'Pair', query: 'Innertext' })
+    expect(extracted.followUps[2]!.label.length).toBe(240)
+    expect(extracted.followUps[2]!.query.length).toBe(1000)
+    // Surrogate pair at the cap boundary must not be split into a lone surrogate.
+    const loneSurrogateRe = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+    expect(loneSurrogateRe.test(extracted.followUps[3]!.label)).toBe(false)
+    expect(loneSurrogateRe.test(extracted.followUps[3]!.query)).toBe(false)
+    expect(extracted.followUps[3]!.label.length).toBeLessThanOrEqual(240)
+    expect(extracted.followUps[3]!.query.length).toBeLessThanOrEqual(1000)
+  })
+
+  it('stays fast (linear time) on adversarial unclosed <FollowUp inputs while still parsing valid tags after broken ones', () => {
+    const noGt = '<FollowUp label="'.repeat(50_000)
+    const t0 = performance.now()
+    const res1 = extractGeminiWebFollowUps(noGt)
+    const elapsed1 = performance.now() - t0
+    expect(res1.followUps).toEqual([])
+    expect(res1.text.length).toBe(noGt.length)
+    expect(elapsed1).toBeLessThan(250)
+
+    const withDistantGt = `${'<FollowUp label="'.repeat(50_000)}${'x'.repeat(5_000)}>`
+    const t1 = performance.now()
+    const res2 = extractGeminiWebFollowUps(withDistantGt)
+    const elapsed2 = performance.now() - t1
+    expect(res2.followUps).toEqual([])
+    expect(res2.text.length).toBe(withDistantGt.length)
+    expect(elapsed2).toBeLessThan(250)
+
+    const withDistantFence = `${'<FollowUp label="'.repeat(500)}\n\`\`\`xml\n<FollowUp label="fenced" query="keep"/>\n\`\`\``
+    const resFence = extractGeminiWebFollowUps(withDistantFence)
+    expect(resFence.followUps).toEqual([])
+    expect(resFence.text).toBe(withDistantFence)
+
+    const brokenThenValid = 'Text <FollowUp broken\n<FollowUp label="Next" query="Go next"/>'
+    const res3 = extractGeminiWebFollowUps(brokenThenValid)
+    expect(res3.text).toBe('Text <FollowUp broken')
+    expect(res3.followUps).toEqual([{ label: 'Next', query: 'Go next' }])
+  })
 })
 
