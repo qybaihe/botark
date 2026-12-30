@@ -896,6 +896,40 @@ describe('streamChat post-reply settle (#237)', () => {
     }
   })
 
+  it('fires onApprovalPending only for approvals scoped to this turn’s session (#376)', async () => {
+    vi.useFakeTimers()
+    const fake = new FakeGateway()
+    const channel = new MuseChatChannel(fake as unknown as MuseNativeGateway)
+    const accepted = deferred<void>()
+    const onApprovalPending = vi.fn()
+    const turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'Draft notes', nodeId: 'dev', sessionId: 'sess_1',
+      onAck: () => accepted.resolve(),
+      onApprovalPending
+    }, vi.fn(), { settleMs: 20, postReplyGraceMs: 100, timeoutMs: 5_000 })
+    try {
+      await accepted.promise
+      // Another session on the same account asking for approval must not trip this turn's guard.
+      fake.pushChatEvent('agent.status', { session_id: 'other_session', activity_code: 'needs_approval' }, 1)
+      expect(onApprovalPending).not.toHaveBeenCalled()
+
+      fake.pushChatEvent('agent.status', { session_id: 'sess_1', activity_code: 'needs_approval' }, 2)
+      expect(onApprovalPending).toHaveBeenCalledTimes(1)
+
+      // Interactive callers still finish normally once the approval clears.
+      fake.pushChatEvent('agent.status', { session_id: 'sess_1', activity_code: 'working' }, 3)
+      fake.pushChatEvent('delta.message_done', {
+        session_id: 'sess_1', message_id: 'bot_1', status: 'completed', display_text: 'Done.'
+      }, 4)
+      fake.pushChatEvent('agent.status', { session_id: 'sess_1', activity_code: 'online' }, 5)
+      await vi.advanceTimersByTimeAsync(40)
+      expect((await turn).text).toBe('Done.')
+    } finally {
+      channel.stop()
+      vi.useRealTimers()
+    }
+  })
+
   it('blocks post-reply grace on task.status approval requests until approval resolution', async () => {
     vi.useFakeTimers()
     const fake = new FakeGateway()

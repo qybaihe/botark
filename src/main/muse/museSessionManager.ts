@@ -1226,6 +1226,15 @@ export class MuseSessionManager {
     return museTransportMode() === 'native' && Boolean(this.native.peek(accountId)?.gateway.isReady())
   }
 
+  /**
+   * Shared per-account native Noise client (gateway + `chat.subscribe` channel) for main-process
+   * callers that run isolated turns outside `activeStreams` (Dispatch MCP Muse delegation, #376).
+   * Reusing this registry keeps one gateway per account instead of opening a second socket.
+   */
+  nativeClient(accountId: string): MuseNativeClient {
+    return this.native.get(accountId)
+  }
+
   private async hasSessionCookie(accountId: string, signal?: AbortSignal): Promise<boolean> {
     const ses = electronSession.fromPartition(partitionForAccount(accountId))
     const read = () => ses.cookies.get({ name: 'hatch_sess' })

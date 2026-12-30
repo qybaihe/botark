@@ -16,12 +16,14 @@ import {
 
 const GROK_TARGET: DispatchAgentTarget = { accountId: 'acc-1', agentId: 'agent-research' }
 const QWEN_TARGET: DispatchAgentTarget = { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' }
+const MUSE_TARGET: DispatchAgentTarget = { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' }
 const ROOM_TARGET: DispatchAgentTarget = { kind: 'room', roomId: 'room_research' }
 const OTHER_ROOM: DispatchAgentTarget = { kind: 'room', roomId: 'room_private' }
 
 const CATALOG = [
   { id: 'acc-1:agent-research', name: 'Research Bot', description: 'Finds sources', kind: 'bot' as const, platformId: 'grok' },
   { id: 'bot:qwen:qwen_1', name: 'Qwen (API Key)', description: 'Stateless', kind: 'bot' as const, platformId: 'qwen' },
+  { id: 'bot:meta-muse:muse_1', name: 'Meta Muse', description: 'Fresh session', kind: 'bot' as const, platformId: 'meta-muse' },
   { id: 'room:room_research', name: 'Research Squad', description: 'Collaboration room', kind: 'room' as const, platformId: 'room' }
 ]
 
@@ -409,5 +411,95 @@ describe('Dispatch MCP multi-platform & room targets (#376)', () => {
     const res = await inflight
     expect(res.status).toBe(401)
     expect(res.payload['error']).toBe('token_revoked')
+  })
+
+  it('refuses a non-allowlisted Meta Muse target with agent_not_allowed, audits out_of_scope, and makes zero Muse calls (#376)', async () => {
+    const runTask = vi.fn(async () => 'should never run')
+    // The token asks for Muse, but the global allowlist does not include it (legacy config upgraded in place).
+    const ctx = await startServer({
+      globalAllowlist: [GROK_TARGET],
+      tokenScopes: { main: [GROK_TARGET, MUSE_TARGET] },
+      runTask
+    })
+
+    const listed = await callTool(ctx.server.mcpUrl, ctx.token(), 'list_agents')
+    expect((listed.payload['agents'] as Array<{ id: string }>).map((a) => a.id)).toEqual(['acc-1:agent-research'])
+
+    for (const agentId of ['bot:meta-muse:muse_1', 'muse_1']) {
+      const res = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', { agent_id: agentId, task: 'Hi Muse' })
+      expect(res.isError).toBe(true)
+      expect(res.payload['error']).toBe('agent_not_allowed')
+    }
+    expect(runTask).not.toHaveBeenCalled()
+    expect(ctx.audit.filter((e) => e.decision === 'out_of_scope')).toHaveLength(2)
+  })
+
+  it('delegates to an allowlisted Meta Muse target and returns its reply via get_task_result only to the owning token (#376)', async () => {
+    const seen: Array<{ target: DispatchAgentTarget; task: string }> = []
+    const ctx = await startServer({
+      globalAllowlist: [MUSE_TARGET],
+      tokenScopes: { owner: [MUSE_TARGET], other: [GROK_TARGET] },
+      runTask: async (target, task) => {
+        seen.push({ target, task })
+        return `muse fresh reply: ${task}`
+      }
+    })
+
+    const listed = await callTool(ctx.server.mcpUrl, ctx.token('owner'), 'list_agents')
+    expect(listed.payload).toEqual({
+      agents: [{ id: 'bot:meta-muse:muse_1', name: 'Meta Muse', description: 'Fresh session', kind: 'bot', platform: 'meta-muse' }]
+    })
+
+    const delegated = await callTool(ctx.server.mcpUrl, ctx.token('owner'), 'delegate_task', {
+      agent_id: 'bot:meta-muse:muse_1',
+      task: 'Summarize the launch plan'
+    })
+    expect(delegated.isError).toBeUndefined()
+    expect(delegated.payload).toMatchObject({ status: 'completed', result: 'muse fresh reply: Summarize the launch plan' })
+    expect(seen).toEqual([{ target: MUSE_TARGET, task: 'Summarize the launch plan' }])
+
+    const fetched = await callTool(ctx.server.mcpUrl, ctx.token('owner'), 'get_task_result', {
+      task_id: delegated.payload['task_id']
+    })
+    expect(fetched.payload).toMatchObject({ status: 'completed', result: 'muse fresh reply: Summarize the launch plan' })
+
+    const crossToken = await callTool(ctx.server.mcpUrl, ctx.token('other'), 'get_task_result', {
+      task_id: delegated.payload['task_id']
+    })
+    expect(crossToken.payload).toMatchObject({ status: 'not_found' })
+  })
+
+  it('aborts an in-flight Meta Muse delegation and returns HTTP 401 when its token is revoked mid-run (#376)', async () => {
+    const started = deferred<void>()
+    const cancelled = deferred<void>()
+    let capturedSignal: AbortSignal | undefined
+    const ctx = await startServer({
+      globalAllowlist: [MUSE_TARGET],
+      runTask: (_target, _task, signal) => {
+        capturedSignal = signal
+        started.resolve()
+        return new Promise<string>((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            cancelled.resolve()
+            reject(new Error('muse run cancelled upstream'))
+          }, { once: true })
+        })
+      }
+    })
+
+    const inflight = callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: 'bot:meta-muse:muse_1',
+      task: 'Long Muse task'
+    })
+    await started.promise
+    expect(capturedSignal?.aborted).toBe(false)
+    ctx.revoke()
+    await cancelled.promise
+    expect(capturedSignal?.aborted).toBe(true)
+
+    const res = await inflight
+    expect(res.status).toBe(401)
+    expect(res.payload['error']).toBe('token_revoked')
+    expect(ctx.audit.some((e) => e.decision === 'revoked' && e.target === 'bot:meta-muse:muse_1')).toBe(true)
   })
 })

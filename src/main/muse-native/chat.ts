@@ -264,6 +264,13 @@ export interface StreamChatInput {
   /** Check that a delayed Stop still owns the session. */
   canCancel?: () => boolean
   beforeSend?: (signal: AbortSignal) => Promise<unknown>
+  /**
+   * Invoked when this turn observes a pending Sentinel approval (`needs_approval` activity or an
+   * approval task status) scoped to this session (or account-wide without a session id).
+   * Callers that must never wait on a human approval (e.g. external Dispatch delegation) use it
+   * to fail closed; interactive callers omit it and keep waiting for the Decision Inbox.
+   */
+  onApprovalPending?: () => void
 }
 
 /** Build chat.stream `items` from text + optional attachment items. */
@@ -369,6 +376,10 @@ export async function streamChat(
 
   const hasPendingApproval = (): boolean =>
     lastActivity === 'needs_approval' || [...activeTasks.values()].includes('approval')
+
+  const notifyApprovalPending = (): void => {
+    if (started && hasPendingApproval()) input.onApprovalPending?.()
+  }
 
   const hasPostReplyBlockers = (): boolean =>
     lastSubagents > 0 || hasPendingApproval() || activeTasks.size > 0 || hasRunningTools()
@@ -685,6 +696,7 @@ export async function streamChat(
         else activeTasks.delete(update.id)
         armSettleIfIdle()
       }
+      notifyApprovalPending()
       return
     }
     if (toolEvent) {
@@ -810,6 +822,7 @@ export async function streamChat(
             armSettleIfIdle(true)
           }
         }
+        notifyApprovalPending()
         break
       }
       default: {

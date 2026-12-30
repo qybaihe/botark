@@ -32,6 +32,7 @@ import {
   resetDispatchRuntimeForTests,
   runRendererRoomTask,
   sanitizeRoomMessagesSnapshot,
+  sanitizeMuseAccountSnapshots,
   sanitizeRoomSnapshots,
   sanitizeRoomTaskResult,
   sanitizeRunLifecycleEvent,
@@ -125,6 +126,25 @@ describe('dispatchRuntimeBridge sanitizers', () => {
       hasMore: true,
       messages: [{ id: 'm1', author: 'A', role: 'user', text: 'hi', notice: true }]
     })
+  })
+
+  it('sanitizes Meta Muse account snapshots to whitelisted, valid target ids only (#376)', () => {
+    expect(sanitizeMuseAccountSnapshots('nope')).toEqual([])
+    const accounts = sanitizeMuseAccountSnapshots([
+      { accountId: 'muse_1', label: '  Work Muse  ', importKey: 'secret@example.com', cookie: 'hatch_sess=abc' },
+      { accountId: 'muse_1', label: 'duplicate' },
+      { accountId: '', label: 'empty' },
+      { accountId: '__proto__', label: 'pollution' },
+      { accountId: 'muse:colon', label: 'separator' },
+      { accountId: 'muse_2' },
+      'not-an-object'
+    ])
+    expect(accounts).toEqual([
+      { accountId: 'muse_1', label: 'Work Muse' },
+      { accountId: 'muse_2', label: 'muse_2' }
+    ])
+    expect(JSON.stringify(accounts)).not.toContain('secret@example.com')
+    expect(JSON.stringify(accounts)).not.toContain('hatch_sess')
   })
 })
 

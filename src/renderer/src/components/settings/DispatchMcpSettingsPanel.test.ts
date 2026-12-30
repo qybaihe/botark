@@ -542,4 +542,64 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
     })
     expect(consoleError).not.toHaveBeenCalled()
   })
+
+  it('renders opt-in Meta Muse targets in the platform-bot group with an isolation note and persists the typed target (#376)', async () => {
+    const state = baseState()
+    const request = vi.fn<DispatchMcpBridge['request']>(async (req) => {
+      if (req.op === 'listAgents') {
+        return {
+          ...state,
+          agents: [
+            {
+              id: 'bot:meta-muse:muse_1',
+              kind: 'bot' as const,
+              platformId: 'meta-muse',
+              name: 'Meta Muse',
+              description: 'Fresh Meta Muse session per task (no BotArk chat history; Sentinel approvals fail closed)',
+              accountLabel: 'muse_alice',
+              target: { kind: 'bot' as const, platformId: 'meta-muse' as const, accountId: 'muse_1' }
+            }
+          ]
+        }
+      }
+      if (req.op === 'setAllowlist') {
+        return { ...state, config: { ...state.config, allowedTargets: req.targets } }
+      }
+      return state
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    useBotStore.setState({ bots: [], accounts: {}, settingsOpen: true, settingsTab: 'dispatch-mcp' })
+    useRooms.setState({ rooms: [] })
+
+    await act(async () => {
+      root.render(renderPanel())
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain('其他平台智能体')
+    expect(container.textContent).toContain('Meta Muse')
+    expect(container.textContent).toContain('muse_alice')
+    // Honest isolation-boundary note is shown only when Muse targets are offered.
+    expect(container.textContent).toContain('Meta Muse 任务会在你的 Muse 账号中新建一个会话')
+
+    const museRow = allNodes(container).find(
+      (node) => node.nodeName === 'LI' && node.textContent.includes('muse_alice')
+    )
+    expect(museRow).toBeDefined()
+    expect(museRow!.textContent).toContain('Meta Muse')
+    const input = allNodes(museRow!).find((node) => node.nodeName === 'INPUT' && node.type === 'checkbox')
+    expect(input).toBeDefined()
+    await act(async () => {
+      input!.dispatchEvent(new Event('click', { bubbles: true }))
+      await Promise.resolve()
+    })
+    expect(request).toHaveBeenCalledWith({
+      op: 'setAllowlist',
+      targets: [
+        { accountId: 'acc_grok_1', agentId: 'agent_cached' },
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' }
+      ]
+    })
+    expect(consoleError).not.toHaveBeenCalled()
+  })
 })

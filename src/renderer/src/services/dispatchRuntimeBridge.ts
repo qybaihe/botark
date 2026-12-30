@@ -1,11 +1,13 @@
 import { adapterRegistry } from '@adapters/registry'
 import type { ConnectionStatus, PlatformId } from '@adapters/types'
 import {
+  DISPATCH_MUSE_ACCOUNTS_MAX_LIST,
   DISPATCH_ROOM_SCAN_LIMIT,
   DISPATCH_ROOMS_MAX_LIST,
   type DispatchActiveRunEventInput,
   type DispatchActiveRunKind,
   type DispatchActiveRunPhase,
+  type DispatchMuseAccountSnapshot,
   type DispatchRendererRuntimeRequest,
   type DispatchRendererRuntimeResponse,
   type DispatchRoomMessageRole,
@@ -83,6 +85,28 @@ export function projectRoomSnapshots(
       ...(lastActivityAt !== undefined ? { lastActivityAt } : {})
     })
     if (out.length >= DISPATCH_ROOMS_MAX_LIST) break
+  }
+  return out
+}
+
+/**
+ * Project configured Meta Muse accounts into the whitelisted `{ accountId, label }` snapshot used
+ * by the Dispatch target catalog (#376). Never copies login fingerprints (`importKey`), cookies,
+ * session ids, status detail, or any chat content.
+ */
+export function projectMuseAccountSnapshots(
+  accounts: Record<string, BotAccount | undefined>
+): DispatchMuseAccountSnapshot[] {
+  const seen = new Set<string>()
+  const out: DispatchMuseAccountSnapshot[] = []
+  for (const account of Object.values(accounts)) {
+    if (!account || account.platformId !== 'meta-muse') continue
+    const accountId = typeof account.id === 'string' ? account.id.trim() : ''
+    if (!accountId || seen.has(accountId)) continue
+    seen.add(accountId)
+    const label = (account.label || account.displayName || account.handle || accountId).trim() || accountId
+    out.push({ accountId, label })
+    if (out.length >= DISPATCH_MUSE_ACCOUNTS_MAX_LIST) break
   }
   return out
 }
@@ -438,6 +462,9 @@ export async function handleDispatchRuntimeRequest(
       adapterRegistry.get(platform)?.getStatus(accountId)
     )
     return { op: 'list_rooms', ok: true, rooms }
+  }
+  if (request.op === 'list_muse_accounts') {
+    return { op: 'list_muse_accounts', ok: true, accounts: projectMuseAccountSnapshots(useBotStore.getState().accounts) }
   }
   if (request.op === 'get_room_messages') {
     const page = projectRoomMessagesPage(useRooms.getState().rooms, request.roomId, {

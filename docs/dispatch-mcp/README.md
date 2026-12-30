@@ -220,7 +220,7 @@ Truthiness accepts `1`, `true`, `yes`, or `on` (case-insensitive).
 
 ## 7. Supported Delegation Targets (#376)
 
-Beyond Grok Bot agents, the Dispatch MCP connector can delegate `delegate_task` calls to **stateless API-key bots** and **local collaboration rooms**. Every target must still be explicitly allowlisted in **Settings → Cross-platform dispatch → Allowed bots & rooms** (and, for scoped named tokens, included in that token's target scope).
+Beyond Grok Bot agents, the Dispatch MCP connector can delegate `delegate_task` calls to **Meta Muse accounts**, **stateless API-key bots**, and **local collaboration rooms**. Every target must still be explicitly allowlisted in **Settings → Cross-platform dispatch → Allowed bots & rooms** (and, for scoped named tokens, included in that token's target scope).
 
 ### Target model & canonical `agent_id`
 
@@ -232,12 +232,13 @@ Beyond Grok Bot agents, the Dispatch MCP connector can delegate `delegate_task` 
 | **Google Gemini (API Key)** | `{ kind: "bot", platformId: "gemini", accountId }` | `bot:gemini:<accountId>` | `isolatedGeminiComplete` — history-free, tool-free, file-free, ephemeral |
 | **Qwen (API Key)** | `{ kind: "bot", platformId: "qwen", accountId }` | `bot:qwen:<accountId>` | `isolatedQwenComplete` — history-free, tool-free, file-free, ephemeral |
 | **Doubao (API Key)** | `{ kind: "bot", platformId: "doubao", accountId }` | `bot:doubao:<accountId>` | `isolatedDoubaoComplete` — history-free, tool-free, file-free, ephemeral |
+| **Meta Muse** | `{ kind: "bot", platformId: "meta-muse", accountId }` | `bot:meta-muse:<accountId>` | `runDelegatedMuseTask` — brand-new Muse `session.start` per task, task text only, Sentinel approvals fail closed |
 | **Local collaboration room** | `{ kind: "room", roomId }` | `room:<roomId>` | Posts only the single task text through the room's normal orchestration (`submitBrief`) |
 
-- **Migration (fail closed, zero widening):** existing Grok-only configs (`{ accountId, agentId }`) load and round-trip **byte-identically**; no room or non-Grok target is ever synthesized. Unknown `kind` values, non-delegatable `platformId` values (including `fo`), an unexpected `agentId` on a stateless platform, and malformed ids (`__proto__`, `constructor`, `prototype`, `.`/`..`, `/`, `\`, `:`, control characters, lone surrogates, overlong strings) are dropped on load.
-- **Bare-id shorthand:** a bare `agentId` (Grok), `accountId` (stateless bot), or `roomId` (room) is accepted by `delegate_task` only when it uniquely matches exactly one allowlisted target across all kinds.
-- **Per-account proxy (fail closed):** Grok, Gemini, Qwen, and Doubao tasks resolve that account's proxy via `loadAccountProxyUrl`; an unreadable configured proxy throws `ProxyConfigUnreadableError` and **never** silently falls back to a direct connection.
-- **Account removal:** removing a Grok, Gemini, Qwen, or Doubao account tears down a running connector and strips that account's targets from the allowlist and every token scope; a removed account is also re-checked at execution time and refused.
+- **Migration (fail closed, zero widening):** existing Grok-only configs (`{ accountId, agentId }`) load and round-trip **byte-identically**; no room, Meta Muse, or other non-Grok target is ever synthesized on upgrade. Unknown `kind` values, non-delegatable `platformId` values (including `fo`), an unexpected `agentId` on an account-scoped platform, and malformed ids (`__proto__`, `constructor`, `prototype`, `.`/`..`, `/`, `\`, `:`, control characters, lone surrogates, overlong strings) are dropped on load.
+- **Bare-id shorthand:** a bare `agentId` (Grok), `accountId` (stateless bot or Meta Muse), or `roomId` (room) is accepted by `delegate_task` only when it uniquely matches exactly one allowlisted target across all kinds.
+- **Per-account proxy (fail closed):** Grok, Gemini, Qwen, Doubao, and Meta Muse tasks resolve that account's proxy before any network I/O; an unreadable configured proxy throws `ProxyConfigUnreadableError` and **never** silently falls back to a direct connection. For Meta Muse, BotArk additionally locks the account's Chromium partition to a blackhole proxy (`applyProxyToPartition`) before the HTTPS control plane is touched, and the native Noise WebSocket resolves its own proxy agent (`createProxyAgent`) on every connect.
+- **Account removal:** removing or signing out a Grok, Gemini, Qwen, Doubao, or Meta Muse account tears down a running connector and strips that account's targets from the allowlist and every token scope; a removed account is also re-checked at execution time and refused.
 
 ### Room delegation semantics
 
@@ -248,6 +249,17 @@ Beyond Grok Bot agents, the Dispatch MCP connector can delegate `delegate_task` 
 - **Reply & isolation:** `get_task_result` returns only the non-excluded messages appended **after** the delegated post (formatted as `Author: text`, with `[TOOL]` rows, `Tool` results, secret/vault rows, and notices stripped and secret-shaped values redacted). Earlier room history and every other room's transcript are never returned.
 - **Abort on revocation / stop:** revoking the caller's token, calling `stop_run`, or stopping the connector immediately stops the room run **only if** it is still that delegation's tagged run, so a later user turn in the same room is never interrupted.
 
+### Meta Muse delegation semantics & isolation boundary
+
+Meta Muse is **opt-in**: existing configs never gain Muse access on upgrade, and a Muse account is only reachable after you check it under **Allowed bots & rooms → Other platform bots** (and include it in a scoped named token's scope, when used).
+
+- **What is isolated:** every `delegate_task` call to `bot:meta-muse:<accountId>` allocates a **brand-new Muse session** via `session.start` (`{ origin: "fresh", lifecycle: "persistent" }`) with **no prior session id**, and sends **only** the single delegated task text into it. BotArk never lists the account's sessions, never reads the user's active Muse session id, never reads BotArk chat messages, and never reads `chat.history` for any pre-existing conversation (the streamer's own reply-recovery read is scoped strictly to the freshly created session id). Concurrent delegations each get their own distinct session, and each reply is matched strictly to its own session id.
+- **Your open Muse chat is untouched:** delegated Muse turns run in the main process against the shared native Noise gateway — they never enter `MuseSessionManager`'s single-flight interactive turn slot, never change the selected session in the BotArk UI, and never inject the delegated exchange into your visible BotArk transcript (matching Grok's fresh-conversation delegation).
+- **What is NOT isolated (Muse cloud side):** the new session is a real session **created inside your Muse account** (one per delegated task, visible in your Muse session list and subject to Muse's own retention). Muse's servers still apply your account-level cloud settings — such as memories, instructions/briefs, connected connectors, trust levels, and usage quota — to that new session. BotArk cannot strip server-side account context; it only guarantees that no local BotArk/Muse conversation history is sent.
+- **Sentinel approvals fail closed:** BotArk has no auto-approval path for Muse Sentinel cards, and Dispatch MCP exposes no tool that can decide one (`credentials` and `payment` remain hard-denied). If a delegated Muse turn raises a Sentinel approval (`needs_approval` activity or an approval task status), BotArk **immediately cancels that Muse run upstream (`chat.cancel`) and fails the task** with an explanatory error instead of waiting on or granting the operation. The approval card still appears in your Decision Inbox so you can inspect what Muse attempted and run the task interactively if you actually want it. Interactive Muse chats and local room turns keep their normal Decision Inbox approval flow unchanged.
+- **Abort on revocation / stop:** revoking or rotating the caller's token, calling `stop_run`, hitting the delegation timeout, or stopping the connector aborts the delegated turn and sends `chat.cancel` for that fresh session id so the Muse run does not keep running unattended.
+- **Requires the desktop window:** Muse account discovery and the shared native gateway live with the BotArk desktop window; if it is closed, Muse targets fail closed with a clear error rather than falling back to any other transport.
+
 ### Included vs excluded platforms (Phase 1)
 
 | Platform | Direct `delegate_task` target | Inside a delegated room | Reason |
@@ -256,9 +268,10 @@ Beyond Grok Bot agents, the Dispatch MCP connector can delegate `delegate_task` 
 | Google Gemini API (`gemini`) | ✅ | ✅ | Existing stateless, history-free, tool-free completion; fail-closed proxy |
 | Qwen API (`qwen`) | ✅ | ✅ | Existing stateless, history-free, tool-free completion; fail-closed proxy |
 | Doubao API (`doubao`) | ✅ | ✅ | Existing stateless, history-free, tool-free completion; fail-closed proxy |
+| Meta Muse (`meta-muse`) | ✅ (opt-in) | ✅ | Brand-new Muse `session.start` per task with only the task text (no BotArk/user chat history shared; your open Muse chat is untouched); Sentinel approvals fail closed (`chat.cancel`, never auto-approved); fail-closed proxy. Subject to the Muse account's own cloud-side settings/quota, and creates one new session in your Muse account per task. |
 | **Fo by Wajo (`fo`)** | ❌ | ❌ | Places real-world phone calls, sends email, and makes bookings/purchases (side-effecting). Refused as a direct target and as a member of any delegated room (Fo is also excluded from collaboration rooms generally). |
 | **Gemini Web (`gemini-web`)** | ❌ | ❌ | Send path drives an interactive embedded `WebContentsView` session and reuses Google account threads and web tools. Refused as a direct target and as a member of any delegated room (hidden from Settings and `list_agents`, and refused at execution time). |
-| Antigravity, Cue, Dot, DS Bot, Hark, Hermes, Meta Muse, Orca, Today | ❌ | ✅ (existing local room behavior) | Their only send path reuses the user's active conversation/session (and may prepend project briefs or run host/cloud tools), which would violate the fresh-isolated-session invariant for direct external delegation. Inside a room they continue to run under the room's own local orchestration rules. |
+| Antigravity, Cue, Dot, DS Bot, Hark, Hermes, Orca, Today | ❌ | ✅ (existing local room behavior) | Their only send path reuses the user's active conversation/session (and may prepend project briefs or run host/cloud tools), which would violate the fresh-isolated-session invariant for direct external delegation. Inside a room they continue to run under the room's own local orchestration rules. |
 
 ### Local CLI / script usage (loopback or headless mode)
 
@@ -278,7 +291,7 @@ The connector speaks standard MCP **Streamable HTTP** (`POST /mcp`, stateless JS
      -H "Accept: application/json, text/event-stream" \
      -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}'
 
-   # 2. Delegate one self-contained task to a room (or "bot:qwen:<accountId>" / "<acc>:<agentId>")
+   # 2. Delegate one self-contained task to a room (or "bot:meta-muse:<accountId>" / "bot:qwen:<accountId>" / "<acc>:<agentId>")
    curl -fsS "$MCP_URL" \
      -H "Authorization: Bearer $TOKEN" \
      -H "Content-Type: application/json" \

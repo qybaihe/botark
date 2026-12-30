@@ -9,6 +9,7 @@ import {
   type WebViewBounds
 } from '@shared/ipc'
 import { WebContentsViewManager } from '../webContentsViewManager'
+import type { MuseNativeClient } from '../muse-native'
 import { MuseSessionManager } from './museSessionManager'
 import {
   assignProxyPoolToAccounts,
@@ -78,6 +79,15 @@ export function attachMuseSessionManager(window: BrowserWindow, views: WebConten
     }
   })
   return manager
+}
+
+/**
+ * Shared native Muse client for main-process-only delegation (Dispatch MCP, #376).
+ * Returns `undefined` when no desktop window owns a Muse session manager (fail closed).
+ */
+export function getSharedMuseNativeClient(accountId: string): MuseNativeClient | undefined {
+  for (const manager of managers.values()) return manager.nativeClient(accountId)
+  return undefined
 }
 
 function managerFor(event: IpcMainInvokeEvent): MuseSessionManager {

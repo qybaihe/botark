@@ -59,6 +59,11 @@ function makeDeps(overrides: Partial<DispatchTargetDeps> = {}): DispatchTargetDe
     listStatelessAccounts: async (platform) =>
       platform === 'qwen' ? ['qwen_1'] : platform === 'gemini' ? ['gem_1'] : [],
     completeStateless: vi.fn(async (platform, accountId, task) => `${platform}:${accountId}:${task}`),
+    listMuseAccounts: vi.fn(async () => [
+      { accountId: 'muse_1', label: 'Muse Work' },
+      { accountId: 'muse_2', label: 'Muse Personal' }
+    ]),
+    runMuseTask: vi.fn(async (accountId, task) => `muse:${accountId}:${task}`),
     listRooms: async () => [GROK_ROOM, FO_ROOM, GEMINI_WEB_ROOM, EMPTY_ROOM],
     runRoomTask: vi.fn(async (roomId, task) => `${roomId} replied to ${task}`),
     ...overrides
@@ -107,6 +112,40 @@ describe('dispatchTargets catalog (#376)', () => {
     const listed = await listAllowedDispatchTargets([{ kind: 'bot', platformId: 'gemini', accountId: 'gem_1' }], makeDeps())
     expect(listed.map((o) => o.id)).toEqual(['bot:gemini:gem_1'])
   })
+
+  it('lists allowlisted Meta Muse accounts with platform metadata and skips Muse discovery when none are allowlisted (#376)', async () => {
+    const listed = await listAllowedDispatchTargets(
+      [
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_2' },
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_removed' }
+      ],
+      makeDeps()
+    )
+    expect(listed).toEqual([
+      expect.objectContaining({
+        id: 'bot:meta-muse:muse_2',
+        kind: 'bot',
+        platformId: 'meta-muse',
+        name: 'Meta Muse',
+        accountLabel: 'Muse Personal',
+        target: { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_2' }
+      })
+    ])
+
+    const listMuseAccounts = vi.fn(async () => [{ accountId: 'muse_1', label: 'Muse Work' }])
+    const grokOnly = await listAllowedDispatchTargets([{ accountId: 'acc-1', agentId: 'agent-a' }], makeDeps({ listMuseAccounts }))
+    expect(grokOnly.map((o) => o.id)).toEqual(['acc-1:agent-a'])
+    expect(listMuseAccounts).not.toHaveBeenCalled()
+  })
+
+  it('includes Meta Muse accounts in the full Settings catalog (#376)', async () => {
+    const { listAllDispatchTargetOptions } = await import('./dispatchTargets')
+    const catalog = await listAllDispatchTargetOptions(makeDeps())
+    expect(catalog.filter((o) => o.platformId === 'meta-muse').map((o) => o.id)).toEqual([
+      'bot:meta-muse:muse_1',
+      'bot:meta-muse:muse_2'
+    ])
+  })
 })
 
 describe('runDelegatedDispatchTask routing (#376)', () => {
@@ -133,6 +172,31 @@ describe('runDelegatedDispatchTask routing (#376)', () => {
       )
     ).rejects.toThrow(/No .* account matches/)
     expect(completeStateless).not.toHaveBeenCalled()
+  })
+
+  it('routes Meta Muse targets to the isolated fresh-session runner after verifying the account exists (#376)', async () => {
+    const runMuseTask = vi.fn(async (accountId: string, task: string) => `muse reply (${accountId}): ${task}`)
+    const result = await runDelegatedDispatchTask(
+      { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
+      'Draft release notes',
+      new AbortController().signal,
+      makeDeps({ runMuseTask })
+    )
+    expect(result).toBe('muse reply (muse_1): Draft release notes')
+    expect(runMuseTask).toHaveBeenCalledWith('muse_1', 'Draft release notes', expect.any(AbortSignal))
+  })
+
+  it('fails closed when the Meta Muse account was removed, with zero Muse calls (#376)', async () => {
+    const runMuseTask = vi.fn()
+    await expect(
+      runDelegatedDispatchTask(
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_deleted' },
+        'Hi',
+        new AbortController().signal,
+        makeDeps({ runMuseTask })
+      )
+    ).rejects.toThrow(/No Meta Muse account matches/)
+    expect(runMuseTask).not.toHaveBeenCalled()
   })
 
   it('routes room targets to the renderer room task runner', async () => {

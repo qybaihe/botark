@@ -309,6 +309,7 @@ export function DispatchMcpSettingsPanel() {
     ].filter((group) => group.items.length > 0)
   }, [options])
 
+  const hasMuseOptions = useMemo(() => options.some((option) => option.platformId === 'meta-muse'), [options])
   const allowedTargets = state?.config.allowedTargets ?? []
   const allowedSet = useMemo(() => new Set(allowedTargets.map(targetKey)), [allowedTargets])
   const policies = state?.config.categoryPolicies ?? DEFAULT_DISPATCH_CATEGORY_POLICIES
@@ -600,6 +601,11 @@ export function DispatchMcpSettingsPanel() {
             <p className="mt-0.5 text-[12.5px] text-ink-muted">
               {tr('Local rooms and live runs follow the same scope: a room is visible when it is checked above or when every bot member is an allowed bot.')}
             </p>
+            {hasMuseOptions && (
+              <p className="mt-0.5 text-[12.5px] text-ink-muted" data-dispatch-muse-note="true">
+                {tr('Meta Muse tasks create a new session in your Muse account with only the task text (BotArk chat history is never shared). Your Muse account’s cloud settings and quota still apply, and any Muse approval request stops the task instead of auto-approving.')}
+              </p>
+            )}
           </div>
           <Button size="sm" variant="ghost" disabled={loadingAgents} onClick={() => void refreshAgents()}>
             <RefreshCw className={loadingAgents ? 'animate-spin' : undefined} />{tr('Refresh')}
@@ -608,7 +614,7 @@ export function DispatchMcpSettingsPanel() {
 
         {options.length === 0 ? (
           <p className="mt-4 rounded-xl bg-main px-3.5 py-3 text-[12.5px] text-ink-muted ring-1 ring-line/60">
-            {tr('No delegatable bots or rooms found yet. Connect a Grok Bot, Gemini, Qwen, or Doubao account, or create a collaboration room, then refresh this list.')}
+            {tr('No delegatable bots or rooms found yet. Connect a Grok Bot, Meta Muse, Gemini, Qwen, or Doubao account, or create a collaboration room, then refresh this list.')}
           </p>
         ) : (
           <div className="mt-3 flex flex-col gap-3">

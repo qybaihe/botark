@@ -29,8 +29,10 @@ export type DispatchTargetKind = 'bot' | 'room'
  * with fail-closed per-account proxy resolution:
  * - `grok`: fresh `StartFreshGrokBotConversation` per delegated task
  * - `gemini` / `qwen` / `doubao`: stateless, history-free, tool-free `isolated*Complete`
+ * - `meta-muse`: brand-new Muse `session.start` per delegated task (no prior session id,
+ *   no BotArk/Muse history reads, Sentinel approvals fail closed)
  */
-export const DISPATCH_DELEGATABLE_BOT_PLATFORMS = ['grok', 'gemini', 'qwen', 'doubao'] as const
+export const DISPATCH_DELEGATABLE_BOT_PLATFORMS = ['grok', 'gemini', 'qwen', 'doubao', 'meta-muse'] as const
 export type DispatchDelegatableBotPlatform = (typeof DISPATCH_DELEGATABLE_BOT_PLATFORMS)[number]
 
 /**
@@ -63,7 +65,7 @@ export interface DispatchBotTarget {
   /** Bot platform; omitted on legacy persisted Grok entries (always means `'grok'`). */
   platformId?: DispatchDelegatableBotPlatform
   accountId: string
-  /** Grok agent id. Required for `grok`; omitted for stateless API platforms. */
+  /** Grok agent id. Required for `grok`; omitted for account-scoped platforms (`gemini`, `qwen`, `doubao`, `meta-muse`). */
   agentId?: string
 }
 
@@ -93,7 +95,7 @@ export function dispatchBotPlatform(target: DispatchBotTarget): DispatchDelegata
 /**
  * Canonical, collision-free MCP `agent_id` for an allowlisted target:
  * - Grok bot: `${accountId}:${agentId}` (unchanged legacy form)
- * - Stateless API bot: `bot:${platformId}:${accountId}`
+ * - Account-scoped bot (`gemini`, `qwen`, `doubao`, `meta-muse`): `bot:${platformId}:${accountId}`
  * - Collaboration room: `room:${roomId}`
  */
 export function canonicalDispatchTargetId(target: DispatchAgentTarget): string {
@@ -113,12 +115,12 @@ export interface DispatchGrokAgentOption {
   accountLabel: string
 }
 
-/** Allowlist-picker entry for any delegatable target (Grok bot, stateless API bot, or local room). */
+/** Allowlist-picker entry for any delegatable target (Grok bot, stateless API bot, Meta Muse account, or local room). */
 export interface DispatchTargetOption {
   /** Canonical MCP `agent_id` exposed by `list_agents`. */
   id: string
   kind: DispatchTargetKind
-  /** `'grok' | 'gemini' | 'qwen' | 'doubao'` for bots; `'room'` for collaboration rooms. */
+  /** `'grok' | 'gemini' | 'qwen' | 'doubao' | 'meta-muse'` for bots; `'room'` for collaboration rooms. */
   platformId: string
   name: string
   description: string
@@ -364,6 +366,8 @@ export interface DispatchMcpBridge {
 
 /** Upper bound on rooms returned by `list_rooms`. */
 export const DISPATCH_ROOMS_MAX_LIST = 200
+/** Upper bound on Meta Muse accounts returned by `list_muse_accounts`. */
+export const DISPATCH_MUSE_ACCOUNTS_MAX_LIST = 64
 /** Raw room-message window the renderer sends so main can filter excluded rows and still fill a page. */
 export const DISPATCH_ROOM_SCAN_LIMIT = 400
 
@@ -492,14 +496,26 @@ export interface DispatchRoomTaskResult {
   paused?: boolean
 }
 
+/**
+ * Whitelisted Meta Muse account row reported by the desktop renderer for the Dispatch target
+ * catalog (#376). Carries only the local account id and a display label — never cookies,
+ * tokens, session ids, or chat content.
+ */
+export interface DispatchMuseAccountSnapshot {
+  accountId: string
+  label: string
+}
+
 export type DispatchRendererRuntimeRequest =
   | { op: 'list_rooms' }
+  | { op: 'list_muse_accounts' }
   | { op: 'get_room_messages'; roomId: string; limit: number; before?: string }
   | { op: 'stop_run'; runId: string; kind: DispatchActiveRunKind; roomId?: string; botId?: string }
   | { op: 'run_room_task'; roomId: string; task: string; runTag: string }
 
 export type DispatchRendererRuntimeResponse =
   | { op: 'list_rooms'; ok: true; rooms: DispatchRoomSnapshot[] }
+  | { op: 'list_muse_accounts'; ok: true; accounts: DispatchMuseAccountSnapshot[] }
   | { op: 'get_room_messages'; ok: true; page: DispatchRoomMessagesSnapshot | null }
   | { op: 'stop_run'; ok: true; stopped: boolean }
   | { op: 'run_room_task'; ok: true; result: DispatchRoomTaskResult }

@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DispatchAgentTarget } from '@shared/dispatchMcp'
 import { generateDispatchToken, hashDispatchToken } from './dispatchServer'
 
 const mocks = vi.hoisted(() => ({ userDataDir: '' }))
@@ -286,7 +287,7 @@ describe('dispatchStore', () => {
     expect(cfg.allowedTargets.every((t) => !('kind' in t) && !('platformId' in t))).toBe(true)
   })
 
-  it('accepts typed room and stateless API bot targets while failing closed on excluded or malformed entries (#376)', () => {
+  it('accepts typed room, stateless API bot, and Meta Muse targets while failing closed on excluded or malformed entries (#376)', () => {
     expect(
       sanitizeDispatchTargets([
         // Legacy Grok and explicit Grok both normalize to the legacy persisted shape.
@@ -297,17 +298,20 @@ describe('dispatchStore', () => {
         { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
         { kind: 'bot', platformId: 'doubao', accountId: 'db_1' },
         { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+        // Meta Muse (opt-in, fresh isolated session per task).
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'm_1' },
         // Local collaboration room.
         { kind: 'room', roomId: 'room_abc' },
         // Excluded / non-delegatable platforms fail closed.
         { kind: 'bot', platformId: 'fo', accountId: 'fo_1' },
         { kind: 'bot', platformId: 'hermes', accountId: 'h_1' },
-        { kind: 'bot', platformId: 'meta-muse', accountId: 'm_1' },
+        { kind: 'bot', platformId: 'gemini-web', accountId: 'gw_1' },
         { platformId: 'fo', accountId: 'fo_2', agentId: 'x' },
         // Unknown kind fails closed.
         { kind: 'channel', roomId: 'room_xyz' },
-        // An unexpected agentId on a stateless platform drops the entry rather than widening scope.
+        // An unexpected agentId on an account-scoped platform drops the entry rather than widening scope.
         { kind: 'bot', platformId: 'qwen', accountId: 'qwen_2', agentId: 'qwen-max' },
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'm_2', agentId: 'sess_existing' },
         // Prototype-pollution, traversal, separator, control-char, and lone-surrogate ids are rejected.
         { kind: 'room', roomId: '__proto__' },
         { kind: 'room', roomId: 'constructor' },
@@ -318,6 +322,7 @@ describe('dispatchStore', () => {
         { kind: 'room', roomId: 'room\nnewline' },
         { kind: 'room', roomId: 'room\ud800lone' },
         { kind: 'bot', platformId: 'gemini', accountId: '__proto__' },
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'm:colon' },
         { accountId: 'acc', agentId: 'prototype' },
         { accountId: '../acc', agentId: 'a' }
       ])
@@ -326,8 +331,45 @@ describe('dispatchStore', () => {
       { kind: 'bot', platformId: 'gemini', accountId: 'gem_1' },
       { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
       { kind: 'bot', platformId: 'doubao', accountId: 'db_1' },
+      { kind: 'bot', platformId: 'meta-muse', accountId: 'm_1' },
       { kind: 'room', roomId: 'room_abc' }
     ])
+  })
+
+  it('never grants Meta Muse access to an existing persisted config that has no Muse targets (#376)', async () => {
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(
+      join(dir, 'botark-dispatch-mcp.json'),
+      JSON.stringify({
+        allowedTargets: [
+          { accountId: 'acc-1', agentId: 'agent-1' },
+          { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+          { kind: 'room', roomId: 'room_1' }
+        ],
+        tokens: [
+          {
+            id: 'tok_existing',
+            label: 'Existing scoped',
+            kind: 'named',
+            tokenSha256: hashDispatchToken('existing-token-123456'),
+            createdAtMs: 1000,
+            allowedTargets: [{ accountId: 'acc-1', agentId: 'agent-1' }]
+          }
+        ]
+      }),
+      'utf8'
+    )
+    const cfg = loadDispatchMcpConfig()
+    expect(cfg.allowedTargets).toEqual([
+      { accountId: 'acc-1', agentId: 'agent-1' },
+      { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+      { kind: 'room', roomId: 'room_1' }
+    ])
+    expect(cfg.tokens[0]!.allowedTargets).toEqual([{ accountId: 'acc-1', agentId: 'agent-1' }])
+    const hasMuse = (targets: readonly DispatchAgentTarget[]): boolean =>
+      targets.some((t) => 'platformId' in t && t.platformId === 'meta-muse')
+    expect(hasMuse(cfg.allowedTargets)).toBe(false)
+    expect(cfg.tokens.every((t) => !hasMuse(t.allowedTargets))).toBe(true)
   })
 
   it('round-trips mixed bot and room allowlists through disk (#376)', () => {
@@ -335,12 +377,14 @@ describe('dispatchStore', () => {
       allowedTargets: [
         { accountId: 'acc-1', agentId: 'agent-1' },
         { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
         { kind: 'room', roomId: 'room_1' }
       ]
     })
     expect(loadDispatchMcpConfig().allowedTargets).toEqual([
       { accountId: 'acc-1', agentId: 'agent-1' },
       { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+      { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
       { kind: 'room', roomId: 'room_1' }
     ])
   })

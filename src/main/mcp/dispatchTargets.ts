@@ -5,6 +5,8 @@
  * - Grok Bot agents (`{ accountId, agentId }`) via `runDelegatedGrokTask` (fresh conversation)
  * - Stateless API-key bots (`gemini` / `qwen` / `doubao`) via the existing `isolated*Complete`
  *   helpers (history-free, tool-free, file-free, ephemeral; fail-closed per-account proxy)
+ * - Meta Muse accounts (`meta-muse`) via `runDelegatedMuseTask` (brand-new `session.start` per
+ *   task, no prior session/history reads, Sentinel approvals fail closed, fail-closed proxy)
  * - Local collaboration rooms (`{ kind: 'room', roomId }`) via the renderer room orchestration path
  *
  * Every other platform fails closed. `fo` (Fo by Wajo) and `gemini-web` are additionally refused
@@ -19,20 +21,24 @@ import {
   type DispatchAgentTarget,
   type DispatchBotTarget,
   type DispatchDelegatableBotPlatform,
+  type DispatchMuseAccountSnapshot,
   type DispatchRoomSnapshot,
   type DispatchTargetOption
 } from '@shared/dispatchMcp'
 import { PLATFORMS } from '../../adapters/platforms'
 import { listGrokAgentsForAccounts, runDelegatedGrokTask } from './dispatchGrok'
+import { runDelegatedMuseTask } from './dispatchMuse'
 import { toPublicRoomView } from './dispatchRooms'
-import { listRendererRooms, runRendererRoomTask } from './dispatchRuntimeBridge'
+import { listRendererMuseAccounts, listRendererRooms, runRendererRoomTask } from './dispatchRuntimeBridge'
 
-export type StatelessBotPlatform = Exclude<DispatchDelegatableBotPlatform, 'grok'>
+export type StatelessBotPlatform = Exclude<DispatchDelegatableBotPlatform, 'grok' | 'meta-muse'>
 
 export interface DispatchTargetDeps {
   listGrokAgents?: typeof listGrokAgentsForAccounts
   listStatelessAccounts?: (platform: StatelessBotPlatform) => Promise<readonly string[]>
   completeStateless?: (platform: StatelessBotPlatform, accountId: string, task: string, signal: AbortSignal) => Promise<string>
+  listMuseAccounts?: () => Promise<readonly DispatchMuseAccountSnapshot[]>
+  runMuseTask?: (accountId: string, task: string, signal: AbortSignal) => Promise<string>
   listRooms?: () => Promise<DispatchRoomSnapshot[]>
   runRoomTask?: (roomId: string, task: string, signal: AbortSignal) => Promise<string>
 }
@@ -94,13 +100,29 @@ function statelessOption(platform: StatelessBotPlatform, accountId: string): Dis
   }
 }
 
+function museOption(account: DispatchMuseAccountSnapshot): DispatchTargetOption {
+  const target: DispatchBotTarget = { kind: 'bot', platformId: 'meta-muse', accountId: account.accountId }
+  const platformName = platformDisplayName('meta-muse')
+  const label = account.label.trim() || account.accountId
+  return {
+    id: canonicalDispatchTargetId(target),
+    kind: 'bot',
+    platformId: 'meta-muse',
+    name: platformName,
+    description: `Fresh ${platformName} session per task (no BotArk chat history; Sentinel approvals fail closed)`,
+    accountLabel: label,
+    target
+  }
+}
+
 /** List every delegatable target option for Settings and MCP `list_agents`. */
 export async function listAllDispatchTargetOptions(deps: DispatchTargetDeps = {}): Promise<DispatchTargetOption[]> {
   const listGrok = deps.listGrokAgents ?? listGrokAgentsForAccounts
   const listAccounts = deps.listStatelessAccounts ?? defaultListStatelessAccounts
+  const listMuse = deps.listMuseAccounts ?? listRendererMuseAccounts
   const listRooms = deps.listRooms ?? listRendererRooms
 
-  const [grokAgents, statelessLists, rooms] = await Promise.all([
+  const [grokAgents, statelessLists, museAccounts, rooms] = await Promise.all([
     listGrok().catch(() => []),
     Promise.all(
       STATELESS_PLATFORMS.map(async (platform) => ({
@@ -108,6 +130,7 @@ export async function listAllDispatchTargetOptions(deps: DispatchTargetDeps = {}
         accounts: await listAccounts(platform).catch(() => [] as readonly string[])
       }))
     ),
+    listMuse().catch(() => [] as readonly DispatchMuseAccountSnapshot[]),
     listRooms().catch(() => [] as DispatchRoomSnapshot[])
   ])
 
@@ -125,6 +148,10 @@ export async function listAllDispatchTargetOptions(deps: DispatchTargetDeps = {}
       if (typeof accountId !== 'string' || !accountId.trim()) continue
       options.push(statelessOption(platform, accountId.trim()))
     }
+  }
+  for (const account of museAccounts) {
+    if (typeof account?.accountId !== 'string' || !account.accountId.trim()) continue
+    options.push(museOption({ accountId: account.accountId.trim(), label: account.label ?? '' }))
   }
   for (const room of rooms) {
     if (!isRoomEligibleDispatchTarget(room)) continue
@@ -144,6 +171,7 @@ export async function listAllowedDispatchTargets(
   if (targets.length === 0) return []
   const grokTargets: Array<{ accountId: string; agentId: string }> = []
   const statelessTargets: Array<{ platform: StatelessBotPlatform; accountId: string }> = []
+  const museAccountIds = new Set<string>()
   const roomIds = new Set<string>()
   for (const target of targets) {
     if (isDispatchRoomTarget(target)) {
@@ -154,6 +182,8 @@ export async function listAllowedDispatchTargets(
     if (platform === 'grok') {
       const agentId = target.agentId?.trim()
       if (agentId) grokTargets.push({ accountId: target.accountId, agentId })
+    } else if (platform === 'meta-muse') {
+      museAccountIds.add(target.accountId)
     } else if (isDispatchDelegatableBotPlatform(platform)) {
       statelessTargets.push({ platform, accountId: target.accountId })
     }
@@ -161,10 +191,11 @@ export async function listAllowedDispatchTargets(
 
   const listGrok = deps.listGrokAgents ?? listGrokAgentsForAccounts
   const listAccounts = deps.listStatelessAccounts ?? defaultListStatelessAccounts
+  const listMuse = deps.listMuseAccounts ?? listRendererMuseAccounts
   const listRooms = deps.listRooms ?? listRendererRooms
   const neededPlatforms = [...new Set(statelessTargets.map((item) => item.platform))]
 
-  const [grokAgents, statelessLists, rooms] = await Promise.all([
+  const [grokAgents, statelessLists, museAccounts, rooms] = await Promise.all([
     grokTargets.length > 0
       ? listGrok([...new Set(grokTargets.map((item) => item.accountId))]).catch(() => [])
       : Promise.resolve([]),
@@ -174,6 +205,9 @@ export async function listAllowedDispatchTargets(
         accounts: await listAccounts(platform).catch(() => [] as readonly string[])
       }))
     ),
+    museAccountIds.size > 0
+      ? listMuse().catch(() => [] as readonly DispatchMuseAccountSnapshot[])
+      : Promise.resolve([] as readonly DispatchMuseAccountSnapshot[]),
     roomIds.size > 0 ? listRooms().catch(() => [] as DispatchRoomSnapshot[]) : Promise.resolve([] as DispatchRoomSnapshot[])
   ])
 
@@ -201,6 +235,10 @@ export async function listAllowedDispatchTargets(
       if (item.platform !== platform || !accounts.includes(item.accountId)) continue
       push(statelessOption(platform, item.accountId))
     }
+  }
+  for (const account of museAccounts) {
+    if (!museAccountIds.has(account.accountId)) continue
+    push(museOption(account))
   }
   for (const room of rooms) {
     if (!roomIds.has(room.roomId) || !isRoomEligibleDispatchTarget(room)) continue
@@ -232,6 +270,19 @@ export async function runDelegatedDispatchTask(
     const agentId = target.agentId?.trim()
     if (!agentId) throw new Error('Grok dispatch target is missing agentId.')
     return runDelegatedGrokTask({ accountId: target.accountId, agentId }, task, signal)
+  }
+  if (platform === 'meta-muse') {
+    const listMuse = deps.listMuseAccounts ?? listRendererMuseAccounts
+    const runMuse = deps.runMuseTask ?? runDelegatedMuseTask
+    // Re-verify the Muse account still exists at execution time so a removed account never runs.
+    const accounts = await listMuse()
+    signal.throwIfAborted()
+    if (!accounts.some((account) => account.accountId === target.accountId)) {
+      throw new Error(`No ${platformDisplayName(platform)} account matches this dispatch target.`)
+    }
+    const reply = await runMuse(target.accountId, task, signal)
+    if (!reply.trim()) throw new Error(`The ${platformDisplayName(platform)} bot did not return a text reply.`)
+    return reply
   }
   const listAccounts = deps.listStatelessAccounts ?? defaultListStatelessAccounts
   const complete = deps.completeStateless ?? defaultCompleteStateless

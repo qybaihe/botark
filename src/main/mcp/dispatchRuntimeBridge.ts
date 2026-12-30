@@ -5,8 +5,10 @@ import {
   DISPATCH_MCP_RUN_EVENT_CHANNEL,
   DISPATCH_MCP_RUNTIME_REQUEST_CHANNEL,
   DISPATCH_MCP_RUNTIME_RESULT_CHANNEL,
+  DISPATCH_MUSE_ACCOUNTS_MAX_LIST,
   type DispatchActiveRunKind,
   type DispatchActiveRunPhase,
+  type DispatchMuseAccountSnapshot,
   type DispatchRendererRuntimeRequest,
   type DispatchRendererRuntimeResponse,
   type DispatchRoomMessageRole,
@@ -29,6 +31,7 @@ import {
   formatDelegatedRoomReply,
   isValidDispatchRoomId
 } from './dispatchRooms'
+import { isValidDispatchTargetIdPart } from './dispatchStore'
 
 export const DISPATCH_RUNTIME_REQUEST_TIMEOUT_MS = 3_000
 /** Room orchestration can span several bot turns; align with `DISPATCH_MAX_WAIT_MS` plus slack. */
@@ -149,6 +152,24 @@ export function sanitizeRoomSnapshots(raw: unknown): DispatchRoomSnapshot[] {
       ...(lastActivityAt !== undefined ? { lastActivityAt } : {})
     })
     if (out.length >= DISPATCH_ROOMS_MAX_LIST) break
+  }
+  return out
+}
+
+/** Validate an untrusted renderer -> main Meta Muse account list (account ids re-checked against target id rules). */
+export function sanitizeMuseAccountSnapshots(raw: unknown): DispatchMuseAccountSnapshot[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: DispatchMuseAccountSnapshot[] = []
+  for (const item of raw) {
+    if (!isRecord(item)) continue
+    const accountId = item['accountId']
+    if (!isValidDispatchTargetIdPart(accountId)) continue
+    const id = accountId.trim()
+    if (seen.has(id)) continue
+    seen.add(id)
+    out.push({ accountId: id, label: str(item['label'], 160) || id })
+    if (out.length >= DISPATCH_MUSE_ACCOUNTS_MAX_LIST) break
   }
   return out
 }
@@ -283,6 +304,13 @@ export async function listRendererRooms(): Promise<DispatchRoomSnapshot[]> {
   const response = await requestRendererRuntime({ op: 'list_rooms' })
   if (!response.ok || response.op !== 'list_rooms') return []
   return sanitizeRoomSnapshots(response.rooms)
+}
+
+/** List configured Meta Muse accounts from the desktop renderer store (ids + labels only). */
+export async function listRendererMuseAccounts(): Promise<DispatchMuseAccountSnapshot[]> {
+  const response = await requestRendererRuntime({ op: 'list_muse_accounts' })
+  if (!response.ok || response.op !== 'list_muse_accounts') return []
+  return sanitizeMuseAccountSnapshots(response.accounts)
 }
 
 /**
