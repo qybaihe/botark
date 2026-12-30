@@ -472,6 +472,68 @@ describe('runDelegatedMuseTask Sentinel fail-closed regressions (#376 security r
     }
   )
 
+  it.each([
+    ['working', 'Drafting approval email…'],
+    ['writing', '整理审批材料']
+  ])(
+    'does not cancel a delegated turn when known busy code %s carries approval-sounding text (false-positive fix)',
+    async (activityCode, activityText) => {
+      vi.useFakeTimers()
+      const { gateway, channel, deps } = makeHarness()
+      try {
+        const pending = runDelegatedMuseTask('muse_acc_1', 'Draft an approval email', new AbortController().signal, deps)
+        await gateway.waitForStreams(1)
+        await vi.advanceTimersByTimeAsync(0)
+
+        gateway.pushChannelEvent('agent.status', {
+          session_id: 'muse_fresh_1', activity_code: activityCode, activity_text: activityText
+        }, 1)
+        await finishTurn(gateway, 'muse_fresh_1', 'Here is your draft.', 5)
+
+        await expect(pending).resolves.toBe('Here is your draft.')
+        expect(gateway.callsTo('chat.cancel')).toHaveLength(0)
+        expect(gateway.callsTo('egress.approval.decide')).toHaveLength(0)
+      } finally {
+        channel.stop()
+        gateway.dispose()
+      }
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
+  it.each([
+    ['absent code', undefined, 'Needs your approval to continue'],
+    ['empty code', '', '等待审批'],
+    ['unknown code', 'mystery_future_state', 'Waiting for approval']
+  ])(
+    'still fails closed when %s carries approval text (false-positive fix)',
+    async (_label, activityCode, activityText) => {
+      vi.useFakeTimers()
+      const { gateway, channel, deps } = makeHarness()
+      try {
+        const pending = runDelegatedMuseTask('muse_acc_1', 'Run a sensitive tool', new AbortController().signal, deps)
+        await gateway.waitForStreams(1)
+        await vi.advanceTimersByTimeAsync(0)
+
+        gateway.pushChannelEvent('agent.status', {
+          session_id: 'muse_fresh_1',
+          ...(activityCode !== undefined ? { activity_code: activityCode } : {}),
+          activity_text: activityText
+        }, 1)
+
+        await expect(pending).rejects.toThrow(MUSE_DISPATCH_APPROVAL_ERROR)
+        expect(gateway.callsTo('chat.cancel')).toEqual([
+          { method: 'chat.cancel', params: { session_id: 'muse_fresh_1' } }
+        ])
+        expect(gateway.callsTo('egress.approval.decide')).toHaveLength(0)
+      } finally {
+        channel.stop()
+        gateway.dispose()
+      }
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
   it('never echoes malformed proxy plaintext or proxy credentials in the external error (NIT 3)', async () => {
     // Mirrors Node 24 JSON.parse echoing a snippet of decrypted proxy plaintext into ProxyConfigUnreadableError.
     const unreadable = Object.assign(

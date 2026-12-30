@@ -66,16 +66,52 @@ export function isMuseBusyActivity(code: string): boolean {
 }
 
 /**
+ * Recognized non-approval `activity_code` values: the documented vocabulary in
+ * `docs/museai/ACTIVITY.md` §3 (busy set, idle/terminal, onboarding, credits) plus common working
+ * verbs. For these codes `activity_text` is a human-facing status phrase (e.g. "Drafting approval
+ * email…" while `working`), never an approval gate. Genuinely ambiguous codes such as `pending`
+ * are intentionally excluded so they still fall through to the text check (fail closed).
+ */
+const MUSE_KNOWN_NON_APPROVAL_ACTIVITY: ReadonlySet<string> = new Set([
+  ...MUSE_BUSY_ACTIVITY,
+  'online',
+  'idle',
+  'out_of_credits',
+  'guided_onboarding',
+  'preparing',
+  'fetching',
+  'connecting',
+  'shopping',
+  'streaming',
+  'cancelled',
+  'canceled',
+  'failed',
+  'completed',
+  'writing',
+  'thinking',
+  'searching',
+  'reading',
+  'browsing',
+  'running',
+  'analyzing',
+  'generating',
+  'drafting',
+  'planning'
+])
+
+/**
  * True when a Muse `activity_code` / activity text means the agent is blocked on a Sentinel user
  * approval (`needs_approval`, `pending_user_confirmation`, `waiting_for_permission`,
  * `awaiting_confirmation`, …). Mirrors the refetch predicate in `museSessionManager.ts` and
- * `adapters/meta-muse/adapter.ts` so streaming, approval refetch, and external delegation all
- * treat the exact same signals as approval gates.
+ * `adapters/meta-muse/adapter.ts`, except that the localized `activity_text` fallback is consulted
+ * only when `activity_code` is absent or unrecognized so a benign busy status phrase cannot
+ * masquerade as an approval request.
  */
 export function isMuseApprovalActivity(code: string | null | undefined, text?: string | null): boolean {
   const normalized = (code ?? '').trim().toLowerCase()
   if (normalized === 'needs_approval') return true
   if (/approval|confirm|permission/i.test(normalized)) return true
+  if (MUSE_KNOWN_NON_APPROVAL_ACTIVITY.has(normalized)) return false
   return /approval|批准|审批/i.test(text ?? '')
 }
 

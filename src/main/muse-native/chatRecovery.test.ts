@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import { MUSE_STREAM_SUPERSEDED, MuseChatChannel, streamChat } from './chat'
-import { historyAssistants, historyAssistantsAfterTurn, parseHistoryTranscript, parseMediaParts, parseRichWidgets } from './chatExtractors'
+import { historyAssistants, historyAssistantsAfterTurn, isMuseApprovalActivity, parseHistoryTranscript, parseMediaParts, parseRichWidgets } from './chatExtractors'
 import { MuseGatewayError, type MuseNativeGateway, type SubscriptionHandle } from './gateway'
 
 class FakeGateway extends EventEmitter {
@@ -71,6 +71,49 @@ class FakeGateway extends EventEmitter {
     this.activeSubEmit?.({ type: 'event', event: name, seq, payload })
   }
 }
+
+describe('isMuseApprovalActivity (#376 security review)', () => {
+  it.each([
+    ['working', 'Drafting approval email…'],
+    ['writing', '整理审批材料'],
+    ['responding', 'Waiting for approval wording in the doc'],
+    ['online', 'approval'],
+    ['idle', '审批'],
+    ['out_of_credits', 'Approval required to upgrade']
+  ])('ignores approval-sounding text for known non-approval code %s', (code, text) => {
+    expect(isMuseApprovalActivity(code, text)).toBe(false)
+  })
+
+  it.each([
+    [undefined, 'Needs your approval'],
+    [null, '批准请求'],
+    ['', '等待审批'],
+    ['mystery_future_state', 'Waiting for approval'],
+    ['pending', 'Needs approval']
+  ])('falls back to approval text when code is absent or unrecognized (%s)', (code, text) => {
+    expect(isMuseApprovalActivity(code, text)).toBe(true)
+  })
+
+  it.each([
+    'needs_approval',
+    'NEEDS_APPROVAL',
+    'pending_user_confirmation',
+    'waiting_for_permission',
+    'awaiting_confirmation',
+    'awaiting_approval',
+    'waiting_for_approval',
+    'approval_pending'
+  ])('treats approval code %s as an approval regardless of text', (code) => {
+    expect(isMuseApprovalActivity(code, null)).toBe(true)
+    expect(isMuseApprovalActivity(code, 'Working on it')).toBe(true)
+  })
+
+  it('returns false when neither code nor text signals an approval', () => {
+    expect(isMuseApprovalActivity('working', 'Writing the summary')).toBe(false)
+    expect(isMuseApprovalActivity('', '')).toBe(false)
+    expect(isMuseApprovalActivity(undefined, undefined)).toBe(false)
+  })
+})
 
 describe('Muse browser cards', () => {
   it('merges top-level tool blocks with nested UI widgets even without preview identifiers', () => {
