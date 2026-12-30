@@ -31,10 +31,29 @@ import {
 } from '../muse-native'
 import { abortable } from '../muse-native/lifecycle'
 import { extractStartedSessionId } from '../muse-native/sessions'
+import { redactProxyCredentials } from '@shared/platformConnectivity'
 
 /** Returned to the external caller when Muse asks for a Sentinel approval mid-delegation. */
 export const MUSE_DISPATCH_APPROVAL_ERROR =
   'Meta Muse requested a Sentinel approval for this task. Externally delegated Muse tasks never auto-approve; review the request in BotArk and run it interactively if needed.'
+
+/**
+ * Generic, detail-free proxy failure returned to external callers. Stored proxy plaintext (which
+ * Node 24 `JSON.parse` errors can echo) and proxy credentials are never included, and the raw
+ * detail is not logged.
+ */
+export const MUSE_DISPATCH_PROXY_ERROR =
+  'Meta Muse account proxy configuration could not be read or refused the connection; direct fallback is blocked.'
+
+function toExternalProxyError(error: unknown, signal: AbortSignal): unknown {
+  if (signal.aborted) return signal.reason ?? error
+  if (error instanceof Error && error.name === 'ProxyConfigUnreadableError') {
+    return new Error(MUSE_DISPATCH_PROXY_ERROR)
+  }
+  const raw = error instanceof Error ? error.message : String(error)
+  const redacted = redactProxyCredentials(raw)
+  return new Error(redacted || MUSE_DISPATCH_PROXY_ERROR)
+}
 
 export interface DispatchMuseClient {
   accountId: string
@@ -163,7 +182,11 @@ export async function runDelegatedMuseTask(
     defaultStreamTask(client, input, turnSignal, deps.turnTimeoutMs))
 
   // Fail closed on an unreadable or refusing proxy before touching the Muse gateway.
-  await abortable(signal, () => prepareProxy(accountId))
+  try {
+    await abortable(signal, () => prepareProxy(accountId))
+  } catch (error) {
+    throw toExternalProxyError(error, signal)
+  }
   if (!(await abortable(signal, () => isSignedIn(accountId)))) {
     throw new Error('Meta Muse account is not signed in. Sign in to Muse in BotArk before delegating tasks.')
   }
@@ -173,7 +196,11 @@ export async function runDelegatedMuseTask(
   if (!client) {
     throw new Error('Meta Muse is unavailable because no BotArk desktop window is running.')
   }
-  await abortable(signal, () => client.gateway.connect())
+  try {
+    await abortable(signal, () => client.gateway.connect())
+  } catch (error) {
+    throw toExternalProxyError(error, signal)
+  }
 
   const sessionId = await startSession(client, signal)
   signal.throwIfAborted()

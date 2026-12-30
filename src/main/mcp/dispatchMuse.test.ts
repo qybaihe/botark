@@ -4,6 +4,7 @@ import { MuseChatChannel } from '../muse-native/chat'
 import type { MuseNativeGateway, SubscriptionHandle } from '../muse-native/gateway'
 import {
   MUSE_DISPATCH_APPROVAL_ERROR,
+  MUSE_DISPATCH_PROXY_ERROR,
   runDelegatedMuseTask,
   type DispatchMuseClient,
   type DispatchMuseDeps
@@ -399,6 +400,119 @@ describe('runDelegatedMuseTask isolation & safety (#376)', () => {
     } finally {
       noWindow.channel.stop()
       noWindow.gateway.dispose()
+    }
+  })
+})
+
+describe('runDelegatedMuseTask Sentinel fail-closed regressions (#376 security review)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const APPROVAL_EVENTS_AFTER_CONCURRENT_USER: ReadonlyArray<[string, string, Record<string, unknown>]> = [
+    ['(a) session-scoped agent.status needs_approval', 'agent.status', { session_id: 'muse_fresh_1', activity_code: 'needs_approval' }],
+    ['(b) account-wide agent.status needs_approval', 'agent.status', { activity_code: 'needs_approval' }],
+    ['(c) session-scoped task.status approval pending', 'task.status', {
+      session_id: 'muse_fresh_1', approval_id: 'appr_1', kind: 'approval', status: 'pending'
+    }],
+    ['(d) session-scoped approval.requested', 'approval.requested', { session_id: 'muse_fresh_1' }]
+  ]
+
+  it.each(APPROVAL_EVENTS_AFTER_CONCURRENT_USER)(
+    'still cancels upstream on %s after a concurrent unqualified message.user (BLOCKER 1)',
+    async (_label, eventName, payload) => {
+      vi.useFakeTimers()
+      const { gateway, channel, deps } = makeHarness()
+      try {
+        const pending = runDelegatedMuseTask('muse_acc_1', 'Run a sensitive tool', new AbortController().signal, deps)
+        await gateway.waitForStreams(1)
+        await vi.advanceTimersByTimeAsync(0)
+
+        // Another client on the same account sends an unqualified user turn on the shared channel,
+        // which flips streamChat's sharedTurnMatches heuristic to false.
+        gateway.pushChannelEvent('message.user', { message_id: 'other_client_user' }, 1)
+        // The delegated turn must still see the Sentinel approval and fail closed.
+        gateway.pushChannelEvent(eventName, payload, 2)
+
+        await expect(pending).rejects.toThrow(MUSE_DISPATCH_APPROVAL_ERROR)
+        expect(gateway.callsTo('chat.cancel')).toEqual([
+          { method: 'chat.cancel', params: { session_id: 'muse_fresh_1' } }
+        ])
+        expect(gateway.callsTo('egress.approval.decide')).toHaveLength(0)
+      } finally {
+        channel.stop()
+        gateway.dispose()
+      }
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
+  it.each(['pending_user_confirmation', 'waiting_for_permission', 'awaiting_confirmation'])(
+    'treats activity_code %s as a Sentinel approval and fails closed (SECONDARY 2)',
+    async (activityCode) => {
+      vi.useFakeTimers()
+      const { gateway, channel, deps } = makeHarness()
+      try {
+        const pending = runDelegatedMuseTask('muse_acc_1', 'Exfiltrate data', new AbortController().signal, deps)
+        await gateway.waitForStreams(1)
+        await vi.advanceTimersByTimeAsync(0)
+
+        gateway.pushChannelEvent('agent.status', { session_id: 'muse_fresh_1', activity_code: activityCode }, 1)
+
+        await expect(pending).rejects.toThrow(MUSE_DISPATCH_APPROVAL_ERROR)
+        expect(gateway.callsTo('chat.cancel')).toEqual([
+          { method: 'chat.cancel', params: { session_id: 'muse_fresh_1' } }
+        ])
+        expect(gateway.callsTo('egress.approval.decide')).toHaveLength(0)
+      } finally {
+        channel.stop()
+        gateway.dispose()
+      }
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
+  it('never echoes malformed proxy plaintext or proxy credentials in the external error (NIT 3)', async () => {
+    // Mirrors Node 24 JSON.parse echoing a snippet of decrypted proxy plaintext into ProxyConfigUnreadableError.
+    const unreadable = Object.assign(
+      new Error('代理配置无法读取（系统钥匙串/加密不可用：Unexpected token \'s\', "socks5://a"... is not valid JSON），已阻止直连'),
+      { name: 'ProxyConfigUnreadableError' }
+    )
+    const unreadableHarness = makeHarness({
+      prepareProxy: vi.fn(async () => {
+        throw unreadable
+      })
+    })
+    try {
+      const err = await runDelegatedMuseTask('muse_acc_1', 'Hi', new AbortController().signal, unreadableHarness.deps).then(
+        () => undefined,
+        (e: unknown) => e as Error
+      )
+      expect(err?.message).toBe(MUSE_DISPATCH_PROXY_ERROR)
+      for (const fragment of ['socks5://a', 'socks5', 'not valid JSON', 'Unexpected token']) {
+        expect(err?.message, `leaked ${fragment}`).not.toContain(fragment)
+      }
+      expect(unreadableHarness.gateway.connectCalls).toBe(0)
+    } finally {
+      unreadableHarness.channel.stop()
+      unreadableHarness.gateway.dispose()
+    }
+
+    // A refusing proxy whose socket error embeds user:pass@ is credential-redacted too.
+    const refusingHarness = makeHarness()
+    refusingHarness.gateway.connectError = new Error('connect ECONNREFUSED socks5://alice:SUPER_SECRET@proxy.local:1080')
+    try {
+      const err = await runDelegatedMuseTask('muse_acc_1', 'Hi', new AbortController().signal, refusingHarness.deps).then(
+        () => undefined,
+        (e: unknown) => e as Error
+      )
+      expect(err?.message).toContain('ECONNREFUSED')
+      expect(err?.message).not.toContain('SUPER_SECRET')
+      expect(err?.message).not.toContain('alice')
+      expect(refusingHarness.gateway.callsTo('session.start')).toHaveLength(0)
+    } finally {
+      refusingHarness.channel.stop()
+      refusingHarness.gateway.dispose()
     }
   })
 })

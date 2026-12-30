@@ -930,6 +930,74 @@ describe('streamChat post-reply settle (#237)', () => {
     }
   })
 
+  it.each([
+    ['session-scoped agent.status needs_approval', 'agent.status', { session_id: 'sess_1', activity_code: 'needs_approval' }],
+    ['account-wide agent.status needs_approval', 'agent.status', { activity_code: 'needs_approval' }],
+    ['session-scoped task.status approval pending', 'task.status', { session_id: 'sess_1', approval_id: 'a1', kind: 'approval', status: 'pending' }],
+    ['session-scoped approval.requested', 'approval.requested', { session_id: 'sess_1', approval_id: 'a1' }],
+    ['pending_user_confirmation', 'agent.status', { session_id: 'sess_1', activity_code: 'pending_user_confirmation' }],
+    ['waiting_for_permission', 'agent.status', { session_id: 'sess_1', activity_code: 'waiting_for_permission' }],
+    ['awaiting_confirmation', 'agent.status', { session_id: 'sess_1', activity_code: 'awaiting_confirmation' }]
+  ])('still reports onApprovalPending for %s after a concurrent unqualified message.user (#376 security review)', async (_label, eventName, payload) => {
+    vi.useFakeTimers()
+    const fake = new FakeGateway()
+    const channel = new MuseChatChannel(fake as unknown as MuseNativeGateway)
+    const accepted = deferred<void>()
+    const onApprovalPending = vi.fn()
+    const turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'Sensitive task', nodeId: 'dev', sessionId: 'sess_1',
+      onAck: () => accepted.resolve(),
+      onApprovalPending
+    }, vi.fn(), { settleMs: 20, postReplyGraceMs: 100, timeoutMs: 5_000 })
+    try {
+      await accepted.promise
+      // Concurrent unqualified user turn on the shared channel flips sharedTurnMatches = false.
+      fake.pushChatEvent('message.user', { message_id: 'other_client_user' }, 1)
+      fake.pushChatEvent(eventName, payload as Record<string, unknown>, 2)
+      expect(onApprovalPending).toHaveBeenCalledTimes(1)
+      // Let the interactive-style turn finish cleanly so no timer leaks: our own ACKed user event
+      // restores sharedTurnMatches, then the approval clears and the reply completes.
+      fake.pushChatEvent('message.user', { session_id: 'sess_1', message_id: 'usr_1' }, 3)
+      fake.pushChatEvent('agent.status', { session_id: 'sess_1', activity_code: 'working' }, 4)
+      fake.pushChatEvent('task.status', { session_id: 'sess_1', approval_id: 'a1', kind: 'approval', status: 'denied' }, 5)
+      fake.pushChatEvent('approval.resolved', { session_id: 'sess_1', approval_id: 'a1' }, 6)
+      fake.pushChatEvent('delta.message_done', { session_id: 'sess_1', message_id: 'bot_1', status: 'completed', display_text: 'ok' }, 7)
+      fake.pushChatEvent('agent.status', { session_id: 'sess_1', activity_code: 'online' }, 8)
+      await vi.advanceTimersByTimeAsync(150)
+      await turn
+    } finally {
+      channel.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps interactive streamChat (no onApprovalPending) working normally after a concurrent unqualified message.user (#376 security review)', async () => {
+    vi.useFakeTimers()
+    const fake = new FakeGateway()
+    const channel = new MuseChatChannel(fake as unknown as MuseNativeGateway)
+    const accepted = deferred<void>()
+    const turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'Interactive chat', nodeId: 'dev', sessionId: 'sess_1',
+      onAck: () => accepted.resolve()
+    }, vi.fn(), { settleMs: 20, postReplyGraceMs: 100, timeoutMs: 5_000 })
+    try {
+      await accepted.promise
+      fake.pushChatEvent('message.user', { message_id: 'other_client_user' }, 1)
+      // Another session's approval never affects this interactive turn.
+      fake.pushChatEvent('agent.status', { session_id: 'other_session', activity_code: 'needs_approval' }, 2)
+      // Our own ACKed user event arrives on the shared channel and re-anchors turn ownership.
+      fake.pushChatEvent('message.user', { session_id: 'sess_1', message_id: 'usr_1' }, 3)
+      fake.pushChatEvent('delta.message_done', { session_id: 'sess_1', message_id: 'bot_1', status: 'completed', display_text: 'Interactive reply.' }, 4)
+      fake.pushChatEvent('agent.status', { session_id: 'sess_1', activity_code: 'online' }, 5)
+      await vi.advanceTimersByTimeAsync(40)
+      expect((await turn).text).toBe('Interactive reply.')
+      expect(fake.requests.filter((r) => r.method === 'chat.cancel')).toHaveLength(0)
+    } finally {
+      channel.stop()
+      vi.useRealTimers()
+    }
+  })
+
   it('blocks post-reply grace on task.status approval requests until approval resolution', async () => {
     vi.useFakeTimers()
     const fake = new FakeGateway()

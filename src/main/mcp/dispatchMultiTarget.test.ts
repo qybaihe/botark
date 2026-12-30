@@ -502,4 +502,35 @@ describe('Dispatch MCP multi-platform & room targets (#376)', () => {
     expect(res.payload['error']).toBe('token_revoked')
     expect(ctx.audit.some((e) => e.decision === 'revoked' && e.target === 'bot:meta-muse:muse_1')).toBe(true)
   })
+
+  it('never leaks malformed proxy plaintext fragments to the external caller for a Muse target (#376 security review NIT 3)', async () => {
+    const { runDelegatedMuseTask, MUSE_DISPATCH_PROXY_ERROR } = await import('./dispatchMuse')
+    const node24ParseDetail = '代理配置无法读取（系统钥匙串/加密不可用：Unexpected token \'s\', "socks5://a"... is not valid JSON），已阻止直连'
+    const ctx = await startServer({
+      globalAllowlist: [MUSE_TARGET],
+      runTask: (_target, task, signal) =>
+        runDelegatedMuseTask('muse_1', task, signal, {
+          prepareProxy: async () => {
+            throw Object.assign(new Error(node24ParseDetail), { name: 'ProxyConfigUnreadableError' })
+          },
+          isSignedIn: async () => true,
+          getClient: () => undefined
+        })
+    })
+
+    const delegated = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: 'bot:meta-muse:muse_1',
+      task: 'Hi Muse'
+    })
+    expect(delegated.payload['status']).toBe('failed')
+    expect(delegated.payload['error']).toBe(MUSE_DISPATCH_PROXY_ERROR)
+
+    const fetched = await callTool(ctx.server.mcpUrl, ctx.token(), 'get_task_result', {
+      task_id: delegated.payload['task_id']
+    })
+    const serialized = JSON.stringify(fetched.payload)
+    for (const fragment of ['socks5://a', 'socks5', 'not valid JSON', 'Unexpected token', '代理配置无法读取']) {
+      expect(serialized, `external result leaked ${fragment}`).not.toContain(fragment)
+    }
+  })
 })

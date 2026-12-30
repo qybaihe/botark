@@ -28,6 +28,7 @@ import {
   chatPlaceholderText,
   chatUserMessageId,
   historyAssistantsAfterTurn,
+  isMuseApprovalActivity,
   isMuseIdleActivity,
   isMuseToolEvent,
   mergeMediaPartsDedup,
@@ -57,6 +58,7 @@ import { abortable } from './lifecycle'
 export {
   historyAssistants,
   historyAssistantsAfterTurn,
+  isMuseApprovalActivity,
   isMuseBusyActivity,
   isMuseIdleActivity,
   mergeMonotonic,
@@ -341,6 +343,7 @@ export async function streamChat(
   let dispatched = false
   let sharedTurnMatches = true
   let lastActivity = ''
+  let lastActivityText = ''
   let lastSubagents = 0
   const activeTasks = new Map<string, MuseTaskStatusKind>()
   let settle!: () => void
@@ -375,10 +378,27 @@ export async function streamChat(
   }
 
   const hasPendingApproval = (): boolean =>
-    lastActivity === 'needs_approval' || [...activeTasks.values()].includes('approval')
+    isMuseApprovalActivity(lastActivity, lastActivityText) || [...activeTasks.values()].includes('approval')
 
-  const notifyApprovalPending = (): void => {
-    if (started && hasPendingApproval()) input.onApprovalPending?.()
+  /**
+   * Stateless, event-local Sentinel approval check. Kept independent of `lastActivity` /
+   * `activeTasks` so it can run before the turn-ownership heuristics without mutating any
+   * settle/grace state for interactive turns.
+   */
+  const isApprovalSignalEvent = (eventName: string, payload: Record<string, unknown>): boolean => {
+    if (eventName === 'agent.status') {
+      const act = parseAgentStatus(payload)
+      return isMuseApprovalActivity(act.code, act.text)
+    }
+    if (eventName === 'task.status' || /^(?:subagent|approval)[.:_]/i.test(eventName)) {
+      const update = parseTaskStatus(eventName, payload)
+      return Boolean(update && update.kind === 'approval' && update.active)
+    }
+    return false
+  }
+
+  const notifyApprovalPending = (alreadyNotified = false): void => {
+    if (!alreadyNotified && started && hasPendingApproval()) input.onApprovalPending?.()
   }
 
   const hasPostReplyBlockers = (): boolean =>
@@ -673,6 +693,22 @@ export async function streamChat(
       }
       return
     }
+    // Sentinel approval detection must run BEFORE the parentId / sharedTurnMatches heuristics:
+    // one concurrent unqualified message.user on the shared chat.subscribe channel sets
+    // sharedTurnMatches = false, which would otherwise silence every later approval signal —
+    // including ones explicitly carrying this turn's own session_id (#376 security review).
+    // Fail-closed callers (external Dispatch delegation) depend on this to cancel the run.
+    // Interactive callers pass no `onApprovalPending`, so their turn-ownership filtering below
+    // (including same-session interleaving) stays byte-for-byte unchanged.
+    let approvalNotifiedForEvent = false
+    if (accountStatusEvent && isApprovalSignalEvent(e.name, p)) {
+      const eventSession = museEventSessionId(p)
+      // Never drop an approval signal that names this turn's own session, or an account-wide one.
+      if (scoped || !eventSession || eventSession === sessionId) {
+        approvalNotifiedForEvent = true
+        input.onApprovalPending?.()
+      }
+    }
     if (turnStatusEvent && !scoped && ackUserMessageId && parentId && parentId !== ackUserMessageId) return
     if (!accountStatusEvent && !scoped && parentId && parentId !== ackUserMessageId && !texts.has(id)) return
     if (!scoped && !accountStatusEvent && !sessionId && (!parentId || parentId !== ackUserMessageId)) return
@@ -696,7 +732,7 @@ export async function streamChat(
         else activeTasks.delete(update.id)
         armSettleIfIdle()
       }
-      notifyApprovalPending()
+      notifyApprovalPending(approvalNotifiedForEvent)
       return
     }
     if (toolEvent) {
@@ -802,6 +838,7 @@ export async function streamChat(
       case 'agent.status': {
         const act = parseAgentStatus(p)
         lastActivity = act.code
+        lastActivityText = act.text ?? ''
         lastSubagents = act.subagents
         if (p['count'] !== undefined && p['count'] !== null && act.subagents === 0) {
           for (const [taskId, kind] of activeTasks) {
@@ -822,7 +859,7 @@ export async function streamChat(
             armSettleIfIdle(true)
           }
         }
-        notifyApprovalPending()
+        notifyApprovalPending(approvalNotifiedForEvent)
         break
       }
       default: {

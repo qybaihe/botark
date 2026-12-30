@@ -65,6 +65,20 @@ export function isMuseBusyActivity(code: string): boolean {
   return MUSE_BUSY_ACTIVITY.has(code) || code === 'needs_approval'
 }
 
+/**
+ * True when a Muse `activity_code` / activity text means the agent is blocked on a Sentinel user
+ * approval (`needs_approval`, `pending_user_confirmation`, `waiting_for_permission`,
+ * `awaiting_confirmation`, …). Mirrors the refetch predicate in `museSessionManager.ts` and
+ * `adapters/meta-muse/adapter.ts` so streaming, approval refetch, and external delegation all
+ * treat the exact same signals as approval gates.
+ */
+export function isMuseApprovalActivity(code: string | null | undefined, text?: string | null): boolean {
+  const normalized = (code ?? '').trim().toLowerCase()
+  if (normalized === 'needs_approval') return true
+  if (/approval|confirm|permission/i.test(normalized)) return true
+  return /approval|批准|审批/i.test(text ?? '')
+}
+
 /** Non-busy / settled codes (online/idle or anything outside the busy set). */
 export function isMuseIdleActivity(code: string): boolean {
   if (!code) return true
