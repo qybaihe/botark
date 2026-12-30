@@ -498,6 +498,15 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
           mode: 'auto',
           limit: 4,
           messages: []
+        },
+        {
+          id: 'room_gemini_web',
+          title: 'Web Errands',
+          brief: '',
+          members: [{ botId: 'b4', name: 'GeminiWeb', platform: 'gemini-web', accountId: 'gw_1', cursor: 0 }],
+          mode: 'auto',
+          limit: 4,
+          messages: []
         }
       ]
     })
@@ -511,8 +520,9 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
     expect(container.textContent).toContain('Qwen (API Key)')
     expect(container.textContent).toContain('其他平台智能体')
     expect(container.textContent).toContain('协作群聊')
-    // Rooms containing an excluded Fo member are never offered as delegation targets.
+    // Rooms containing an excluded Fo or Gemini Web member are never offered as delegation targets.
     expect(container.textContent).not.toContain('Phone Errands')
+    expect(container.textContent).not.toContain('Web Errands')
 
     const roomCheckbox = allNodes(container).find(
       (node) => node.nodeName === 'LI' && node.textContent.includes('Launch Squad')

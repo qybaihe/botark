@@ -78,6 +78,7 @@ describe('Dispatch MCP multi-platform & room targets (#376)', () => {
     policies?: Partial<DispatchCategoryPolicies>
     runTask?: (target: DispatchAgentTarget, task: string, signal: AbortSignal) => Promise<string>
     requestApproval?: () => Promise<'approved' | 'denied'>
+    onAudit?: (entry: DispatchAuditInput) => void
   }) {
     const audit: DispatchAuditInput[] = []
     const tokens = opts.tokenScopes ?? { main: opts.globalAllowlist }
@@ -123,7 +124,10 @@ describe('Dispatch MCP multi-platform & room targets (#376)', () => {
       },
       runTask,
       ...(opts.requestApproval ? { requestApproval: opts.requestApproval } : {}),
-      onAudit: (entry) => audit.push(entry)
+      onAudit: (entry) => {
+        audit.push(entry)
+        opts.onAudit?.(entry)
+      }
     })
     return {
       server,
@@ -338,6 +342,46 @@ describe('Dispatch MCP multi-platform & room targets (#376)', () => {
     expect(res.status).toBe(401)
     expect(res.payload['error']).toBe('token_revoked')
     expect(ctx.audit.some((e) => e.decision === 'revoked' && e.target === 'room:room_research')).toBe(true)
+  })
+
+  it('redacts presigned URL signatures from delegated task summaries in the persisted audit log (N4)', async () => {
+    const { mkdtemp, readFile, rm } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { DispatchAuditLog } = await import('./dispatchAuditLog')
+    const dir = await mkdtemp(join(tmpdir(), 'botark-dispatch-presigned-'))
+    const filePath = join(dir, 'botark-dispatch-audit.json')
+    const log = new DispatchAuditLog({ filePath })
+    try {
+      const awsSig = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+      const awsToken = 'FwoGZXIvYXdzEBYaDHpresignedsessiontoken'
+      const gcsId = 'signer@proj.iam.gserviceaccount.com'
+      const gcsSig = 'aB3%2Fcd%2Bef%3D'
+      const ctx = await startServer({
+        globalAllowlist: [ROOM_TARGET],
+        runTask: async () => 'ok',
+        onAudit: (entry) => log.record(entry)
+      })
+      const task =
+        `Download https://bucket.s3.amazonaws.com/x.pdf?X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261230%2Fus-east-1%2Fs3%2Faws4_request` +
+        `&X-Amz-Security-Token=${awsToken}&X-Amz-Signature=${awsSig} ` +
+        `and https://storage.googleapis.com/b/o?GoogleAccessId=${gcsId}&Expires=1790000000&Signature=${gcsSig}`
+      const res = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+        agent_id: 'room:room_research',
+        task
+      })
+      expect(res.payload['status']).toBe('completed')
+      const delegated = log.list().filter((entry) => entry.tool === 'delegate_task')
+      expect(delegated.length).toBeGreaterThan(0)
+      const onDisk = await readFile(filePath, 'utf8')
+      for (const leaked of [awsSig, awsToken, gcsId, gcsSig, 'AKIAIOSFODNN7EXAMPLE']) {
+        expect(JSON.stringify(delegated), `audit entry leaked ${leaked}`).not.toContain(leaked)
+        expect(onDisk, `audit file leaked ${leaked}`).not.toContain(leaked)
+      }
+      expect(delegated.some((entry) => entry.summary?.includes('X-Amz-Signature=[REDACTED]'))).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('aborts an in-flight stateless bot delegation immediately when its token is revoked mid-run', async () => {

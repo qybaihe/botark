@@ -100,6 +100,15 @@ function buildRooms(): CollabRoom[] {
       brief: '',
       members: [{ botId: 'beta', name: 'Beta', platform: 'qwen', accountId: 'acc_beta', cursor: 0 }],
       messages: [{ id: 'sec-1', author: 'Beta', authorBotId: 'beta', text: 'OTHER ROOM SECRET', createdAt: 1 }]
+    },
+    {
+      id: 'room-gemini-web',
+      title: 'Gemini Web Room',
+      mode: 'auto',
+      limit: 4,
+      brief: '',
+      members: [{ botId: 'gw', name: 'GeminiWeb', platform: 'gemini-web', accountId: 'acc_gw', cursor: 0 }],
+      messages: []
     }
   ]
 }
@@ -129,7 +138,8 @@ describe('E2E: Dispatch MCP delegation to collaboration rooms and stateless API 
     useBotStore.setState({
       bots: [
         { id: 'alpha', name: 'Alpha', platformId: 'qwen', accountIds: ['acc_alpha'], activeAccountId: 'acc_alpha' } as Bot,
-        { id: 'beta', name: 'Beta', platformId: 'qwen', accountIds: ['acc_beta'], activeAccountId: 'acc_beta' } as Bot
+        { id: 'beta', name: 'Beta', platformId: 'qwen', accountIds: ['acc_beta'], activeAccountId: 'acc_beta' } as Bot,
+        { id: 'gw', name: 'GeminiWeb', platformId: 'gemini-web', accountIds: ['acc_gw'], activeAccountId: 'acc_gw' } as Bot
       ],
       accounts: {}
     })
@@ -194,7 +204,9 @@ describe('E2E: Dispatch MCP delegation to collaboration rooms and stateless API 
       targets: [
         { accountId: 'acc-1', agentId: 'agent-research' },
         { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
-        { kind: 'room', roomId: 'room-squad' }
+        { kind: 'room', roomId: 'room-squad' },
+        // Even if persisted into the allowlist, a Gemini Web room must stay hidden and refused (B1).
+        { kind: 'room', roomId: 'room-gemini-web' }
       ]
     })
     await ipc({ op: 'setCategoryPolicy', category: 'send', policy: 'allow' })
@@ -203,7 +215,7 @@ describe('E2E: Dispatch MCP delegation to collaboration rooms and stateless API 
     const client = await connectMcp(started.runtime.mcpUrl!, started.token!)
     clients.push(client)
 
-    // list_agents surfaces all three target kinds with metadata; un-allowlisted rooms stay hidden.
+    // list_agents surfaces all three target kinds with metadata; un-allowlisted and Gemini Web rooms stay hidden.
     const listed = parseResult(await client.callTool({ name: 'list_agents', arguments: {} }))
     const agents = listed['agents'] as Array<{ id: string; kind: string; platform: string }>
     expect(agents.map((a) => ({ id: a.id, kind: a.kind, platform: a.platform }))).toEqual([
@@ -212,6 +224,19 @@ describe('E2E: Dispatch MCP delegation to collaboration rooms and stateless API 
       { id: 'room:room-squad', kind: 'room', platform: 'room' }
     ])
     expect(JSON.stringify(listed)).not.toContain('room-secret')
+    expect(JSON.stringify(listed)).not.toContain('room-gemini-web')
+
+    // Execution-layer refusal: a persisted Gemini Web room target fails with zero adapter sends.
+    const gwRoomRes = parseResult(
+      await client.callTool({
+        name: 'delegate_task',
+        arguments: { agent_id: 'room:room-gemini-web', task: 'Browse the web' }
+      })
+    )
+    expect(gwRoomRes['status']).toBe('failed')
+    expect(String(gwRoomRes['error'])).toMatch(/excluded from external dispatch delegation/)
+    expect(roomSent).toHaveLength(0)
+    expect(useRooms.getState().rooms.find((r) => r.id === 'room-gemini-web')!.messages).toHaveLength(0)
 
     // Room delegation runs through the real room loop and returns only post-delegation replies.
     const roomRes = parseResult(

@@ -25,6 +25,17 @@ const FO_ROOM: DispatchRoomSnapshot = {
   messageCount: 3
 }
 
+const GEMINI_WEB_ROOM: DispatchRoomSnapshot = {
+  roomId: 'room_gemini_web',
+  name: 'Web Research',
+  mode: 'auto',
+  members: [
+    { botId: 'b5', name: 'GeminiWeb', platformId: 'gemini-web', online: true, accountId: 'gw_1' },
+    { botId: 'b6', name: 'Helper', platformId: 'qwen', online: true, accountId: 'qwen_1' }
+  ],
+  messageCount: 4
+}
+
 const EMPTY_ROOM: DispatchRoomSnapshot = {
   roomId: 'room_empty',
   name: 'Empty',
@@ -48,7 +59,7 @@ function makeDeps(overrides: Partial<DispatchTargetDeps> = {}): DispatchTargetDe
     listStatelessAccounts: async (platform) =>
       platform === 'qwen' ? ['qwen_1'] : platform === 'gemini' ? ['gem_1'] : [],
     completeStateless: vi.fn(async (platform, accountId, task) => `${platform}:${accountId}:${task}`),
-    listRooms: async () => [GROK_ROOM, FO_ROOM, EMPTY_ROOM],
+    listRooms: async () => [GROK_ROOM, FO_ROOM, GEMINI_WEB_ROOM, EMPTY_ROOM],
     runRoomTask: vi.fn(async (roomId, task) => `${roomId} replied to ${task}`),
     ...overrides
   }
@@ -70,15 +81,26 @@ describe('dispatchTargets catalog (#376)', () => {
     expect(listed[2]).toMatchObject({ name: 'Research Squad', memberCount: 2, roomMode: 'auto' })
   })
 
-  it('never lists rooms containing an excluded Fo member or empty rooms, even when allowlisted', async () => {
+  it('never lists rooms containing an excluded Fo or Gemini Web member or empty rooms, even when allowlisted', async () => {
     const listed = await listAllowedDispatchTargets(
       [
         { kind: 'room', roomId: 'room_calls' },
+        { kind: 'room', roomId: 'room_gemini_web' },
         { kind: 'room', roomId: 'room_empty' }
       ],
       makeDeps()
     )
     expect(listed).toEqual([])
+  })
+
+  it('omits Gemini Web rooms from the full Settings catalog as well (B1)', async () => {
+    const { listAllDispatchTargetOptions } = await import('./dispatchTargets')
+    const catalog = await listAllDispatchTargetOptions(makeDeps())
+    const ids = catalog.map((o) => o.id)
+    expect(ids).toContain('room:room_research')
+    expect(ids).not.toContain('room:room_calls')
+    expect(ids).not.toContain('room:room_gemini_web')
+    expect(ids).not.toContain('room:room_empty')
   })
 
   it('never lists un-allowlisted targets', async () => {

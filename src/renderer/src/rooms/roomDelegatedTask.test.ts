@@ -179,6 +179,24 @@ describe('submitDelegatedRoomTask (#376)', () => {
     expect(sent).toHaveLength(0)
   })
 
+  it('refuses rooms containing an excluded Gemini Web member fail-closed with zero sends (B1)', async () => {
+    useBotStore.setState((s) => ({
+      bots: [
+        ...s.bots,
+        { id: 'gw', name: 'GeminiWeb', platformId: 'gemini-web', accountIds: ['acc_gw'], activeAccountId: 'acc_gw' } as Bot
+      ]
+    }))
+    useRooms.setState({
+      rooms: [makeRoom({ members: [member('alpha', 'Alpha'), member('gw', 'GeminiWeb', 'gemini-web')] })]
+    })
+    const sent = installAdapter(async () => '[FINAL] never')
+    const outcome = await submitDelegatedRoomTask('room_del', 'Search the web for news', { runTag: 'dispatch-room:t5gw' })
+    expect(outcome).toMatchObject({ ok: false, error: 'excluded_platform' })
+    expect(sent).toHaveLength(0)
+    // No delegated post was appended to the room transcript.
+    expect(useRooms.getState().rooms[0]!.messages).toHaveLength(0)
+  })
+
   it('refuses empty, missing, and unmentioned manual-mode rooms with clear errors', async () => {
     useRooms.setState({ rooms: [makeRoom({ id: 'room_empty', members: [] }), makeRoom({ id: 'room_manual', mode: 'manual' })] })
     const sent = installAdapter(async () => '[FINAL] never')

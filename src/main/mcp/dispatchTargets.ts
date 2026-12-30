@@ -7,7 +7,8 @@
  *   helpers (history-free, tool-free, file-free, ephemeral; fail-closed per-account proxy)
  * - Local collaboration rooms (`{ kind: 'room', roomId }`) via the renderer room orchestration path
  *
- * Every other platform fails closed. `fo` (Fo by Wajo) is additionally refused as a room member.
+ * Every other platform fails closed. `fo` (Fo by Wajo) and `gemini-web` are additionally refused
+ * as room members (`DISPATCH_EXCLUDED_ROOM_MEMBER_PLATFORMS`).
  */
 import {
   canonicalDispatchTargetId,

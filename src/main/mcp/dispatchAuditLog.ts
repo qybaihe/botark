@@ -10,7 +10,20 @@ export const DISPATCH_AUDIT_MAX_ENTRIES = 200
 export const DISPATCH_AUDIT_SUMMARY_MAX_CHARS = 160
 
 const SECRET_KEY_SOURCE =
-  '(?:password|passwd|pwd|secret|token|tunnel[_-]?token|cf[_-]?access[_-]?[a-z0-9_-]*|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?(?:token|id|key)|auth(?:[_-]?token|[_-]?key|orization)?|cookie|bearer|private[_-]?key|client[_-]?secret|otp|passcode|passkey|cvv|cvc|card[_-]?number)'
+  '(?:password|passwd|pwd|secret|token|tunnel[_-]?token|cf[_-]?access[_-]?[a-z0-9_-]*|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?(?:token|id|key)|auth(?:[_-]?token|[_-]?key|orization)?|cookie|bearer|private[_-]?key|client[_-]?secret|otp|passcode|passkey|cvv|cvc|card[_-]?number|signature|googleaccessid|awsaccesskeyid)'
+
+/**
+ * Presigned / signed URL credential & signature query parameters (AWS SigV4 S3, GCS, CloudFront).
+ * Applied BEFORE prefix redaction so an embedded `AKIA...` / `eyJ...` prefix cannot leave the
+ * remainder of a credential or signature behind, and the unquoted value stops at `"`/`'` so a
+ * quoted URL keeps its closing quote intact.
+ */
+const PRESIGNED_URL_PARAM_SOURCE =
+  '(?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|googleaccessid|awsaccesskeyid|signature|key-pair-id|policy)'
+const PRESIGNED_URL_PARAM_RE = new RegExp(
+  `(\\b${PRESIGNED_URL_PARAM_SOURCE}\\b\\s*=\\s*)(?!\\[REDACTED\\])("[^"]*"|'[^']*'|[^\\s,;&}"'\\]]+)`,
+  'gi'
+)
 
 // `(?!\[REDACTED\])` keeps an earlier prefix-redacted value (e.g. `api_key=sk-...` -> `api_key=[REDACTED]`)
 // from being matched a second time and leaving a stray `]` behind.
@@ -42,7 +55,7 @@ function redactKeyValue(_match: string, prefix: string, value: string): string {
  * multi-line untrusted text (e.g. room messages) keeps its line structure.
  */
 export function redactDispatchSecrets(raw: string): string {
-  let redacted = raw
+  let redacted = raw.replace(PRESIGNED_URL_PARAM_RE, redactKeyValue)
   for (const pattern of PREFIX_SECRET_PATTERNS) {
     redacted = redacted.replace(pattern, '[REDACTED]')
   }

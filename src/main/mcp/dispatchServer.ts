@@ -150,8 +150,9 @@ const DISPATCH_TOOLS: Tool[] = [
   {
     name: 'list_rooms',
     description:
-      'List local BotArk collaboration rooms visible to this token. A room is visible only when every bot member ' +
-      'is inside this token\'s allowed agents. Returns { rooms: [{ roomId, name, mode, memberCount, members: [{ botId, name, platformId, online }], messageCount, lastActivityAt?, activeRunId? }], notice }.',
+      'List local BotArk collaboration rooms visible to this token. A room is visible when it is explicitly allowlisted ' +
+      'as a room target for this token, or when every bot member is an allowed bot target; rooms with excluded-platform ' +
+      'members (Fo, Gemini Web) cannot be allowlisted or delegated to. Returns { rooms: [{ roomId, name, mode, memberCount, members: [{ botId, name, platformId, online }], messageCount, lastActivityAt?, activeRunId? }], notice }.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
   },
   {

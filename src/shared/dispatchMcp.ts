@@ -34,10 +34,11 @@ export const DISPATCH_DELEGATABLE_BOT_PLATFORMS = ['grok', 'gemini', 'qwen', 'do
 export type DispatchDelegatableBotPlatform = (typeof DISPATCH_DELEGATABLE_BOT_PLATFORMS)[number]
 
 /**
- * Platforms that must never run inside an externally delegated room turn (#376).
- * `fo` (Fo by Wajo) places real-world phone calls, sends email, and makes bookings.
+ * Platforms that must never run inside an externally delegated room turn (#376):
+ * - `fo` (Fo by Wajo) places real-world phone calls, sends email, and makes bookings.
+ * - `gemini-web` drives an interactive embedded Google web session with web tools.
  */
-export const DISPATCH_EXCLUDED_ROOM_MEMBER_PLATFORMS: readonly string[] = ['fo'] as const
+export const DISPATCH_EXCLUDED_ROOM_MEMBER_PLATFORMS: readonly string[] = ['fo', 'gemini-web'] as const
 
 export function isDispatchDelegatableBotPlatform(value: unknown): value is DispatchDelegatableBotPlatform {
   return typeof value === 'string' && (DISPATCH_DELEGATABLE_BOT_PLATFORMS as readonly string[]).includes(value)
@@ -45,7 +46,7 @@ export function isDispatchDelegatableBotPlatform(value: unknown): value is Dispa
 
 /**
  * A local collaboration room may be allowlisted and delegated to only when it has at least one
- * bot member and no member belongs to an excluded side-effecting platform (`fo`).
+ * bot member and no member belongs to an excluded platform (`fo`, `gemini-web`).
  */
 export function isRoomEligibleDispatchTarget(room: {
   members: readonly { platformId?: string; platform?: string }[]

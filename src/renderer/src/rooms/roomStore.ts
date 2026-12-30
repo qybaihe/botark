@@ -2458,7 +2458,7 @@ export type DelegatedRoomTaskOutcome =
  * Reuses `submitBrief` so the room's own mode, coordinator, round limits (#258), relay caps
  * (#339), stall reminder (#367), and per-directory auto-approval rules (#347) all apply.
  * Unlike an interactive brief, this never interrupts an active turn, never clears queued user
- * messages, refuses paused rooms, and refuses rooms containing an excluded platform (`fo`).
+ * messages, refuses paused rooms, and refuses rooms containing an excluded platform (`fo`, `gemini-web`).
  * Returns only the raw messages appended after the delegated post (main re-sanitizes them).
  */
 export async function submitDelegatedRoomTask(
@@ -2466,7 +2466,7 @@ export async function submitDelegatedRoomTask(
   input: string,
   opts: { runTag: string }
 ): Promise<DelegatedRoomTaskOutcome> {
-  // Check the stored room before reconciliation so a stale excluded-platform member (`fo`)
+  // Check the stored room before reconciliation so a stale excluded-platform member (`fo`, `gemini-web`)
   // fails closed instead of being silently stripped before the run.
   const stored = roomById(id)
   if (!stored) return { ok: false, error: 'room_not_found', message: 'This collaboration room no longer exists.' }

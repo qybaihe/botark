@@ -138,7 +138,7 @@ Authorized external AI callers can inspect local collaboration rooms, read redac
 
 ### Exact scope-derivation rules (fail-closed)
 
-Dispatch tokens scope **agents** (`{ accountId, agentId }` pairs); there is no separate room-scope list. Room and run visibility is derived conservatively from the caller's live effective scope (`connector allowlist ∩ token allowlist`):
+Dispatch tokens scope **typed delegation targets** (see §7): Grok Bot agents (`{ accountId, agentId }`), stateless API-key bots (`{ kind: 'bot', platformId, accountId }` for `gemini` / `qwen` / `doubao`), and explicitly allowlisted local collaboration rooms (`{ kind: 'room', roomId }`). Room and run visibility is derived conservatively from the caller's live effective scope (`connector allowlist ∩ token allowlist`):
 
 1. **Local room visibility (`isRoomVisibleToScope`):** A local collaboration room is visible when **either** it is explicitly allowlisted as a `{ kind: 'room', roomId }` target in the caller's effective scope, **or** it has at least one bot member **and every bot member** matches an allowlisted bot target (exact `(accountId, agentId)` for Grok, exact `(platformId, accountId)` for stateless API bots).
    - A room that is neither explicitly allowlisted nor fully covered by allowed member bots — including a room containing even one unauthorized bot or a bot with no pinned `agentId` — is **completely invisible**; it cannot be listed, read, delegated to, or stopped by that token.
@@ -257,7 +257,7 @@ Beyond Grok Bot agents, the Dispatch MCP connector can delegate `delegate_task` 
 | Qwen API (`qwen`) | ✅ | ✅ | Existing stateless, history-free, tool-free completion; fail-closed proxy |
 | Doubao API (`doubao`) | ✅ | ✅ | Existing stateless, history-free, tool-free completion; fail-closed proxy |
 | **Fo by Wajo (`fo`)** | ❌ | ❌ | Places real-world phone calls, sends email, and makes bookings/purchases (side-effecting). Refused as a direct target and as a member of any delegated room (Fo is also excluded from collaboration rooms generally). |
-| Gemini Web (`gemini-web`) | ❌ | ❌ | Send path drives an interactive embedded `WebContentsView` session and reuses Google account threads and web tools. |
+| **Gemini Web (`gemini-web`)** | ❌ | ❌ | Send path drives an interactive embedded `WebContentsView` session and reuses Google account threads and web tools. Refused as a direct target and as a member of any delegated room (hidden from Settings and `list_agents`, and refused at execution time). |
 | Antigravity, Cue, Dot, DS Bot, Hark, Hermes, Meta Muse, Orca, Today | ❌ | ✅ (existing local room behavior) | Their only send path reuses the user's active conversation/session (and may prepend project briefs or run host/cloud tools), which would violate the fresh-isolated-session invariant for direct external delegation. Inside a room they continue to run under the room's own local orchestration rules. |
 
 ### Local CLI / script usage (loopback or headless mode)
