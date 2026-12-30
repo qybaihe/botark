@@ -190,6 +190,11 @@ vi.hoisted(() => {
       }
       return false
     }
+    getRootNode(): FakeNode {
+      let cursor: FakeNode = this
+      while (cursor.parentNode) cursor = cursor.parentNode
+      return cursor
+    }
     closest(): FakeNode | null { return null }
     matches(): boolean { return false }
     querySelector(): FakeNode | null { return null }
