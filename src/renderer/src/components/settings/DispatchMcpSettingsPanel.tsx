@@ -1,20 +1,23 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, Code2, Copy, Eye, Globe, KeyRound, Lock, Plus, Power, RefreshCw, RotateCw, ScrollText, ShieldCheck, Trash2, X } from 'lucide-react'
 import {
+  canonicalDispatchTargetId,
   DEFAULT_DISPATCH_CATEGORY_POLICIES,
   DISPATCH_DOT_INSTRUCTION,
   DISPATCH_OPERATION_CATEGORIES,
+  isRoomEligibleDispatchTarget,
   type DispatchAgentTarget,
   type DispatchAuditDecision,
   type DispatchAuditEntry,
-  type DispatchGrokAgentOption,
   type DispatchMcpRequest,
   type DispatchMcpStateView,
   type DispatchOperationCategory,
   type DispatchPolicyMode,
+  type DispatchTargetOption,
   type DispatchTokenView,
   type DispatchTunnelMode
 } from '@shared/dispatchMcp'
+import { PLATFORMS } from '@adapters/platforms'
 import { escapeMiniAppDisplayText, type MiniAppStatus, type MiniAppView } from '@shared/miniApps'
 import { Button } from '@/components/ui/Button'
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/SegmentedControl'
@@ -23,6 +26,7 @@ import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useT, type TFn } from '@/lib/i18n'
+import { useRooms } from '@/rooms/roomStore'
 import { useBotStore } from '@/store/botStore'
 
 type CopyTarget = 'url' | 'tailscale-url' | 'token' | 'issued-token' | 'instruction'
@@ -40,7 +44,12 @@ const CATEGORY_DESCRIPTION_KEYS: Record<DispatchOperationCategory, string> = {
 }
 
 function targetKey(target: DispatchAgentTarget): string {
-  return `${target.accountId}:${target.agentId}`
+  return canonicalDispatchTargetId(target)
+}
+
+function targetPlatformBadge(option: DispatchTargetOption, tr: TFn): string {
+  if (option.kind === 'room') return tr('Room')
+  return PLATFORMS.find((platform) => platform.id === option.platformId)?.name ?? option.platformId
 }
 
 function categoryLabel(category: DispatchOperationCategory, tr: TFn): string {
@@ -123,7 +132,8 @@ export function DispatchMcpSettingsPanel() {
   const grokBots = useMemo(() => bots.filter((b) => b.platformId === 'grok'), [bots])
   const accounts = useBotStore((s) => s.accounts)
   const [state, setState] = useState<DispatchMcpStateView | null>(null)
-  const [catalog, setCatalog] = useState<DispatchGrokAgentOption[]>([])
+  const [catalog, setCatalog] = useState<DispatchTargetOption[]>([])
+  const rooms = useRooms((s) => s.rooms)
   const [issuedToken, setIssuedToken] = useState<DispatchMcpStateView['issuedToken']>()
   const [tokenLabel, setTokenLabel] = useState('')
   const [scopeOverride, setScopeOverride] = useState<Set<string> | null>(null)
@@ -247,24 +257,57 @@ export function DispatchMcpSettingsPanel() {
   }, [state])
 
   const options = useMemo(() => {
-    const byId = new Map<string, DispatchGrokAgentOption>()
+    const byId = new Map<string, DispatchTargetOption>()
     for (const bot of grokBots) {
       const accountId = bot.activeAccountId
       const agentId = bot.selectedAgentId
       if (!accountId || !agentId) continue
-      const id = `${accountId}:${agentId}`
+      const target: DispatchAgentTarget = { accountId, agentId }
+      const id = canonicalDispatchTargetId(target)
       byId.set(id, {
-        accountId,
-        agentId,
         id,
+        kind: 'bot',
+        platformId: 'grok',
         name: bot.name || 'Grok Bot',
         description: '',
-        accountLabel: accounts[accountId]?.displayName || accounts[accountId]?.handle || accountId
+        accountLabel: accounts[accountId]?.displayName || accounts[accountId]?.handle || accountId,
+        target
       })
     }
     for (const agent of catalog) byId.set(agent.id, agent)
+    for (const room of rooms) {
+      if (!room || !room.id || !isRoomEligibleDispatchTarget(room)) continue
+      const target: DispatchAgentTarget = { kind: 'room', roomId: room.id }
+      const id = canonicalDispatchTargetId(target)
+      const memberCount = room.members.length
+      const memberPlatforms = [...new Set(room.members.map((member) =>
+        PLATFORMS.find((platform) => platform.id === member.platform)?.name ?? member.platform
+      ))]
+      byId.set(id, {
+        id,
+        kind: 'room',
+        platformId: 'room',
+        name: room.title || 'Room',
+        description: memberPlatforms.join(' · '),
+        accountLabel: `${memberCount}`,
+        target,
+        memberCount,
+        roomMode: room.mode === 'manual' ? 'manual' : 'auto'
+      })
+    }
     return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name))
-  }, [grokBots, accounts, catalog])
+  }, [grokBots, accounts, catalog, rooms])
+
+  const optionGroups = useMemo(() => {
+    const grok = options.filter((option) => option.kind === 'bot' && option.platformId === 'grok')
+    const otherBots = options.filter((option) => option.kind === 'bot' && option.platformId !== 'grok')
+    const roomOptions = options.filter((option) => option.kind === 'room')
+    return [
+      { key: 'grok', labelKey: 'Grok Bot agents', items: grok },
+      { key: 'other-bots', labelKey: 'Other platform bots', items: otherBots },
+      { key: 'rooms', labelKey: 'Collaboration rooms', items: roomOptions }
+    ].filter((group) => group.items.length > 0)
+  }, [options])
 
   const allowedTargets = state?.config.allowedTargets ?? []
   const allowedSet = useMemo(() => new Set(allowedTargets.map(targetKey)), [allowedTargets])
@@ -292,11 +335,11 @@ export function DispatchMcpSettingsPanel() {
     }
   }
 
-  const toggleAgent = (option: DispatchGrokAgentOption) => {
+  const toggleTarget = (option: DispatchTargetOption) => {
     const key = option.id
     const next = allowedSet.has(key)
       ? allowedTargets.filter((t) => targetKey(t) !== key)
-      : [...allowedTargets, { accountId: option.accountId, agentId: option.agentId }]
+      : [...allowedTargets, option.target]
     setScopeOverride(null)
     void runOp({ op: 'setAllowlist', targets: next })
   }
@@ -521,7 +564,7 @@ export function DispatchMcpSettingsPanel() {
             <StatusBadge status={running ? 'online' : 'offline'} label={running ? tr('Enabled') : tr('Off')} />
           </div>
           <p className="mt-1 max-w-[620px] text-[13px] text-ink-secondary">
-            {tr('Delegate a single task from your ChatGPT / Dot private chat to an authorized Grok Bot agent over a secure MCP connector, and get the result back in Dot.')}
+            {tr('Delegate a single task from ChatGPT / Dot, Claude, Cursor, or a local script to an authorized BotArk bot or collaboration room over a secure MCP connector.')}
           </p>
         </div>
         {running ? (
@@ -546,16 +589,16 @@ export function DispatchMcpSettingsPanel() {
         </div>
       )}
 
-      {/* Agent allowlist */}
-      <section className="rounded-2xl border border-line/70 bg-surface p-5 shadow-soft">
+      {/* Delegation target allowlist (Grok bots, stateless API bots, and local collaboration rooms) */}
+      <section className="rounded-2xl border border-line/70 bg-surface p-5 shadow-soft" data-dispatch-allowlist="true">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h3 className="text-[14px] font-semibold text-ink">{tr('Allowed Grok Bot agents')}</h3>
+            <h3 className="text-[14px] font-semibold text-ink">{tr('Allowed bots & rooms')}</h3>
             <p className="mt-0.5 text-[12.5px] text-ink-secondary">
-              {tr('Only checked agents are visible to Dot. Each delegated task runs in a fresh, isolated conversation with only the task text.')}
+              {tr('Only checked bots and rooms are visible to external AI apps. Bot tasks run in a fresh, isolated session with only the task text; room tasks post only that text through the room’s normal orchestration.')}
             </p>
             <p className="mt-0.5 text-[12.5px] text-ink-muted">
-              {tr('Local rooms and live runs follow the same scope: a room is visible only when every bot member is an allowed agent.')}
+              {tr('Local rooms and live runs follow the same scope: a room is visible when it is checked above or when every bot member is an allowed bot.')}
             </p>
           </div>
           <Button size="sm" variant="ghost" disabled={loadingAgents} onClick={() => void refreshAgents()}>
@@ -565,34 +608,52 @@ export function DispatchMcpSettingsPanel() {
 
         {options.length === 0 ? (
           <p className="mt-4 rounded-xl bg-main px-3.5 py-3 text-[12.5px] text-ink-muted ring-1 ring-line/60">
-            {tr('No Grok Bot agents found yet. Connect a Grok Bot account first, then refresh this list.')}
+            {tr('No delegatable bots or rooms found yet. Connect a Grok Bot, Gemini, Qwen, or Doubao account, or create a collaboration room, then refresh this list.')}
           </p>
         ) : (
-          <ul className="mt-3 flex flex-col divide-y divide-line/60 rounded-xl bg-main ring-1 ring-line/60">
-            {options.map((option) => {
-              const checked = allowedSet.has(option.id)
-              return (
-                <li key={option.id}>
-                  <label className="flex cursor-pointer items-start gap-3 px-3.5 py-2.5 hover:bg-hover/50">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={busy}
-                      onChange={() => toggleAgent(option)}
-                      className="mt-0.5 size-4 shrink-0 accent-accent-600"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-medium text-ink">{option.name}</span>
-                      <span className="block truncate text-[11.5px] text-ink-muted">
-                        {option.accountLabel}
-                        {option.description ? ` · ${option.description}` : ''}
-                      </span>
-                    </span>
-                  </label>
-                </li>
-              )
-            })}
-          </ul>
+          <div className="mt-3 flex flex-col gap-3">
+            {optionGroups.map((group) => (
+              <div key={group.key} data-allowlist-group={group.key}>
+                <div className="mb-1 px-1 text-[11.5px] font-medium uppercase tracking-wide text-ink-muted">
+                  {tr(group.labelKey)}
+                </div>
+                <ul className="flex flex-col divide-y divide-line/60 rounded-xl bg-main ring-1 ring-line/60">
+                  {group.items.map((option) => {
+                    const checked = allowedSet.has(option.id)
+                    const subtitle =
+                      option.kind === 'room'
+                        ? `${option.roomMode === 'manual' ? tr('Manual @') : tr('Auto')} · ${tr('{count} members', { count: option.memberCount ?? 0 })}`
+                        : option.accountLabel
+                    return (
+                      <li key={option.id} data-allowlist-target={option.id}>
+                        <label className="flex cursor-pointer items-start gap-3 px-3.5 py-2.5 hover:bg-hover/50">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={busy}
+                            onChange={() => toggleTarget(option)}
+                            className="mt-0.5 size-4 shrink-0 accent-accent-600"
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1.5">
+                              <span className="truncate text-[13px] font-medium text-ink">{option.name}</span>
+                              <span className="shrink-0 rounded-full bg-accent-600/10 px-1.5 py-0.5 text-[10px] font-medium text-accent-700">
+                                {targetPlatformBadge(option, tr)}
+                              </span>
+                            </span>
+                            <span className="block truncate text-[11.5px] text-ink-muted">
+                              {subtitle}
+                              {option.description ? ` · ${option.description}` : ''}
+                            </span>
+                          </span>
+                        </label>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            ))}
+          </div>
         )}
       </section>
 
@@ -1367,8 +1428,8 @@ export function DispatchMcpSettingsPanel() {
                         </div>
                         <span className="mt-0.5 block truncate text-[11px] text-ink-muted">
                           {item.kind === 'env'
-                            ? tr('All allowed agents · from environment')
-                            : tr('{count} agents in scope', { count: item.allowedTargets.length })}
+                            ? tr('All allowed targets · from environment')
+                            : tr('{count} targets in scope', { count: item.allowedTargets.length })}
                           {item.allowedMiniApps !== undefined
                             ? ` · ${tr('{count} mini apps in scope', { count: item.allowedMiniApps.length })}`
                             : ''}
@@ -1456,7 +1517,7 @@ export function DispatchMcpSettingsPanel() {
       <section className="rounded-2xl border border-line/70 bg-surface p-5 shadow-soft">
         <h3 className="text-[14px] font-semibold text-ink">{tr('Connect from ChatGPT / Dot')}</h3>
         <ol className="mt-2.5 list-decimal space-y-1.5 pl-5 text-[12.5px] leading-relaxed text-ink-secondary">
-          <li>{tr('Check the Grok Bot agents above. By default the connector listens on 127.0.0.1 only; for ChatGPT / Dot cloud access, explicitly choose Expose via public Cloudflare tunnel, Named domain (requires cloudflared, e.g. `brew install cloudflared` on macOS, `winget install --id Cloudflare.cloudflared` on Windows, or official apt/.deb/.rpm packages or binary on Linux), or Tailscale, then click Enable connector.')}</li>
+          <li>{tr('Check the bots and rooms above. By default the connector listens on 127.0.0.1 only; for ChatGPT / Dot cloud access, explicitly choose Expose via public Cloudflare tunnel, Named domain (requires cloudflared, e.g. `brew install cloudflared` on macOS, `winget install --id Cloudflare.cloudflared` on Windows, or official apt/.deb/.rpm packages or binary on Linux), or Tailscale, then click Enable connector.')}</li>
           <li>{tr('In ChatGPT / Dot, open Settings → Connectors → Advanced / Developer mode, choose Add MCP server (custom connector), and paste the HTTPS MCP URL above.')}</li>
           <li>{tr('Set authentication to Bearer token (Authorization header) and paste the access token above.')}</li>
           <li>{tr('Start a private Dot chat and ask naturally, for example: "Use my BotArk research agent to summarize today’s AI news." Dot will call list_agents, delegate_task, and get_task_result for you.')}</li>

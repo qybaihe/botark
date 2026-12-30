@@ -14,11 +14,92 @@ export const DISPATCH_RUNS_STOP_CHANNEL = 'dispatch:runs:stop'
 export const DISPATCH_RUNS_CHANGED_CHANNEL = 'dispatch:runs:changed'
 
 export const DISPATCH_DOT_INSTRUCTION =
-  'When I ask you to delegate to a BotArk/Grok agent, call delegate_task with only the current task content.'
+  'When I ask you to delegate to a BotArk agent or collaboration room, call delegate_task with only the current task content.'
 
-export interface DispatchAgentTarget {
+/** Upper bound for any single id component inside a Dispatch target (accountId, agentId). */
+export const DISPATCH_TARGET_ID_MAX_CHARS = 256
+/** Upper bound for a local collaboration room id used as a Dispatch target. */
+export const DISPATCH_ROOM_ID_MAX_CHARS = 128
+
+export type DispatchTargetKind = 'bot' | 'room'
+
+/**
+ * Bot platforms eligible as direct Dispatch MCP delegation targets (#376).
+ * Every entry has an existing fresh, isolated single-task send path in the main process
+ * with fail-closed per-account proxy resolution:
+ * - `grok`: fresh `StartFreshGrokBotConversation` per delegated task
+ * - `gemini` / `qwen` / `doubao`: stateless, history-free, tool-free `isolated*Complete`
+ */
+export const DISPATCH_DELEGATABLE_BOT_PLATFORMS = ['grok', 'gemini', 'qwen', 'doubao'] as const
+export type DispatchDelegatableBotPlatform = (typeof DISPATCH_DELEGATABLE_BOT_PLATFORMS)[number]
+
+/**
+ * Platforms that must never run inside an externally delegated room turn (#376).
+ * `fo` (Fo by Wajo) places real-world phone calls, sends email, and makes bookings.
+ */
+export const DISPATCH_EXCLUDED_ROOM_MEMBER_PLATFORMS: readonly string[] = ['fo'] as const
+
+export function isDispatchDelegatableBotPlatform(value: unknown): value is DispatchDelegatableBotPlatform {
+  return typeof value === 'string' && (DISPATCH_DELEGATABLE_BOT_PLATFORMS as readonly string[]).includes(value)
+}
+
+/**
+ * A local collaboration room may be allowlisted and delegated to only when it has at least one
+ * bot member and no member belongs to an excluded side-effecting platform (`fo`).
+ */
+export function isRoomEligibleDispatchTarget(room: {
+  members: readonly { platformId?: string; platform?: string }[]
+}): boolean {
+  if (room.members.length === 0) return false
+  return room.members.every(
+    (member) => !DISPATCH_EXCLUDED_ROOM_MEMBER_PLATFORMS.includes(member.platformId ?? member.platform ?? '')
+  )
+}
+
+export interface DispatchBotTarget {
+  /** Discriminant; omitted on legacy persisted Grok entries (always means `'bot'`). */
+  kind?: 'bot'
+  /** Bot platform; omitted on legacy persisted Grok entries (always means `'grok'`). */
+  platformId?: DispatchDelegatableBotPlatform
   accountId: string
-  agentId: string
+  /** Grok agent id. Required for `grok`; omitted for stateless API platforms. */
+  agentId?: string
+}
+
+export interface DispatchRoomTarget {
+  kind: 'room'
+  roomId: string
+}
+
+/**
+ * A single allowlisted delegation target. Legacy Grok-only configs persist `{ accountId, agentId }`
+ * and keep working unchanged; non-Grok bots and rooms use explicit `kind`/`platformId` discriminants.
+ */
+export type DispatchAgentTarget = DispatchBotTarget | DispatchRoomTarget
+
+export function isDispatchRoomTarget(target: DispatchAgentTarget): target is DispatchRoomTarget {
+  return target.kind === 'room'
+}
+
+export function isDispatchBotTarget(target: DispatchAgentTarget): target is DispatchBotTarget {
+  return target.kind !== 'room'
+}
+
+export function dispatchBotPlatform(target: DispatchBotTarget): DispatchDelegatableBotPlatform {
+  return target.platformId ?? 'grok'
+}
+
+/**
+ * Canonical, collision-free MCP `agent_id` for an allowlisted target:
+ * - Grok bot: `${accountId}:${agentId}` (unchanged legacy form)
+ * - Stateless API bot: `bot:${platformId}:${accountId}`
+ * - Collaboration room: `room:${roomId}`
+ */
+export function canonicalDispatchTargetId(target: DispatchAgentTarget): string {
+  if (isDispatchRoomTarget(target)) return `room:${target.roomId.trim()}`
+  const platform = dispatchBotPlatform(target)
+  if (platform === 'grok') return `${target.accountId.trim()}:${(target.agentId ?? '').trim()}`
+  return `bot:${platform}:${target.accountId.trim()}`
 }
 
 export interface DispatchGrokAgentOption {
@@ -29,6 +110,21 @@ export interface DispatchGrokAgentOption {
   name: string
   description: string
   accountLabel: string
+}
+
+/** Allowlist-picker entry for any delegatable target (Grok bot, stateless API bot, or local room). */
+export interface DispatchTargetOption {
+  /** Canonical MCP `agent_id` exposed by `list_agents`. */
+  id: string
+  kind: DispatchTargetKind
+  /** `'grok' | 'gemini' | 'qwen' | 'doubao'` for bots; `'room'` for collaboration rooms. */
+  platformId: string
+  name: string
+  description: string
+  accountLabel: string
+  target: DispatchAgentTarget
+  memberCount?: number
+  roomMode?: 'manual' | 'auto'
 }
 
 export type DispatchOperationCategory = 'read' | 'send' | 'manage' | 'tools' | 'file' | 'credentials' | 'payment'
@@ -206,8 +302,8 @@ export interface DispatchMcpRuntimeView {
 export interface DispatchMcpStateView {
   config: DispatchMcpConfigView
   runtime: DispatchMcpRuntimeView
-  /** Populated on `listAgents` for the allowlist picker in Settings. */
-  agents?: DispatchGrokAgentOption[]
+  /** Populated on `listAgents` for the allowlist picker in Settings (bots and collaboration rooms). */
+  agents?: DispatchTargetOption[]
   /** Present only when the current process generated or revealed the default session token. */
   token?: string
   /** Identifies which token entry `token` belongs to (currently `default`). */
@@ -382,15 +478,30 @@ export interface DispatchRoomMessagesSnapshot {
   hasMore: boolean
 }
 
+/**
+ * Renderer-side outcome of a delegated room task (`run_room_task`).
+ * `messages` holds only raw rows appended after the delegated post; main re-applies every
+ * exclusion, redaction, and size cap before returning text to the external caller.
+ */
+export interface DispatchRoomTaskResult {
+  roomId: string
+  roomName: string
+  messages: DispatchRoomMessageSnapshot[]
+  /** True when the room loop paused on a round/relay/stall guard before finishing. */
+  paused?: boolean
+}
+
 export type DispatchRendererRuntimeRequest =
   | { op: 'list_rooms' }
   | { op: 'get_room_messages'; roomId: string; limit: number; before?: string }
   | { op: 'stop_run'; runId: string; kind: DispatchActiveRunKind; roomId?: string; botId?: string }
+  | { op: 'run_room_task'; roomId: string; task: string; runTag: string }
 
 export type DispatchRendererRuntimeResponse =
   | { op: 'list_rooms'; ok: true; rooms: DispatchRoomSnapshot[] }
   | { op: 'get_room_messages'; ok: true; page: DispatchRoomMessagesSnapshot | null }
   | { op: 'stop_run'; ok: true; stopped: boolean }
+  | { op: 'run_room_task'; ok: true; result: DispatchRoomTaskResult }
   | { op: DispatchRendererRuntimeRequest['op']; ok: false; error: string; message: string }
 
 export interface DispatchRuntimeBridge {

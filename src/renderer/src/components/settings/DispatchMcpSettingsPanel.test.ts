@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_DISPATCH_CATEGORY_POLICIES, type DispatchMcpBridge, type DispatchMcpStateView } from '@shared/dispatchMcp'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
+import { useRooms } from '@/rooms/roomStore'
 import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { usePrefsStore } from '@/store/prefsStore'
 import type { Bot, BotAccount } from '@/types'
@@ -298,6 +299,7 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
 
   beforeEach(() => {
     usePrefsStore.setState({ locale: 'zh' })
+    useRooms.setState({ rooms: [] })
     consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     container = document.createElement('div') as unknown as TestNode
     document.body.appendChild(container as unknown as Node)
@@ -334,7 +336,7 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
     expect(request).toHaveBeenCalledWith({ op: 'getState' })
     expect(request).toHaveBeenCalledWith({ op: 'listAgents' })
     expect(container.textContent).toContain('跨平台调度 / MCP 连接器')
-    expect(container.textContent).toContain('暂未发现 Grok Bot 智能体')
+    expect(container.textContent).toContain('尚未找到可委派的智能体或群聊')
     expect(container.textContent).not.toContain('管理控制台渲染异常')
     expect(renderCount).toBeLessThan(10)
     expect(consoleError).not.toHaveBeenCalled()
@@ -348,12 +350,13 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
           ...state,
           agents: [
             {
-              accountId: 'acc_grok_1',
-              agentId: 'agent_remote',
               id: 'acc_grok_1:agent_remote',
+              kind: 'bot' as const,
+              platformId: 'grok',
               name: 'Remote Coder',
               description: 'Codes things',
-              accountLabel: '@grok_team'
+              accountLabel: '@grok_team',
+              target: { accountId: 'acc_grok_1', agentId: 'agent_remote' }
             }
           ]
         }
@@ -436,9 +439,97 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
     })
 
     expect(useBotStore.getState().settingsTab).toBe('dispatch-mcp')
-    expect(container.textContent).toContain('允许委派的 Grok Bot 智能体')
+    expect(container.textContent).toContain('允许委派的智能体与群聊')
     expect(container.textContent).toContain('连接器地址与访问令牌')
     expect(container.textContent).not.toContain('管理控制台渲染异常')
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('lists non-Grok bots and eligible collaboration rooms with labels and persists typed targets (#376)', async () => {
+    const state = baseState()
+    const request = vi.fn<DispatchMcpBridge['request']>(async (req) => {
+      if (req.op === 'listAgents') {
+        return {
+          ...state,
+          agents: [
+            {
+              id: 'bot:qwen:qwen_1',
+              kind: 'bot' as const,
+              platformId: 'qwen',
+              name: 'Qwen (API Key)',
+              description: 'Stateless Qwen completion',
+              accountLabel: 'qwen_1',
+              target: { kind: 'bot' as const, platformId: 'qwen' as const, accountId: 'qwen_1' }
+            }
+          ]
+        }
+      }
+      if (req.op === 'setAllowlist') {
+        return { ...state, config: { ...state.config, allowedTargets: req.targets } }
+      }
+      return state
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    useBotStore.setState({
+      bots: [],
+      accounts: {},
+      settingsOpen: true,
+      settingsTab: 'dispatch-mcp'
+    })
+    useRooms.setState({
+      rooms: [
+        {
+          id: 'room_alpha',
+          title: 'Launch Squad',
+          brief: '',
+          members: [
+            { botId: 'b1', name: 'Alpha', platform: 'qwen', accountId: 'qwen_1', cursor: 0 },
+            { botId: 'b2', name: 'Beta', platform: 'gemini', accountId: 'gem_1', cursor: 0 }
+          ],
+          mode: 'auto',
+          limit: 4,
+          messages: []
+        },
+        {
+          id: 'room_fo',
+          title: 'Phone Errands',
+          brief: '',
+          members: [{ botId: 'b3', name: 'Caller', platform: 'fo', accountId: 'fo_1', cursor: 0 }],
+          mode: 'auto',
+          limit: 4,
+          messages: []
+        }
+      ]
+    })
+
+    await act(async () => {
+      root.render(renderPanel())
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain('Launch Squad')
+    expect(container.textContent).toContain('Qwen (API Key)')
+    expect(container.textContent).toContain('其他平台智能体')
+    expect(container.textContent).toContain('协作群聊')
+    // Rooms containing an excluded Fo member are never offered as delegation targets.
+    expect(container.textContent).not.toContain('Phone Errands')
+
+    const roomCheckbox = allNodes(container).find(
+      (node) => node.nodeName === 'LI' && node.textContent.includes('Launch Squad')
+    )
+    const input = allNodes(roomCheckbox!).find((node) => node.nodeName === 'INPUT' && node.type === 'checkbox')
+    expect(input).toBeDefined()
+    await act(async () => {
+      input!.dispatchEvent(new Event('click', { bubbles: true }))
+      await Promise.resolve()
+    })
+    expect(request).toHaveBeenCalledWith({
+      op: 'setAllowlist',
+      targets: [
+        { accountId: 'acc_grok_1', agentId: 'agent_cached' },
+        { kind: 'room', roomId: 'room_alpha' }
+      ]
+    })
     expect(consoleError).not.toHaveBeenCalled()
   })
 })

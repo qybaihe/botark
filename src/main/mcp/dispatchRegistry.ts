@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
+import { canonicalDispatchTargetId, type DispatchAgentTarget } from '@shared/dispatchMcp'
 
 export type DispatchTaskStatus = 'running' | 'completed' | 'failed'
 
 export interface DispatchTaskRecord {
   taskId: string
-  accountId: string
-  agentId: string
+  /** Canonical allowlist target id (`acc:agent`, `bot:<platform>:<acc>`, or `room:<roomId>`). */
+  targetId: string
+  accountId?: string
+  agentId?: string
   /** Owning token id; tasks are only visible to the token that created them. */
   tokenId?: string
   status: DispatchTaskStatus
@@ -58,7 +61,7 @@ export class DispatchTaskRegistry {
   }
 
   create(
-    target: { accountId: string; agentId: string },
+    target: DispatchAgentTarget,
     taskId: string = randomUUID(),
     tokenId?: string
   ): DispatchTaskRecord {
@@ -72,10 +75,13 @@ export class DispatchTaskRegistry {
       this.entries.delete(oldest.taskId)
     }
     const now = this.now()
+    const accountId = target.kind === 'room' ? undefined : target.accountId
+    const agentId = target.kind === 'room' ? undefined : target.agentId
     const record: DispatchTaskRecord = {
       taskId,
-      accountId: target.accountId,
-      agentId: target.agentId,
+      targetId: canonicalDispatchTargetId(target),
+      ...(accountId ? { accountId } : {}),
+      ...(agentId ? { agentId } : {}),
       ...(tokenId ? { tokenId } : {}),
       status: 'running',
       createdAtMs: now,

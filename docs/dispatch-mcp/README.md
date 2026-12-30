@@ -1,6 +1,6 @@
 # Dispatch MCP Connector: Cloudflare Tunnel, Tailscale & Cloudflare Access
 
-BotArk's **Cross-platform dispatch (MCP connector)** lets ChatGPT / Dot (or any MCP client that sends a Bearer token) delegate single tasks to your allowlisted Grok Bot agents.
+BotArk's **Cross-platform dispatch (MCP connector)** lets ChatGPT / Dot, Claude, Cursor, or any MCP client / local script that sends a Bearer token delegate single tasks to your allowlisted **Grok Bot agents**, **stateless API-key bots** (Google Gemini, Qwen, Doubao), and **local collaboration rooms**.
 
 You can publish the connector in four ways (Settings → Cross-platform dispatch → **Public tunnel & Cloudflare Access**):
 
@@ -102,7 +102,7 @@ Cloudflare Access adds identity-aware authentication at Cloudflare's edge, and *
 
 ## 3. Connect from ChatGPT / Dot
 
-1. Check at least one Grok Bot agent under **Allowed Grok Bot agents**.
+1. Check at least one bot or room under **Allowed bots & rooms**.
 2. Under **Public tunnel & Cloudflare Access**, explicitly choose how ChatGPT / Dot will reach BotArk — **Expose via public Cloudflare tunnel** (and approve the risk confirmation), **Named domain**, or **Tailscale**. Leaving Tunnel mode at **Off** keeps the connector on `127.0.0.1` only for local MCP clients.
 3. Click **Enable connector** and confirm the desktop prompt.
 4. Copy the **HTTPS MCP URL** (e.g. `https://mcp.example.com/mcp` or `https://<random>.trycloudflare.com/mcp`) and **Bearer token**.
@@ -140,13 +140,13 @@ Authorized external AI callers can inspect local collaboration rooms, read redac
 
 Dispatch tokens scope **agents** (`{ accountId, agentId }` pairs); there is no separate room-scope list. Room and run visibility is derived conservatively from the caller's live effective scope (`connector allowlist ∩ token allowlist`):
 
-1. **Local room visibility (`isRoomVisibleToScope`):** A local collaboration room is visible **if and only if** it has at least one bot member **and every bot member's exact `(accountId, agentId)` pair** is in the caller's effective scope.
-   - A room containing even one unauthorized bot, a bot on a platform outside the connector allowlist, or a bot with no pinned `agentId` is **completely invisible** — it cannot be listed, read, or stopped by that token.
-   - An empty room (0 bot members) is never visible (removing the last member never widens access).
+1. **Local room visibility (`isRoomVisibleToScope`):** A local collaboration room is visible when **either** it is explicitly allowlisted as a `{ kind: 'room', roomId }` target in the caller's effective scope, **or** it has at least one bot member **and every bot member** matches an allowlisted bot target (exact `(accountId, agentId)` for Grok, exact `(platformId, accountId)` for stateless API bots).
+   - A room that is neither explicitly allowlisted nor fully covered by allowed member bots — including a room containing even one unauthorized bot or a bot with no pinned `agentId` — is **completely invisible**; it cannot be listed, read, delegated to, or stopped by that token.
+   - An empty room (0 bot members) is never visible via member derivation (removing the last member never widens access).
    - Out-of-scope and nonexistent rooms return the identical `room_not_found` error so callers cannot probe for room existence.
 2. **Live run visibility (`isRunInScope`):**
-   - **`bot` runs** (direct bot sends and delegated `delegate_task` runs) are visible/stoppable only when their exact `(accountId, agentId)` pair is in the caller's effective scope.
-   - **`room` runs** are visible/stoppable only when the entire room is visible under rule 1. If the room cannot be resolved (deleted or desktop window unavailable), the run is treated as out of scope.
+   - **`bot` runs** (direct bot sends and delegated `delegate_task` runs) are visible/stoppable only when their exact bot target (`(accountId, agentId)` for Grok, `(platformId, accountId)` for stateless API bots) is in the caller's effective scope.
+   - **`room` runs** are visible/stoppable only when the room is visible under rule 1. If the room cannot be resolved (deleted or desktop window unavailable), the run is treated as out of scope.
 3. **PeerSync multi-owner rooms are excluded by default.** `list_rooms` and `get_room_messages` read only local collaboration rooms (`useRooms`); PeerSync rooms live in a separate multi-owner store and have no per-token room scope, so they are never exposed.
 4. **`stop_run` pre-flight and re-validation:** `stop_run` verifies token state, run existence, and scope **before** opening any Decision Inbox card (out-of-scope and unknown runs return the identical `run_not_found`), then re-validates token revocation, the latest `manage` policy, live scope, and run existence again after approval.
 
@@ -217,3 +217,80 @@ Truthiness accepts `1`, `true`, `yes`, or `on` (case-insensitive).
   # Verify liveness
   curl -fsS http://127.0.0.1:18765/healthz
   ```
+
+## 7. Supported Delegation Targets (#376)
+
+Beyond Grok Bot agents, the Dispatch MCP connector can delegate `delegate_task` calls to **stateless API-key bots** and **local collaboration rooms**. Every target must still be explicitly allowlisted in **Settings → Cross-platform dispatch → Allowed bots & rooms** (and, for scoped named tokens, included in that token's target scope).
+
+### Target model & canonical `agent_id`
+
+`list_agents` returns `{ agents: [{ id, name, description, kind, platform }] }` where `kind` is `"bot"` or `"room"`:
+
+| Target | Persisted allowlist entry | Canonical `agent_id` | Execution path |
+| :--- | :--- | :--- | :--- |
+| **Grok Bot agent** | `{ accountId, agentId }` | `<accountId>:<agentId>` | Fresh `StartFreshGrokBotConversation` per task (existing path) |
+| **Google Gemini (API Key)** | `{ kind: "bot", platformId: "gemini", accountId }` | `bot:gemini:<accountId>` | `isolatedGeminiComplete` — history-free, tool-free, file-free, ephemeral |
+| **Qwen (API Key)** | `{ kind: "bot", platformId: "qwen", accountId }` | `bot:qwen:<accountId>` | `isolatedQwenComplete` — history-free, tool-free, file-free, ephemeral |
+| **Doubao (API Key)** | `{ kind: "bot", platformId: "doubao", accountId }` | `bot:doubao:<accountId>` | `isolatedDoubaoComplete` — history-free, tool-free, file-free, ephemeral |
+| **Local collaboration room** | `{ kind: "room", roomId }` | `room:<roomId>` | Posts only the single task text through the room's normal orchestration (`submitBrief`) |
+
+- **Migration (fail closed, zero widening):** existing Grok-only configs (`{ accountId, agentId }`) load and round-trip **byte-identically**; no room or non-Grok target is ever synthesized. Unknown `kind` values, non-delegatable `platformId` values (including `fo`), an unexpected `agentId` on a stateless platform, and malformed ids (`__proto__`, `constructor`, `prototype`, `.`/`..`, `/`, `\`, `:`, control characters, lone surrogates, overlong strings) are dropped on load.
+- **Bare-id shorthand:** a bare `agentId` (Grok), `accountId` (stateless bot), or `roomId` (room) is accepted by `delegate_task` only when it uniquely matches exactly one allowlisted target across all kinds.
+- **Per-account proxy (fail closed):** Grok, Gemini, Qwen, and Doubao tasks resolve that account's proxy via `loadAccountProxyUrl`; an unreadable configured proxy throws `ProxyConfigUnreadableError` and **never** silently falls back to a direct connection.
+- **Account removal:** removing a Grok, Gemini, Qwen, or Doubao account tears down a running connector and strips that account's targets from the allowlist and every token scope; a removed account is also re-checked at execution time and refused.
+
+### Room delegation semantics
+
+- Allowlisting a room in **Allowed bots & rooms → Collaboration rooms** lets external callers delegate a single task to that room via `delegate_task` with `agent_id: "room:<roomId>"`.
+- The task runs through the existing room orchestration loop, so the room's own **mode** (Auto / Manual @), **coordinator**, **round limit** (#258), **relay caps** (#339), **stall reminder** (#367), and **per-directory workspace auto-approval rules** (#347) all apply unchanged.
+- **Manual @ rooms:** if a room is in Manual @ mode without a coordinator, the task text must `@mention` a member; otherwise the call fails with a clear error.
+- **Busy / paused rooms fail safely:** delegation never interrupts an active turn, never clears queued room messages, and refuses a room paused on a round/relay/stall guard with a clear error.
+- **Reply & isolation:** `get_task_result` returns only the non-excluded messages appended **after** the delegated post (formatted as `Author: text`, with `[TOOL]` rows, `Tool` results, secret/vault rows, and notices stripped and secret-shaped values redacted). Earlier room history and every other room's transcript are never returned.
+- **Abort on revocation / stop:** revoking the caller's token, calling `stop_run`, or stopping the connector immediately stops the room run **only if** it is still that delegation's tagged run, so a later user turn in the same room is never interrupted.
+
+### Included vs excluded platforms (Phase 1)
+
+| Platform | Direct `delegate_task` target | Inside a delegated room | Reason |
+| :--- | :--- | :--- | :--- |
+| Grok Bot (`grok`) | ✅ | ✅ | Fresh isolated conversation per task |
+| Google Gemini API (`gemini`) | ✅ | ✅ | Existing stateless, history-free, tool-free completion; fail-closed proxy |
+| Qwen API (`qwen`) | ✅ | ✅ | Existing stateless, history-free, tool-free completion; fail-closed proxy |
+| Doubao API (`doubao`) | ✅ | ✅ | Existing stateless, history-free, tool-free completion; fail-closed proxy |
+| **Fo by Wajo (`fo`)** | ❌ | ❌ | Places real-world phone calls, sends email, and makes bookings/purchases (side-effecting). Refused as a direct target and as a member of any delegated room (Fo is also excluded from collaboration rooms generally). |
+| Gemini Web (`gemini-web`) | ❌ | ❌ | Send path drives an interactive embedded `WebContentsView` session and reuses Google account threads and web tools. |
+| Antigravity, Cue, Dot, DS Bot, Hark, Hermes, Meta Muse, Orca, Today | ❌ | ✅ (existing local room behavior) | Their only send path reuses the user's active conversation/session (and may prepend project briefs or run host/cloud tools), which would violate the fresh-isolated-session invariant for direct external delegation. Inside a room they continue to run under the room's own local orchestration rules. |
+
+### Local CLI / script usage (loopback or headless mode)
+
+The connector speaks standard MCP **Streamable HTTP** (`POST /mcp`, stateless JSON responses), so any local script or CLI agent can call it directly with `curl` — no tunnel required:
+
+1. In **Settings → Cross-platform dispatch**, leave **Tunnel mode = Off** (loopback `127.0.0.1` only), check your targets under **Allowed bots & rooms**, click **Enable connector**, and copy the **MCP URL** (`http://127.0.0.1:<port>/mcp`) and **Bearer token** (or issue a scoped named token per script). For unattended servers, use `BOTARK_DISPATCH_AUTOSTART=1` with `BOTARK_DISPATCH_PORT` and `BOTARK_DISPATCH_TOKEN_SHA256` (see section 6).
+2. Call `list_agents`, `delegate_task`, and `get_task_result`:
+
+   ```bash
+   MCP_URL="http://127.0.0.1:18765/mcp"
+   TOKEN="<your-bearer-token>"
+
+   # 1. Discover allowlisted bots and rooms (id, kind, platform)
+   curl -fsS "$MCP_URL" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Accept: application/json, text/event-stream" \
+     -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}'
+
+   # 2. Delegate one self-contained task to a room (or "bot:qwen:<accountId>" / "<acc>:<agentId>")
+   curl -fsS "$MCP_URL" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Accept: application/json, text/event-stream" \
+     -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delegate_task","arguments":{"agent_id":"room:<roomId>","task":"Draft the release checklist"}}}'
+
+   # 3. If status is "running", poll with the returned task_id
+   curl -fsS "$MCP_URL" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Accept: application/json, text/event-stream" \
+     -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_task_result","arguments":{"task_id":"<task_id>"}}}'
+   ```
+
+Every CLI/script call goes through the exact same Bearer auth, per-token scope, per-category Decision Inbox policies (`send = Ask every time` by default), hard-denied `credentials`/`payment` categories, and local `0600` redacted audit log as ChatGPT / Dot.

@@ -96,7 +96,7 @@ const KEYS = {
   optInIntro:
     'Anyone who has the temporary URL (https://<random>.trycloudflare.com/mcp) can reach this MCP endpoint from the public internet.\n\n',
   optInBearer:
-    '• Every request still requires your random 256-bit Bearer token (only its hash is stored on disk), and only your allowlisted agents and category approval policies apply.\n',
+    '• Every request still requires your random 256-bit Bearer token (only its hash is stored on disk), and only your allowlisted bots, rooms, and category approval policies apply.\n',
   optInClose:
     '• The tunnel closes automatically after {0} minutes of inactivity, or immediately when you click Stop connector, switch tunnel mode Off, or quit BotArk.\n',
   optInRevoke:
@@ -104,11 +104,11 @@ const KEYS = {
   exposeBtn: 'Expose via public Cloudflare tunnel',
   startTitle: 'Enable the BotArk dispatch connector for ChatGPT / Dot?',
   quickIntro:
-    'This publishes a dedicated MCP connector through a temporary public HTTPS tunnel (trycloudflare.com) reachable from the public internet so you can delegate tasks from a ChatGPT / Dot private chat to your {0} allowed Grok Bot agents.\n\n',
+    'This publishes a dedicated MCP connector through a temporary public HTTPS tunnel (trycloudflare.com) reachable from the public internet so you can delegate tasks from a ChatGPT / Dot private chat to your {0} allowed BotArk targets (bots and rooms).\n\n',
   namedIntro:
-    'This publishes a dedicated MCP connector at {0}/mcp through your own named Cloudflare Tunnel, reachable from the public internet, so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed Grok Bot agents.\n\n',
+    'This publishes a dedicated MCP connector at {0}/mcp through your own named Cloudflare Tunnel, reachable from the public internet, so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed BotArk targets (bots and rooms).\n\n',
   scopeBullets:
-    '• Only the agents you checked in Settings are reachable; each task runs in a fresh, isolated conversation.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n',
+    '• Only the bots and rooms you checked in Settings are reachable; each bot task runs in a fresh, isolated session.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n',
   idleClosing:
     '• Closes automatically after {0} minutes of inactivity, when you click Stop, or when BotArk quits.',
   persistentClosing:
@@ -124,17 +124,17 @@ const ZH_NATIVE: Record<string, string> = {
   [KEYS.optInIntro]:
     '开启后，任何知道该临时 URL（https://<随机子域>.trycloudflare.com/mcp）的人都可从公共互联网访问此 MCP 端点。\n\n',
   [KEYS.optInBearer]:
-    '• 每个请求仍必须携带随机 256 位 Bearer Token（本地仅存哈希），且仅可访问你允许的智能体并遵守类别审批策略。\n',
+    '• 每个请求仍必须携带随机 256 位 Bearer Token（本地仅存哈希），且仅可访问你允许的智能体与群聊并遵守类别审批策略。\n',
   [KEYS.optInClose]: '• 空闲 {0} 分钟后，或点击停止连接器、切换为关闭、退出 BotArk 时自动关闭。\n',
   [KEYS.optInRevoke]: '• 切换为“关闭”会撤销此授权；仅开启连接器本身绝不会自动打开公网隧道。',
   [KEYS.exposeBtn]: '通过公网 Cloudflare 隧道暴露',
   [KEYS.startTitle]: '为 ChatGPT / Dot 开启 BotArk 跨平台调度连接器？',
   [KEYS.quickIntro]:
-    '开启后将通过临时公网 HTTPS 隧道（trycloudflare.com）发布一个可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {0} 个 Grok Bot 智能体。\n\n',
+    '开启后将通过临时公网 HTTPS 隧道（trycloudflare.com）发布一个可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {0} 个 BotArk 委派目标（智能体与群聊）。\n\n',
   [KEYS.namedIntro]:
-    '开启后将通过你自己的 Cloudflare 命名隧道在 {0}/mcp 发布可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {1} 个 Grok Bot 智能体。\n\n',
+    '开启后将通过你自己的 Cloudflare 命名隧道在 {0}/mcp 发布可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {1} 个 BotArk 委派目标（智能体与群聊）。\n\n',
   [KEYS.scopeBullets]:
-    '• 仅允许访问你在设置中勾选的智能体，每次任务都在全新独立对话中运行\n• 每个请求都必须携带随机 256 位 Bearer Token（本地仅存哈希）\n',
+    '• 仅允许访问你在设置中勾选的智能体与群聊，智能体任务都在全新独立会话中运行\n• 每个请求都必须携带随机 256 位 Bearer Token（本地仅存哈希）\n',
   [KEYS.idleClosing]: '• 空闲 {0} 分钟后或点击停止、退出 BotArk 时自动关闭',
   [KEYS.persistentClosing]: '• 持续运行（无空闲自动关闭）；点击停止、切换为关闭、删除账号或退出应用时立即关闭',
   [KEYS.accessNote]: '\n• 已在源站启用 Cloudflare Access JWT 校验，绕过 Access 的直连请求将被拒绝（403）',
@@ -159,7 +159,7 @@ const ENGLISH_FALLBACK_MARKERS = [
   'Expose via public Cloudflare tunnel',
   'Enable the BotArk dispatch connector',
   'This publishes a dedicated MCP connector',
-  'Only the agents you checked in Settings',
+  'Only the bots and rooms you checked in Settings',
   'Every request requires a random 256-bit Bearer token',
   'Closes automatically after',
   'Runs persistently',

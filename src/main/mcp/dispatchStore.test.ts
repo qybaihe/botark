@@ -252,4 +252,96 @@ describe('dispatchStore', () => {
       ])
     ).toEqual([{ accountId: 'acc', agentId: 'ok' }])
   })
+
+  it('migrates a legacy Grok-only allowlist and token scopes unchanged without widening access (#376)', async () => {
+    const { writeFile } = await import('node:fs/promises')
+    const namedHash = hashDispatchToken('named-token-legacy-123456')
+    await writeFile(
+      join(dir, 'botark-dispatch-mcp.json'),
+      JSON.stringify({
+        allowedTargets: [
+          { accountId: 'acc-1', agentId: 'agent-1' },
+          { accountId: 'acc-2', agentId: 'agent-2' }
+        ],
+        tokens: [
+          {
+            id: 'tok_legacy',
+            label: 'Legacy scoped',
+            kind: 'named',
+            tokenSha256: namedHash,
+            createdAtMs: 1000,
+            allowedTargets: [{ accountId: 'acc-1', agentId: 'agent-1' }]
+          }
+        ]
+      }),
+      'utf8'
+    )
+    const cfg = loadDispatchMcpConfig()
+    expect(cfg.allowedTargets).toEqual([
+      { accountId: 'acc-1', agentId: 'agent-1' },
+      { accountId: 'acc-2', agentId: 'agent-2' }
+    ])
+    expect(cfg.tokens[0]!.allowedTargets).toEqual([{ accountId: 'acc-1', agentId: 'agent-1' }])
+    // No room or non-Grok bot target is synthesized from legacy Grok entries.
+    expect(cfg.allowedTargets.every((t) => !('kind' in t) && !('platformId' in t))).toBe(true)
+  })
+
+  it('accepts typed room and stateless API bot targets while failing closed on excluded or malformed entries (#376)', () => {
+    expect(
+      sanitizeDispatchTargets([
+        // Legacy Grok and explicit Grok both normalize to the legacy persisted shape.
+        { accountId: 'acc-grok', agentId: 'agent-1' },
+        { kind: 'bot', platformId: 'grok', accountId: 'acc-grok', agentId: 'agent-1' },
+        // Stateless API bots (gemini / qwen / doubao).
+        { kind: 'bot', platformId: 'gemini', accountId: 'gem_1' },
+        { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+        { kind: 'bot', platformId: 'doubao', accountId: 'db_1' },
+        { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+        // Local collaboration room.
+        { kind: 'room', roomId: 'room_abc' },
+        // Excluded / non-delegatable platforms fail closed.
+        { kind: 'bot', platformId: 'fo', accountId: 'fo_1' },
+        { kind: 'bot', platformId: 'hermes', accountId: 'h_1' },
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'm_1' },
+        { platformId: 'fo', accountId: 'fo_2', agentId: 'x' },
+        // Unknown kind fails closed.
+        { kind: 'channel', roomId: 'room_xyz' },
+        // An unexpected agentId on a stateless platform drops the entry rather than widening scope.
+        { kind: 'bot', platformId: 'qwen', accountId: 'qwen_2', agentId: 'qwen-max' },
+        // Prototype-pollution, traversal, separator, control-char, and lone-surrogate ids are rejected.
+        { kind: 'room', roomId: '__proto__' },
+        { kind: 'room', roomId: 'constructor' },
+        { kind: 'room', roomId: '..' },
+        { kind: 'room', roomId: '../etc/passwd' },
+        { kind: 'room', roomId: 'room\\escape' },
+        { kind: 'room', roomId: 'room:colon' },
+        { kind: 'room', roomId: 'room\nnewline' },
+        { kind: 'room', roomId: 'room\ud800lone' },
+        { kind: 'bot', platformId: 'gemini', accountId: '__proto__' },
+        { accountId: 'acc', agentId: 'prototype' },
+        { accountId: '../acc', agentId: 'a' }
+      ])
+    ).toEqual([
+      { accountId: 'acc-grok', agentId: 'agent-1' },
+      { kind: 'bot', platformId: 'gemini', accountId: 'gem_1' },
+      { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+      { kind: 'bot', platformId: 'doubao', accountId: 'db_1' },
+      { kind: 'room', roomId: 'room_abc' }
+    ])
+  })
+
+  it('round-trips mixed bot and room allowlists through disk (#376)', () => {
+    saveDispatchMcpConfig({
+      allowedTargets: [
+        { accountId: 'acc-1', agentId: 'agent-1' },
+        { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+        { kind: 'room', roomId: 'room_1' }
+      ]
+    })
+    expect(loadDispatchMcpConfig().allowedTargets).toEqual([
+      { accountId: 'acc-1', agentId: 'agent-1' },
+      { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+      { kind: 'room', roomId: 'room_1' }
+    ])
+  })
 })

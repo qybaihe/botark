@@ -1,5 +1,5 @@
 import type { DispatchAgentTarget, DispatchActiveRunKind, DispatchActiveRunPhase } from '@shared/dispatchMcp'
-import { DISPATCH_ACTIVE_RUN_PHASES } from '@shared/dispatchMcp'
+import { DISPATCH_ACTIVE_RUN_PHASES, dispatchBotPlatform, isDispatchRoomTarget } from '@shared/dispatchMcp'
 import { toWellFormedText } from '@shared/transcriptExport'
 import { sanitizeUntrustedText } from '../miniapps/sanitize'
 import { redactDispatchSummary } from './dispatchAuditLog'
@@ -326,6 +326,8 @@ export class ActiveRunsRegistry {
 export interface DispatchRoomScopeMember {
   accountId: string
   agentId?: string
+  /** Optional platform discriminator; omitted on legacy Grok-only snapshots. */
+  platformId?: string
 }
 
 export interface DispatchRoomScopeTarget {
@@ -333,24 +335,37 @@ export interface DispatchRoomScopeTarget {
   members: readonly DispatchRoomScopeMember[]
 }
 
+function memberPlatform(member: DispatchRoomScopeMember): string {
+  return member.platformId?.trim() || 'grok'
+}
+
 function targetMatchesMember(target: DispatchAgentTarget, member: DispatchRoomScopeMember): boolean {
-  const agentId = member.agentId?.trim()
-  return Boolean(member.accountId) && Boolean(agentId) && target.accountId === member.accountId && target.agentId === agentId
+  if (isDispatchRoomTarget(target)) return false
+  const platform = dispatchBotPlatform(target)
+  if (memberPlatform(member) !== platform) return false
+  if (!member.accountId || target.accountId !== member.accountId) return false
+  if (platform === 'grok') {
+    const agentId = member.agentId?.trim()
+    return Boolean(agentId) && target.agentId === agentId
+  }
+  return true
 }
 
 /**
- * Conservative room-visibility rule (tokens only carry per-agent bot scopes):
+ * Conservative room-visibility rule:
  *
- * A local collaboration room is visible to a token **if and only if** the room has at
- * least one bot member AND **every** bot member's exact `(accountId, agentId)` pair is
- * present in the token's effective scope (`global allowlist ∩ token allowlist`).
+ * A local collaboration room is visible to a token when **either**:
+ * 1. The room itself is explicitly allowlisted (`{ kind: 'room', roomId }`) in the token's
+ *    effective scope (`global allowlist ∩ token allowlist`), **or**
+ * 2. The room has at least one bot member AND **every** bot member matches an allowlisted bot
+ *    target (exact `(platform, accountId, agentId)` for Grok, `(platform, accountId)` for
+ *    stateless API platforms).
  *
  * Consequences (intentional, fail-closed):
- * - A room containing even one unauthorized bot — or a bot on a platform outside the
- *   connector allowlist, or a bot with no pinned `agentId` — is completely invisible:
- *   it cannot be listed, read, or stopped by that token.
- * - An empty room (0 bot members) is never visible, so removing the last member never
- *   widens access via vacuous truth.
+ * - A room that is neither explicitly allowlisted nor fully covered by allowed member bots is
+ *   completely invisible — it cannot be listed, read, delegated to, or stopped by that token.
+ * - An empty room (0 bot members) is never visible via rule 2 (removing the last member never
+ *   widens access via vacuous truth).
  * - PeerSync multi-owner rooms live outside the local collaboration-room store and are
  *   excluded by default (no per-token PeerSync room scope exists).
  */
@@ -358,20 +373,23 @@ export function isRoomVisibleToScope(
   room: DispatchRoomScopeTarget | undefined,
   scope: readonly DispatchAgentTarget[]
 ): boolean {
-  if (!room || room.members.length === 0 || scope.length === 0) return false
+  if (!room || scope.length === 0) return false
+  if (scope.some((target) => isDispatchRoomTarget(target) && target.roomId === room.roomId)) return true
+  if (room.members.length === 0) return false
   return room.members.every((member) => scope.some((target) => targetMatchesMember(target, member)))
 }
 
 /**
  * Scope rule for live runs:
- * - `bot` runs (direct bot sends and delegated Dispatch tasks) are in scope only when
- *   their exact `(accountId, agentId)` pair is present in the token's effective scope.
- * - `room` runs are in scope only when the entire room is visible under
- *   `isRoomVisibleToScope` (every member bot allowed). If the room cannot be resolved
- *   (deleted or renderer unavailable), the run is treated as out of scope (fail closed).
+ * - `bot` runs (direct bot sends and delegated Dispatch tasks) are in scope only when their
+ *   exact bot target (`(platform, accountId, agentId)` for Grok, `(platform, accountId)` for
+ *   stateless API platforms) is present in the token's effective scope.
+ * - `room` runs are in scope only when the room is visible under `isRoomVisibleToScope`.
+ *   If the room cannot be resolved (deleted or renderer unavailable), the run is treated as
+ *   out of scope (fail closed).
  */
 export function isRunInScope(
-  run: Pick<ActiveRunRecord, 'kind' | 'accountId' | 'agentId' | 'roomId'>,
+  run: Pick<ActiveRunRecord, 'kind' | 'accountId' | 'agentId' | 'roomId'> & Partial<Pick<ActiveRunRecord, 'platformId'>>,
   scope: readonly DispatchAgentTarget[],
   roomLookup?: (roomId: string) => DispatchRoomScopeTarget | undefined
 ): boolean {
@@ -380,7 +398,12 @@ export function isRunInScope(
     if (!run.roomId || !roomLookup) return false
     return isRoomVisibleToScope(roomLookup(run.roomId), scope)
   }
+  if (!run.accountId) return false
+  const platform = run.platformId?.trim() || 'grok'
   const agentId = run.agentId?.trim()
-  if (!run.accountId || !agentId) return false
-  return scope.some((target) => target.accountId === run.accountId && target.agentId === agentId)
+  return scope.some((target) => {
+    if (isDispatchRoomTarget(target)) return false
+    if (dispatchBotPlatform(target) !== platform || target.accountId !== run.accountId) return false
+    return platform === 'grok' ? Boolean(agentId) && target.agentId === agentId : true
+  })
 }

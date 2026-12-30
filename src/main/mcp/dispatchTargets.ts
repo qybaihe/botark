@@ -1,0 +1,246 @@
+/**
+ * Multi-platform Dispatch MCP target catalog and execution router (#376).
+ *
+ * Phase 1 delegates to:
+ * - Grok Bot agents (`{ accountId, agentId }`) via `runDelegatedGrokTask` (fresh conversation)
+ * - Stateless API-key bots (`gemini` / `qwen` / `doubao`) via the existing `isolated*Complete`
+ *   helpers (history-free, tool-free, file-free, ephemeral; fail-closed per-account proxy)
+ * - Local collaboration rooms (`{ kind: 'room', roomId }`) via the renderer room orchestration path
+ *
+ * Every other platform fails closed. `fo` (Fo by Wajo) is additionally refused as a room member.
+ */
+import {
+  canonicalDispatchTargetId,
+  dispatchBotPlatform,
+  isDispatchDelegatableBotPlatform,
+  isDispatchRoomTarget,
+  isRoomEligibleDispatchTarget,
+  type DispatchAgentTarget,
+  type DispatchBotTarget,
+  type DispatchDelegatableBotPlatform,
+  type DispatchRoomSnapshot,
+  type DispatchTargetOption
+} from '@shared/dispatchMcp'
+import { PLATFORMS } from '../../adapters/platforms'
+import { listGrokAgentsForAccounts, runDelegatedGrokTask } from './dispatchGrok'
+import { toPublicRoomView } from './dispatchRooms'
+import { listRendererRooms, runRendererRoomTask } from './dispatchRuntimeBridge'
+
+export type StatelessBotPlatform = Exclude<DispatchDelegatableBotPlatform, 'grok'>
+
+export interface DispatchTargetDeps {
+  listGrokAgents?: typeof listGrokAgentsForAccounts
+  listStatelessAccounts?: (platform: StatelessBotPlatform) => Promise<readonly string[]>
+  completeStateless?: (platform: StatelessBotPlatform, accountId: string, task: string, signal: AbortSignal) => Promise<string>
+  listRooms?: () => Promise<DispatchRoomSnapshot[]>
+  runRoomTask?: (roomId: string, task: string, signal: AbortSignal) => Promise<string>
+}
+
+function platformDisplayName(platformId: string): string {
+  return PLATFORMS.find((platform) => platform.id === platformId)?.name ?? platformId
+}
+
+async function defaultListStatelessAccounts(platform: StatelessBotPlatform): Promise<readonly string[]> {
+  if (platform === 'gemini') return (await import('../gemini/geminiStore')).listAccounts()
+  if (platform === 'qwen') return (await import('../qwen/qwenStore')).listAccounts()
+  return (await import('../doubao/doubaoStore')).listAccounts()
+}
+
+async function defaultCompleteStateless(
+  platform: StatelessBotPlatform,
+  accountId: string,
+  task: string,
+  signal: AbortSignal
+): Promise<string> {
+  if (platform === 'gemini') {
+    return (await import('../gemini/geminiClient')).isolatedGeminiComplete(accountId, task, signal)
+  }
+  if (platform === 'qwen') {
+    return (await import('../qwen/qwenClient')).isolatedQwenComplete(accountId, task, signal)
+  }
+  return (await import('../doubao/doubaoClient')).isolatedDoubaoComplete(accountId, task, signal)
+}
+
+const STATELESS_PLATFORMS: readonly StatelessBotPlatform[] = ['gemini', 'qwen', 'doubao']
+
+function roomOption(room: DispatchRoomSnapshot): DispatchTargetOption {
+  const view = toPublicRoomView(room)
+  const target: DispatchAgentTarget = { kind: 'room', roomId: room.roomId }
+  return {
+    id: canonicalDispatchTargetId(target),
+    kind: 'room',
+    platformId: 'room',
+    name: view.name,
+    description: `Collaboration room (${view.mode}) · ${view.memberCount} bot${view.memberCount === 1 ? '' : 's'}`,
+    accountLabel: `${view.memberCount} member${view.memberCount === 1 ? '' : 's'}`,
+    target,
+    memberCount: view.memberCount,
+    roomMode: view.mode
+  }
+}
+
+function statelessOption(platform: StatelessBotPlatform, accountId: string): DispatchTargetOption {
+  const target: DispatchBotTarget = { kind: 'bot', platformId: platform, accountId }
+  const platformName = platformDisplayName(platform)
+  return {
+    id: canonicalDispatchTargetId(target),
+    kind: 'bot',
+    platformId: platform,
+    name: platformName,
+    description: `Stateless ${platformName} completion (fresh isolated task, no tools or chat history)`,
+    accountLabel: accountId,
+    target
+  }
+}
+
+/** List every delegatable target option for Settings and MCP `list_agents`. */
+export async function listAllDispatchTargetOptions(deps: DispatchTargetDeps = {}): Promise<DispatchTargetOption[]> {
+  const listGrok = deps.listGrokAgents ?? listGrokAgentsForAccounts
+  const listAccounts = deps.listStatelessAccounts ?? defaultListStatelessAccounts
+  const listRooms = deps.listRooms ?? listRendererRooms
+
+  const [grokAgents, statelessLists, rooms] = await Promise.all([
+    listGrok().catch(() => []),
+    Promise.all(
+      STATELESS_PLATFORMS.map(async (platform) => ({
+        platform,
+        accounts: await listAccounts(platform).catch(() => [] as readonly string[])
+      }))
+    ),
+    listRooms().catch(() => [] as DispatchRoomSnapshot[])
+  ])
+
+  const options: DispatchTargetOption[] = grokAgents.map((agent) => ({
+    id: agent.id,
+    kind: 'bot',
+    platformId: 'grok',
+    name: agent.name,
+    description: agent.description,
+    accountLabel: agent.accountLabel,
+    target: { accountId: agent.accountId, agentId: agent.agentId }
+  }))
+  for (const { platform, accounts } of statelessLists) {
+    for (const accountId of accounts) {
+      if (typeof accountId !== 'string' || !accountId.trim()) continue
+      options.push(statelessOption(platform, accountId.trim()))
+    }
+  }
+  for (const room of rooms) {
+    if (!isRoomEligibleDispatchTarget(room)) continue
+    options.push(roomOption(room))
+  }
+  return options
+}
+
+/**
+ * Resolve only the allowlisted targets, querying strictly the backends those targets need
+ * (so a Grok-only allowlist never waits on the renderer room bridge or API-key vaults).
+ */
+export async function listAllowedDispatchTargets(
+  targets: readonly DispatchAgentTarget[],
+  deps: DispatchTargetDeps = {}
+): Promise<DispatchTargetOption[]> {
+  if (targets.length === 0) return []
+  const grokTargets: Array<{ accountId: string; agentId: string }> = []
+  const statelessTargets: Array<{ platform: StatelessBotPlatform; accountId: string }> = []
+  const roomIds = new Set<string>()
+  for (const target of targets) {
+    if (isDispatchRoomTarget(target)) {
+      roomIds.add(target.roomId)
+      continue
+    }
+    const platform = dispatchBotPlatform(target)
+    if (platform === 'grok') {
+      const agentId = target.agentId?.trim()
+      if (agentId) grokTargets.push({ accountId: target.accountId, agentId })
+    } else if (isDispatchDelegatableBotPlatform(platform)) {
+      statelessTargets.push({ platform, accountId: target.accountId })
+    }
+  }
+
+  const listGrok = deps.listGrokAgents ?? listGrokAgentsForAccounts
+  const listAccounts = deps.listStatelessAccounts ?? defaultListStatelessAccounts
+  const listRooms = deps.listRooms ?? listRendererRooms
+  const neededPlatforms = [...new Set(statelessTargets.map((item) => item.platform))]
+
+  const [grokAgents, statelessLists, rooms] = await Promise.all([
+    grokTargets.length > 0
+      ? listGrok([...new Set(grokTargets.map((item) => item.accountId))]).catch(() => [])
+      : Promise.resolve([]),
+    Promise.all(
+      neededPlatforms.map(async (platform) => ({
+        platform,
+        accounts: await listAccounts(platform).catch(() => [] as readonly string[])
+      }))
+    ),
+    roomIds.size > 0 ? listRooms().catch(() => [] as DispatchRoomSnapshot[]) : Promise.resolve([] as DispatchRoomSnapshot[])
+  ])
+
+  const allowedKeys = new Set(targets.map(canonicalDispatchTargetId))
+  const seen = new Set<string>()
+  const options: DispatchTargetOption[] = []
+  const push = (option: DispatchTargetOption): void => {
+    if (!allowedKeys.has(option.id) || seen.has(option.id)) return
+    seen.add(option.id)
+    options.push(option)
+  }
+  for (const agent of grokAgents) {
+    push({
+      id: agent.id,
+      kind: 'bot',
+      platformId: 'grok',
+      name: agent.name,
+      description: agent.description,
+      accountLabel: agent.accountLabel,
+      target: { accountId: agent.accountId, agentId: agent.agentId }
+    })
+  }
+  for (const { platform, accounts } of statelessLists) {
+    for (const item of statelessTargets) {
+      if (item.platform !== platform || !accounts.includes(item.accountId)) continue
+      push(statelessOption(platform, item.accountId))
+    }
+  }
+  for (const room of rooms) {
+    if (!roomIds.has(room.roomId) || !isRoomEligibleDispatchTarget(room)) continue
+    push(roomOption(room))
+  }
+  return options
+}
+
+/**
+ * Execute one delegated task against a validated, allowlisted target.
+ * Excluded or unknown platforms throw before any network or room activity occurs.
+ */
+export async function runDelegatedDispatchTask(
+  target: DispatchAgentTarget,
+  task: string,
+  signal: AbortSignal,
+  deps: DispatchTargetDeps = {}
+): Promise<string> {
+  signal.throwIfAborted()
+  if (isDispatchRoomTarget(target)) {
+    const runRoom = deps.runRoomTask ?? runRendererRoomTask
+    return runRoom(target.roomId, task, signal)
+  }
+  const platform = dispatchBotPlatform(target)
+  if (!isDispatchDelegatableBotPlatform(platform)) {
+    throw new Error(`Platform "${String(platform)}" is not supported for external dispatch delegation.`)
+  }
+  if (platform === 'grok') {
+    const agentId = target.agentId?.trim()
+    if (!agentId) throw new Error('Grok dispatch target is missing agentId.')
+    return runDelegatedGrokTask({ accountId: target.accountId, agentId }, task, signal)
+  }
+  const listAccounts = deps.listStatelessAccounts ?? defaultListStatelessAccounts
+  const complete = deps.completeStateless ?? defaultCompleteStateless
+  // Re-verify account ownership at execution time so a removed account never runs.
+  const accounts = await listAccounts(platform)
+  signal.throwIfAborted()
+  if (!accounts.includes(target.accountId)) {
+    throw new Error(`No ${platformDisplayName(platform)} account matches this dispatch target.`)
+  }
+  const reply = await complete(platform, target.accountId, task, signal)
+  if (!reply.trim()) throw new Error(`The ${platformDisplayName(platform)} bot did not return a text reply.`)
+  return reply
+}

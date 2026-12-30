@@ -235,4 +235,45 @@ describe('dispatch scope derivation rules (#219 Phase 3)', () => {
     expect(isRunInScope(roomRunMissing, SCOPE_AB, lookup)).toBe(false)
     expect(isRunInScope(roomRunA, SCOPE_AB)).toBe(false)
   })
+
+  it('scopes explicitly allowlisted rooms and stateless API bots without widening legacy Grok scope (#376)', () => {
+    const qwenScope: DispatchAgentTarget[] = [{ kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' }]
+    const roomScope: DispatchAgentTarget[] = [{ kind: 'room', roomId: 'room-squad' }]
+    const mixedRoom = {
+      roomId: 'room-squad',
+      members: [
+        { accountId: 'acc-1', agentId: 'agent-a', platformId: 'grok' },
+        { accountId: 'qwen_1', platformId: 'qwen' }
+      ]
+    }
+    const unpinnedRoom = { roomId: 'room-squad', members: [{ accountId: 'hermes_1', platformId: 'hermes' }] }
+
+    // Member-derived visibility matches stateless bots strictly by (platformId, accountId).
+    expect(isRoomVisibleToScope(mixedRoom, qwenScope)).toBe(false)
+    expect(isRoomVisibleToScope(mixedRoom, [...SCOPE_A, ...qwenScope])).toBe(true)
+    // A Grok target never matches a same-accountId member on another platform.
+    expect(
+      isRoomVisibleToScope(
+        { roomId: 'r', members: [{ accountId: 'acc-1', agentId: 'agent-a', platformId: 'qwen' }] },
+        SCOPE_A
+      )
+    ).toBe(false)
+
+    // An explicitly allowlisted room is visible even with non-Grok or unpinned members.
+    expect(isRoomVisibleToScope(unpinnedRoom, roomScope)).toBe(true)
+    expect(isRoomVisibleToScope(mixedRoom, roomScope)).toBe(true)
+    // ...but only that exact room id.
+    expect(isRoomVisibleToScope({ ...mixedRoom, roomId: 'room-other' }, roomScope)).toBe(false)
+
+    // Bot runs on stateless platforms match by (platformId, accountId); Grok runs still need agentId.
+    expect(isRunInScope({ kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' }, qwenScope)).toBe(true)
+    expect(isRunInScope({ kind: 'bot', platformId: 'doubao', accountId: 'qwen_1' }, qwenScope)).toBe(false)
+    expect(isRunInScope({ kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' }, SCOPE_A)).toBe(false)
+    expect(isRunInScope({ kind: 'bot', platformId: 'grok', accountId: 'acc-1' }, SCOPE_A)).toBe(false)
+
+    // Room runs for an explicitly allowlisted room are in scope.
+    const lookup = (roomId: string) => (roomId === 'room-squad' ? unpinnedRoom : undefined)
+    expect(isRunInScope({ kind: 'room', roomId: 'room-squad' }, roomScope, lookup)).toBe(true)
+    expect(isRunInScope({ kind: 'room', roomId: 'room-squad' }, SCOPE_A, lookup)).toBe(false)
+  })
 })

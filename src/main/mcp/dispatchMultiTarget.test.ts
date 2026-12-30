@@ -1,0 +1,369 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  canonicalDispatchTargetId,
+  DEFAULT_DISPATCH_CATEGORY_POLICIES,
+  type DispatchAgentTarget,
+  type DispatchCategoryPolicies
+} from '@shared/dispatchMcp'
+import type { DispatchAuditInput } from './dispatchAuditLog'
+import {
+  generateDispatchToken,
+  hashDispatchToken,
+  startDispatchMcpServer,
+  type DispatchCallerContext,
+  type RunningDispatchServer
+} from './dispatchServer'
+
+const GROK_TARGET: DispatchAgentTarget = { accountId: 'acc-1', agentId: 'agent-research' }
+const QWEN_TARGET: DispatchAgentTarget = { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' }
+const ROOM_TARGET: DispatchAgentTarget = { kind: 'room', roomId: 'room_research' }
+const OTHER_ROOM: DispatchAgentTarget = { kind: 'room', roomId: 'room_private' }
+
+const CATALOG = [
+  { id: 'acc-1:agent-research', name: 'Research Bot', description: 'Finds sources', kind: 'bot' as const, platformId: 'grok' },
+  { id: 'bot:qwen:qwen_1', name: 'Qwen (API Key)', description: 'Stateless', kind: 'bot' as const, platformId: 'qwen' },
+  { id: 'room:room_research', name: 'Research Squad', description: 'Collaboration room', kind: 'room' as const, platformId: 'room' }
+]
+
+function callTool(
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown> = {}
+): Promise<{ status: number; isError?: boolean; payload: Record<string, unknown> }> {
+  return fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+  }).then(async (res) => {
+    const body = (await res.json()) as {
+      error?: string
+      result?: { isError?: boolean; content: Array<{ text: string }> }
+    }
+    return {
+      status: res.status,
+      ...(body.result?.isError ? { isError: true } : {}),
+      payload: body.result?.content?.[0]?.text
+        ? (JSON.parse(body.result.content[0].text) as Record<string, unknown>)
+        : { error: body.error }
+    }
+  })
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+describe('Dispatch MCP multi-platform & room targets (#376)', () => {
+  let server: RunningDispatchServer | undefined
+
+  afterEach(async () => {
+    await server?.close()
+    server = undefined
+  })
+
+  async function startServer(opts: {
+    globalAllowlist: DispatchAgentTarget[]
+    tokenScopes?: Record<string, DispatchAgentTarget[]>
+    policies?: Partial<DispatchCategoryPolicies>
+    runTask?: (target: DispatchAgentTarget, task: string, signal: AbortSignal) => Promise<string>
+    requestApproval?: () => Promise<'approved' | 'denied'>
+  }) {
+    const audit: DispatchAuditInput[] = []
+    const tokens = opts.tokenScopes ?? { main: opts.globalAllowlist }
+    const rawTokens = new Map<string, string>()
+    const callersByHash = new Map<string, DispatchCallerContext>()
+    for (const [label, scope] of Object.entries(tokens)) {
+      const raw = generateDispatchToken()
+      const hash = hashDispatchToken(raw)
+      rawTokens.set(label, raw)
+      callersByHash.set(hash, {
+        tokenId: `tok_${label}`,
+        credentialId: hash,
+        tokenLabel: label,
+        kind: 'named',
+        allowedTargets: scope
+      })
+    }
+    const revoked = new Set<string>()
+    const policies: DispatchCategoryPolicies = { ...DEFAULT_DISPATCH_CATEGORY_POLICIES, send: 'allow', ...opts.policies }
+    const runTask =
+      opts.runTask ??
+      (async (target: DispatchAgentTarget, task: string) => `${canonicalDispatchTargetId(target)} => ${task}`)
+
+    server = await startDispatchMcpServer({
+      authenticate: (header) => {
+        const raw = typeof header === 'string' ? header.replace(/^Bearer\s+/i, '') : ''
+        const hash = hashDispatchToken(raw)
+        if (revoked.has(hash)) return { status: 'revoked', tokenId: 'revoked', tokenLabel: 'Revoked' }
+        const caller = callersByHash.get(hash)
+        return caller ? { status: 'ok', caller } : { status: 'unauthorized' }
+      },
+      isCallerActive: (_tokenId, credentialId) => Boolean(credentialId && !revoked.has(credentialId)),
+      getCallerScope: (_tokenId, credentialId) => {
+        if (!credentialId || revoked.has(credentialId)) return undefined
+        const tokenScope = callersByHash.get(credentialId)?.allowedTargets ?? []
+        const globalKeys = new Set(opts.globalAllowlist.map(canonicalDispatchTargetId))
+        return tokenScope.filter((t) => globalKeys.has(canonicalDispatchTargetId(t)))
+      },
+      getPolicy: (category) => policies[category],
+      listAgents: async (targets) => {
+        const keys = new Set(targets.map(canonicalDispatchTargetId))
+        return CATALOG.filter((entry) => keys.has(entry.id))
+      },
+      runTask,
+      ...(opts.requestApproval ? { requestApproval: opts.requestApproval } : {}),
+      onAudit: (entry) => audit.push(entry)
+    })
+    return {
+      server,
+      audit,
+      token: (label = 'main') => rawTokens.get(label)!,
+      revoke: (label = 'main') => {
+        const hash = hashDispatchToken(rawTokens.get(label)!)
+        revoked.add(hash)
+        server!.abortToken(hash)
+      }
+    }
+  }
+
+  it('list_agents exposes Grok bots, stateless API bots, and rooms with kind/platform metadata', async () => {
+    const ctx = await startServer({ globalAllowlist: [GROK_TARGET, QWEN_TARGET, ROOM_TARGET] })
+    const listed = await callTool(ctx.server.mcpUrl, ctx.token(), 'list_agents')
+    expect(listed.status).toBe(200)
+    expect(listed.payload).toEqual({
+      agents: [
+        { id: 'acc-1:agent-research', name: 'Research Bot', description: 'Finds sources', kind: 'bot', platform: 'grok' },
+        { id: 'bot:qwen:qwen_1', name: 'Qwen (API Key)', description: 'Stateless', kind: 'bot', platform: 'qwen' },
+        { id: 'room:room_research', name: 'Research Squad', description: 'Collaboration room', kind: 'room', platform: 'room' }
+      ]
+    })
+  })
+
+  it('delegates to an allowlisted room and stateless API bot, and isolates get_task_result per token', async () => {
+    const seen: DispatchAgentTarget[] = []
+    const ctx = await startServer({
+      globalAllowlist: [QWEN_TARGET, ROOM_TARGET],
+      tokenScopes: { a: [QWEN_TARGET, ROOM_TARGET], b: [QWEN_TARGET] },
+      runTask: async (target, task) => {
+        seen.push(target)
+        return `reply from ${canonicalDispatchTargetId(target)}: ${task}`
+      }
+    })
+
+    const roomRes = await callTool(ctx.server.mcpUrl, ctx.token('a'), 'delegate_task', {
+      agent_id: 'room:room_research',
+      task: 'Draft the launch checklist'
+    })
+    expect(roomRes.isError).toBeUndefined()
+    expect(roomRes.payload).toMatchObject({
+      status: 'completed',
+      result: 'reply from room:room_research: Draft the launch checklist'
+    })
+
+    const qwenRes = await callTool(ctx.server.mcpUrl, ctx.token('a'), 'delegate_task', {
+      agent_id: 'bot:qwen:qwen_1',
+      task: 'Translate hello'
+    })
+    expect(qwenRes.payload).toMatchObject({ status: 'completed' })
+    expect(seen).toEqual([ROOM_TARGET, QWEN_TARGET])
+
+    // A different token cannot read token A's room task result.
+    const crossRead = await callTool(ctx.server.mcpUrl, ctx.token('b'), 'get_task_result', {
+      task_id: roomRes.payload['task_id']
+    })
+    expect(crossRead.payload).toMatchObject({ status: 'not_found' })
+  })
+
+  it('refuses non-allowlisted rooms and bots with agent_not_allowed and audits out_of_scope', async () => {
+    const runTask = vi.fn(async () => 'should never run')
+    const ctx = await startServer({
+      globalAllowlist: [GROK_TARGET],
+      tokenScopes: { main: [GROK_TARGET, OTHER_ROOM, QWEN_TARGET] },
+      runTask
+    })
+
+    for (const agentId of ['room:room_private', 'bot:qwen:qwen_1', 'bot:fo:fo_1', '__proto__', '../room_private']) {
+      const res = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', { agent_id: agentId, task: 'Nope' })
+      expect(res.isError).toBe(true)
+      expect(res.payload['error']).toBe('agent_not_allowed')
+    }
+    expect(runTask).not.toHaveBeenCalled()
+    const outOfScope = ctx.audit.filter((entry) => entry.decision === 'out_of_scope')
+    expect(outOfScope).toHaveLength(5)
+    expect(outOfScope.map((entry) => entry.target)).toEqual([
+      'room:room_private',
+      'bot:qwen:qwen_1',
+      'bot:fo:fo_1',
+      '__proto__',
+      '../room_private'
+    ])
+  })
+
+  it('enforces per-token target scope on scoped named tokens even when the global allowlist includes the room', async () => {
+    const runTask = vi.fn(async () => 'ok')
+    const ctx = await startServer({
+      globalAllowlist: [GROK_TARGET, ROOM_TARGET],
+      tokenScopes: { grokOnly: [GROK_TARGET], roomOnly: [ROOM_TARGET] },
+      runTask
+    })
+
+    const listed = await callTool(ctx.server.mcpUrl, ctx.token('grokOnly'), 'list_agents')
+    expect((listed.payload['agents'] as Array<{ id: string }>).map((a) => a.id)).toEqual(['acc-1:agent-research'])
+
+    const denied = await callTool(ctx.server.mcpUrl, ctx.token('grokOnly'), 'delegate_task', {
+      agent_id: 'room:room_research',
+      task: 'Escalate'
+    })
+    expect(denied.isError).toBe(true)
+    expect(denied.payload['error']).toBe('agent_not_allowed')
+    expect(runTask).not.toHaveBeenCalled()
+    expect(ctx.audit.some((e) => e.decision === 'out_of_scope' && e.target === 'room:room_research')).toBe(true)
+  })
+
+  it('refuses excluded platforms fail-closed even if a forged Fo target reaches the allowlist', async () => {
+    const forgedFo = { kind: 'bot', platformId: 'fo', accountId: 'fo_1' } as unknown as DispatchAgentTarget
+    const { runDelegatedDispatchTask } = await import('./dispatchTargets')
+    const ctx = await startServer({
+      globalAllowlist: [forgedFo],
+      runTask: (target, task, signal) =>
+        runDelegatedDispatchTask(target, task, signal, {
+          listStatelessAccounts: async () => ['fo_1'],
+          completeStateless: vi.fn(async () => 'should never run'),
+          runRoomTask: vi.fn(async () => 'should never run')
+        })
+    })
+    const listed = await callTool(ctx.server.mcpUrl, ctx.token(), 'list_agents')
+    expect(listed.payload).toEqual({ agents: [] })
+
+    const res = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: 'bot:fo:fo_1',
+      task: 'Place a phone call'
+    })
+    expect(res.payload['status']).toBe('failed')
+    expect(String(res.payload['error'])).toMatch(/not supported/)
+  })
+
+  it('enforces send=deny and Decision Inbox send=ask for rooms and stateless bots, with post-approval scope re-check', async () => {
+    const runTask = vi.fn(async (target: DispatchAgentTarget) => `done:${canonicalDispatchTargetId(target)}`)
+    const deniedCtx = await startServer({
+      globalAllowlist: [QWEN_TARGET, ROOM_TARGET],
+      policies: { send: 'deny' },
+      runTask
+    })
+    for (const id of ['room:room_research', 'bot:qwen:qwen_1']) {
+      const res = await callTool(deniedCtx.server.mcpUrl, deniedCtx.token(), 'delegate_task', { agent_id: id, task: 'Hi' })
+      expect(res.payload['error']).toBe('policy_denied')
+    }
+    expect(runTask).not.toHaveBeenCalled()
+    await deniedCtx.server.close()
+    server = undefined
+
+    const approval = deferred<'approved' | 'denied'>()
+    const liveAllowlist: DispatchAgentTarget[] = [QWEN_TARGET, ROOM_TARGET]
+    const askCtx = await startServer({
+      globalAllowlist: liveAllowlist,
+      policies: { send: 'ask' },
+      runTask,
+      requestApproval: () => approval.promise
+    })
+    const pending = callTool(askCtx.server.mcpUrl, askCtx.token(), 'delegate_task', {
+      agent_id: 'room:room_research',
+      task: 'Plan the sprint'
+    })
+    // Drop the room from the live allowlist while approval is pending: post-approval re-check must refuse.
+    liveAllowlist.splice(1, 1)
+    approval.resolve('approved')
+    const afterRemoval = await pending
+    expect(afterRemoval.isError).toBe(true)
+    expect(afterRemoval.payload['error']).toBe('agent_not_allowed')
+    expect(runTask).not.toHaveBeenCalled()
+
+    // Approving an in-scope stateless bot delegation runs it.
+    const approvedRes = await callTool(askCtx.server.mcpUrl, askCtx.token(), 'delegate_task', {
+      agent_id: 'bot:qwen:qwen_1',
+      task: 'Translate'
+    })
+    expect(approvedRes.payload).toMatchObject({ status: 'completed', result: 'done:bot:qwen:qwen_1' })
+    expect(runTask).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps credentials and payment hard-denied regardless of target types', async () => {
+    const ctx = await startServer({
+      globalAllowlist: [QWEN_TARGET, ROOM_TARGET],
+      policies: { credentials: 'allow', payment: 'allow' }
+    })
+    for (const tool of ['vault_autofill', 'checkout_payment']) {
+      const res = await callTool(ctx.server.mcpUrl, ctx.token(), tool, {})
+      expect(res.isError).toBe(true)
+      expect(res.payload['error']).toBe('policy_denied')
+    }
+    expect(ctx.audit.filter((e) => e.errorCategory === 'hard_denied')).toHaveLength(2)
+  })
+
+  it('aborts an in-flight room delegation immediately when its token is revoked mid-run', async () => {
+    const started = deferred<void>()
+    let capturedSignal: AbortSignal | undefined
+    const ctx = await startServer({
+      globalAllowlist: [ROOM_TARGET],
+      runTask: (_target, _task, signal) => {
+        capturedSignal = signal
+        started.resolve()
+        return new Promise<string>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+    })
+
+    const inflight = callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: 'room:room_research',
+      task: 'Long room task'
+    })
+    await started.promise
+    expect(capturedSignal?.aborted).toBe(false)
+    ctx.revoke()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    const res = await inflight
+    expect(res.status).toBe(401)
+    expect(res.payload['error']).toBe('token_revoked')
+    expect(ctx.audit.some((e) => e.decision === 'revoked' && e.target === 'room:room_research')).toBe(true)
+  })
+
+  it('aborts an in-flight stateless bot delegation immediately when its token is revoked mid-run', async () => {
+    const started = deferred<void>()
+    let capturedSignal: AbortSignal | undefined
+    const ctx = await startServer({
+      globalAllowlist: [QWEN_TARGET],
+      runTask: (_target, _task, signal) => {
+        capturedSignal = signal
+        started.resolve()
+        return new Promise<string>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+    })
+
+    const inflight = callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: 'bot:qwen:qwen_1',
+      task: 'Long completion'
+    })
+    await started.promise
+    ctx.revoke()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    const res = await inflight
+    expect(res.status).toBe(401)
+    expect(res.payload['error']).toBe('token_revoked')
+  })
+})

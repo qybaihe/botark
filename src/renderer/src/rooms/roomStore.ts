@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware'
 import { adapterRegistry } from '@adapters/registry'
 import { AdapterError, type ConnectionStatus, type IncomingMessage, type SendReceipt } from '@adapters/types'
 import { createId } from '@shared/id'
+import { isRoomEligibleDispatchTarget } from '@shared/dispatchMcp'
 import { classifyOutboxSendError, type OutboxItem } from '@shared/outbox'
 import { getBridge } from '@/lib/bridge'
 import { t } from '@/lib/i18n'
@@ -431,6 +432,8 @@ interface RoomRun {
   finished: Promise<void>
   finish: () => void
   slackDestination?: SlackDestination
+  /** Ownership tag for externally delegated runs so aborts never stop an unrelated user turn. */
+  runTag?: string
 }
 
 const pendingTurns = new Map<string, Promise<unknown>>()
@@ -639,6 +642,26 @@ export function stopRoom(id: string) {
     turnProgress: { ...s.turnProgress, [id]: undefined },
     roundLimitPauses: { ...s.roundLimitPauses, [id]: undefined }
   }))
+}
+
+/**
+ * Stop a room run only while it is still the delegated run tagged with `runTag`.
+ * If the delegated run already finished and the user started a new turn, this is a no-op.
+ */
+export function stopRoomIfOwned(id: string, runTag: string): boolean {
+  const run = runs.get(id)
+  if (!run || !runTag || run.runTag !== runTag) return false
+  stopRoom(id)
+  return true
+}
+
+/** True while any `room-member` outbox queue for this room still holds queued (non-sending) items. */
+function hasQueuedRoomOutboxItems(roomId: string): boolean {
+  for (const queue of Object.values(useOutboxStore.getState().queues)) {
+    if (queue.target.kind !== 'room-member' || queue.target.roomId !== roomId) continue
+    if (queue.items.length > 0) return true
+  }
+  return false
 }
 
 function setError(id: string, error?: string) {
@@ -1607,11 +1630,11 @@ export function retryRoomBrief(id: string, botId?: string): Promise<void> {
   return submitBrief(id, brief)
 }
 
-function createRoomRun(id: string, destination?: SlackDestination): RoomRun {
+function createRoomRun(id: string, destination?: SlackDestination, runTag?: string): RoomRun {
   const controller = new AbortController()
   let finish!: () => void
   const finished = new Promise<void>((resolve) => { finish = resolve })
-  const run: RoomRun = { controller, finished, finish, slackDestination: destination }
+  const run: RoomRun = { controller, finished, finish, slackDestination: destination, ...(runTag ? { runTag } : {}) }
   runs.set(id, run)
   emitRoomRun({ type: 'start', roomId: id, phase: 'queued' })
   return run
@@ -2337,7 +2360,7 @@ export async function deliverQueuedRoomMemberTurn(
 export async function submitBrief(
   id: string,
   input: string,
-  { author = 'User', messageId = createId('post'), references = [], slackDestination, timeouts, scheduleId, onAccepted }: {
+  { author = 'User', messageId = createId('post'), references = [], slackDestination, timeouts, scheduleId, onAccepted, runTag }: {
     author?: string
     messageId?: string
     references?: RoomReference[]
@@ -2345,6 +2368,8 @@ export async function submitBrief(
     timeouts?: RoomRunTimeouts
     scheduleId?: string
     onAccepted?: () => void
+    /** Ownership tag recorded on the run so external aborts only stop their own delegation. */
+    runTag?: string
   } = {}
 ) {
   reconcileRooms(id)
@@ -2355,7 +2380,7 @@ export async function submitBrief(
   void useOutboxStore.getState().clearRoom(id).catch(() => undefined)
   setError(id)
   const destination = slackDestination ?? roomSlackDestination(room)
-  const run = createRoomRun(id, destination)
+  const run = createRoomRun(id, destination, runTag)
   const signal = run.controller.signal
   const message: RoomMessage = {
     id: messageId, author, text, createdAt: Date.now(),
@@ -2411,5 +2436,104 @@ export async function submitBrief(
       }))
     }
     run.finish()
+  }
+}
+
+export type DelegatedRoomTaskErrorCode =
+  | 'room_not_found'
+  | 'invalid_task'
+  | 'room_busy'
+  | 'room_paused'
+  | 'room_empty'
+  | 'excluded_platform'
+  | 'room_manual_mode'
+
+export type DelegatedRoomTaskOutcome =
+  | { ok: true; roomId: string; roomName: string; replies: RoomMessage[]; paused: boolean }
+  | { ok: false; error: DelegatedRoomTaskErrorCode; message: string }
+
+/**
+ * Post a single externally delegated task into an idle local collaboration room (#376).
+ *
+ * Reuses `submitBrief` so the room's own mode, coordinator, round limits (#258), relay caps
+ * (#339), stall reminder (#367), and per-directory auto-approval rules (#347) all apply.
+ * Unlike an interactive brief, this never interrupts an active turn, never clears queued user
+ * messages, refuses paused rooms, and refuses rooms containing an excluded platform (`fo`).
+ * Returns only the raw messages appended after the delegated post (main re-sanitizes them).
+ */
+export async function submitDelegatedRoomTask(
+  id: string,
+  input: string,
+  opts: { runTag: string }
+): Promise<DelegatedRoomTaskOutcome> {
+  // Check the stored room before reconciliation so a stale excluded-platform member (`fo`)
+  // fails closed instead of being silently stripped before the run.
+  const stored = roomById(id)
+  if (!stored) return { ok: false, error: 'room_not_found', message: 'This collaboration room no longer exists.' }
+  if (stored.members.length > 0 && !isRoomEligibleDispatchTarget(stored)) {
+    return {
+      ok: false,
+      error: 'excluded_platform',
+      message: 'This collaboration room includes a bot on a platform excluded from external dispatch delegation.'
+    }
+  }
+  reconcileRooms(id)
+  const room = roomById(id)
+  if (!room) return { ok: false, error: 'room_not_found', message: 'This collaboration room no longer exists.' }
+  const text = input.trim()
+  if (!text) return { ok: false, error: 'invalid_task', message: 'Delegated room task text must be non-empty.' }
+  if (isRoomRunning(id)) {
+    return {
+      ok: false,
+      error: 'room_busy',
+      message: 'This collaboration room is currently running a turn. Try again after it finishes.'
+    }
+  }
+  if (useRooms.getState().roundLimitPauses[id]) {
+    return {
+      ok: false,
+      error: 'room_paused',
+      message: 'This collaboration room is paused on its round, relay, or stall guard. Continue it in BotArk first.'
+    }
+  }
+  if (hasQueuedRoomOutboxItems(id)) {
+    return {
+      ok: false,
+      error: 'room_busy',
+      message: 'This collaboration room has queued messages waiting to send. Try again after its queue drains.'
+    }
+  }
+  if (room.members.length === 0) {
+    return { ok: false, error: 'room_empty', message: 'This collaboration room has no bot members.' }
+  }
+  if (!isRoomEligibleDispatchTarget(room)) {
+    return {
+      ok: false,
+      error: 'excluded_platform',
+      message: 'This collaboration room includes a bot on a platform excluded from external dispatch delegation.'
+    }
+  }
+  const coordinator = room.members.find((member) => member.botId === room.coordinatorId)
+  if (room.mode === 'manual' && !coordinator && mentions(text, room.members).length === 0) {
+    return {
+      ok: false,
+      error: 'room_manual_mode',
+      message: 'This room is in manual @mention mode. Mention a room member (for example @Name) in the task text.'
+    }
+  }
+
+  const messageId = createId('post')
+  await submitBrief(id, text, { author: 'User', messageId, runTag: opts.runTag })
+
+  const latest = roomById(id)
+  if (!latest) return { ok: false, error: 'room_not_found', message: 'This collaboration room was deleted during the task.' }
+  const postIndex = latest.messages.findIndex((message) => message.id === messageId)
+  const replies = postIndex >= 0 ? latest.messages.slice(postIndex + 1) : []
+  return {
+    ok: true,
+    roomId: latest.id,
+    roomName: latest.title || 'Room',
+    replies,
+    paused: Boolean(useRooms.getState().roundLimitPauses[id])
   }
 }

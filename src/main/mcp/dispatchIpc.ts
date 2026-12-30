@@ -5,6 +5,9 @@ import { BrowserWindow, dialog, ipcMain } from 'electron'
 import {
   DISPATCH_MCP_CHANNEL,
   DISPATCH_MCP_DECISIONS_CHANGED_CHANNEL,
+  dispatchBotPlatform,
+  isDispatchBotTarget,
+  isDispatchRoomTarget,
   type DispatchAgentTarget,
   type DispatchMcpRequest,
   type DispatchMcpStateView,
@@ -33,7 +36,6 @@ import {
 } from './cloudflaredTunnel'
 import { DispatchApprovalCoordinator, DISPATCH_APPROVAL_DEFAULT_TIMEOUT_MS } from './dispatchApprovals'
 import { DispatchAuditLog } from './dispatchAuditLog'
-import { listGrokAgentsForAccounts, runDelegatedGrokTask } from './dispatchGrok'
 import { effectiveDispatchTargets, isHardDeniedDispatchCategory, resolveDispatchCategoryPolicy, sanitizeDispatchCategoryPolicies } from './dispatchPolicy'
 import {
   clearDispatchRuntimeState,
@@ -43,6 +45,11 @@ import {
   registerDispatchRuntimeIpc,
   stopRendererRun
 } from './dispatchRuntimeBridge'
+import {
+  listAllDispatchTargetOptions,
+  listAllowedDispatchTargets,
+  runDelegatedDispatchTask
+} from './dispatchTargets'
 import {
   dispatchTokenHashMatches,
   extractDispatchBearerToken,
@@ -575,8 +582,8 @@ async function confirmQuickTunnelOptIn(owner: BrowserWindow): Promise<boolean> {
         'Anyone who has the temporary URL (https://<random>.trycloudflare.com/mcp) can reach this MCP endpoint from the public internet.\n\n'
       ) +
       nativeDisplayCopy(
-        '• 每个请求仍必须携带随机 256 位 Bearer Token（本地仅存哈希），且仅可访问你允许的智能体并遵守类别审批策略。\n',
-        '• Every request still requires your random 256-bit Bearer token (only its hash is stored on disk), and only your allowlisted agents and category approval policies apply.\n'
+        '• 每个请求仍必须携带随机 256 位 Bearer Token（本地仅存哈希），且仅可访问你允许的智能体与群聊并遵守类别审批策略。\n',
+        '• Every request still requires your random 256-bit Bearer token (only its hash is stored on disk), and only your allowlisted bots, rooms, and category approval policies apply.\n'
       ) +
       nativeDisplayCopy(
         '• 空闲 {0} 分钟后，或点击停止连接器、切换为关闭、退出 BotArk 时自动关闭。\n',
@@ -612,24 +619,24 @@ async function confirmPublicTunnel(
     mode === 'tailscale' && tailscaleInfo
       ? tailscaleInfo.serveOrigin
         ? nativeDisplayCopy(
-            '开启后将仅在你的 Tailscale Tailnet 内通过 {0}/mcp 发布专用 MCP 连接器（绝不暴露到公网），供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {1} 个 Grok Bot 智能体。\n\n',
-            'This publishes a dedicated MCP connector at {0}/mcp exclusively on your Tailscale tailnet (never the public internet) so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed Grok Bot agents.\n\n',
+            '开启后将仅在你的 Tailscale Tailnet 内通过 {0}/mcp 发布专用 MCP 连接器（绝不暴露到公网），供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {1} 个 BotArk 委派目标（智能体与群聊）。\n\n',
+            'This publishes a dedicated MCP connector at {0}/mcp exclusively on your Tailscale tailnet (never the public internet) so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed BotArk targets (bots and rooms).\n\n',
             [tailscaleInfo.serveOrigin, agentCount]
           )
         : nativeDisplayCopy(
-            '开启后将把专用 MCP 连接器绑定到本机 Tailscale 地址（{0}）及 127.0.0.1，仅你的 Tailnet 内设备可访问（绝不暴露到公网），供你把任务委派给已授权的 {1} 个 Grok Bot 智能体。\n\n',
-            'This binds a dedicated MCP connector to your Tailscale interface ({0}) and 127.0.0.1 — reachable only from devices on your Tailscale tailnet, never from the public internet — so you can delegate tasks to your {1} allowed Grok Bot agents.\n\n',
+            '开启后将把专用 MCP 连接器绑定到本机 Tailscale 地址（{0}）及 127.0.0.1，仅你的 Tailnet 内设备可访问（绝不暴露到公网），供你把任务委派给已授权的 {1} 个 BotArk 委派目标（智能体与群聊）。\n\n',
+            'This binds a dedicated MCP connector to your Tailscale interface ({0}) and 127.0.0.1 — reachable only from devices on your Tailscale tailnet, never from the public internet — so you can delegate tasks to your {1} allowed BotArk targets (bots and rooms).\n\n',
             [tailscaleInfo.ipv4, agentCount]
           )
       : mode === 'named' && publicUrl
         ? nativeDisplayCopy(
-            '开启后将通过你自己的 Cloudflare 命名隧道在 {0}/mcp 发布可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {1} 个 Grok Bot 智能体。\n\n',
-            'This publishes a dedicated MCP connector at {0}/mcp through your own named Cloudflare Tunnel, reachable from the public internet, so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed Grok Bot agents.\n\n',
+            '开启后将通过你自己的 Cloudflare 命名隧道在 {0}/mcp 发布可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {1} 个 BotArk 委派目标（智能体与群聊）。\n\n',
+            'This publishes a dedicated MCP connector at {0}/mcp through your own named Cloudflare Tunnel, reachable from the public internet, so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed BotArk targets (bots and rooms).\n\n',
             [publicUrl, agentCount]
           )
         : nativeDisplayCopy(
-            '开启后将通过临时公网 HTTPS 隧道（trycloudflare.com）发布一个可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {0} 个 Grok Bot 智能体。\n\n',
-            'This publishes a dedicated MCP connector through a temporary public HTTPS tunnel (trycloudflare.com) reachable from the public internet so you can delegate tasks from a ChatGPT / Dot private chat to your {0} allowed Grok Bot agents.\n\n',
+            '开启后将通过临时公网 HTTPS 隧道（trycloudflare.com）发布一个可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {0} 个 BotArk 委派目标（智能体与群聊）。\n\n',
+            'This publishes a dedicated MCP connector through a temporary public HTTPS tunnel (trycloudflare.com) reachable from the public internet so you can delegate tasks from a ChatGPT / Dot private chat to your {0} allowed BotArk targets (bots and rooms).\n\n',
             [agentCount]
           )
   const closing =
@@ -663,8 +670,8 @@ async function confirmPublicTunnel(
     detail:
       intro +
       nativeDisplayCopy(
-        '• 仅允许访问你在设置中勾选的智能体，每次任务都在全新独立对话中运行\n• 每个请求都必须携带随机 256 位 Bearer Token（本地仅存哈希）\n',
-        '• Only the agents you checked in Settings are reachable; each task runs in a fresh, isolated conversation.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n'
+        '• 仅允许访问你在设置中勾选的智能体与群聊，智能体任务都在全新独立会话中运行\n• 每个请求都必须携带随机 256 位 Bearer Token（本地仅存哈希）\n',
+        '• Only the bots and rooms you checked in Settings are reachable; each bot task runs in a fresh, isolated session.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n'
       ) +
       closing +
       accessNote,
@@ -680,11 +687,7 @@ async function confirmPublicTunnel(
 }
 
 async function listAllowedAgents(targets: readonly DispatchAgentTarget[]) {
-  if (targets.length === 0) return []
-  const allowedKeys = new Set(targets.map((t) => `${t.accountId}:${t.agentId}`))
-  const accountIds = [...new Set(targets.map((t) => t.accountId))]
-  const agents = await listGrokAgentsForAccounts(accountIds)
-  return agents.filter((agent) => allowedKeys.has(`${agent.accountId}:${agent.agentId}`))
+  return listAllowedDispatchTargets(targets)
 }
 
 async function startConnectorInternal(
@@ -727,8 +730,8 @@ async function startConnectorInternal(
   if (cfg.allowedTargets.length === 0) {
     return failStart(
       nativeDisplayCopy(
-        '请先在下方勾选至少一个允许委派的 Grok Bot 智能体。',
-        'Select at least one Grok Bot agent below before enabling the connector.'
+        '请先在下方勾选至少一个允许委派的智能体或群聊。',
+        'Select at least one bot or room below before enabling the connector.'
       )
     )
   }
@@ -845,7 +848,7 @@ async function startConnectorInternal(
       getCallerMiniAppScope: resolveCallerMiniAppScope,
       getPolicy: (category) => resolveDispatchCategoryPolicy(config().categoryPolicies, category),
       listAgents: listAllowedAgents,
-      runTask: runDelegatedGrokTask,
+      runTask: (target, task, signal) => runDelegatedDispatchTask(target, task, signal),
       requestApproval: (request) => getApprovals().requestApproval({ ...request, timeoutMs: approvalTimeoutMs }),
       onAudit: (entry) => getAuditLog().record(entry),
       submitMiniApp: (input, caller, clientAddress, accessIdentity) =>
@@ -1076,19 +1079,27 @@ export async function stopDispatchConnector(opts: { awaitPending?: boolean } = {
 }
 
 /**
- * Immediately tears down any running public tunnel / connector when a Grok account
- * backing the allowlist is signed out or purged (`'*'` clears all targets).
+ * Immediately tears down any running public tunnel / connector when an account backing the
+ * allowlist is signed out or purged (`'*'` clears all targets, including rooms).
  */
 export async function handleDispatchAccountPurged(accountId: string): Promise<void> {
   const id = typeof accountId === 'string' ? accountId.trim() : ''
   if (!id) return
   if (id === '*') miniAppService?.purge()
   const cfg = config()
-  const affectsAllowlist = id === '*' || cfg.allowedTargets.some((t) => t.accountId === id)
-  const noGrokAccountsLeft = id !== '*' && listGrokAccountIds().length === 0
+  const hasGrokTargets = cfg.allowedTargets.some(
+    (t) => isDispatchBotTarget(t) && dispatchBotPlatform(t) === 'grok'
+  )
+  const affectsAllowlist =
+    id === '*' || cfg.allowedTargets.some((t) => isDispatchBotTarget(t) && t.accountId === id)
+  const noGrokAccountsLeft = id !== '*' && hasGrokTargets && listGrokAccountIds().length === 0
   if (!affectsAllowlist && !noGrokAccountsLeft) return
   await stopDispatchConnector({ awaitPending: true })
-  const matches = (target: DispatchAgentTarget): boolean => id !== '*' && target.accountId !== id
+  const matches = (target: DispatchAgentTarget): boolean => {
+    if (id === '*') return false
+    if (isDispatchRoomTarget(target)) return true
+    return target.accountId !== id
+  }
   persist({
     ...cfg,
     allowedTargets: cfg.allowedTargets.filter(matches),
@@ -1129,7 +1140,7 @@ export function registerDispatchMcpIpc(owner: () => BrowserWindow | null): void 
         await ensureVaultTunnelTokenLoaded()
         return withTailscaleStatus()
       case 'listAgents': {
-        const [agents] = await Promise.all([listGrokAgentsForAccounts(), ensureVaultTunnelTokenLoaded()])
+        const [agents] = await Promise.all([listAllDispatchTargetOptions(), ensureVaultTunnelTokenLoaded()])
         return { ...(await withTailscaleStatus()), agents }
       }
       case 'setAllowlist': {

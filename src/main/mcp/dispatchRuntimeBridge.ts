@@ -14,6 +14,7 @@ import {
   type DispatchRoomMessagesSnapshot,
   type DispatchRoomSnapshot,
   type DispatchRoomSnapshotMember,
+  type DispatchRoomTaskResult,
   type DispatchRunLifecycleEvent
 } from '@shared/dispatchMcp'
 import {
@@ -25,11 +26,15 @@ import {
   DISPATCH_ROOM_ID_MAX_CHARS,
   DISPATCH_ROOM_SCAN_LIMIT,
   DISPATCH_ROOMS_MAX_LIST,
+  formatDelegatedRoomReply,
   isValidDispatchRoomId
 } from './dispatchRooms'
 
 export const DISPATCH_RUNTIME_REQUEST_TIMEOUT_MS = 3_000
+/** Room orchestration can span several bot turns; align with `DISPATCH_MAX_WAIT_MS` plus slack. */
+export const DISPATCH_ROOM_TASK_TIMEOUT_MS = 125_000
 const MAX_ROOM_MEMBERS = 64
+const MAX_ROOM_TASK_MESSAGES = 200
 
 const VALID_PHASES: ReadonlySet<string> = new Set<DispatchActiveRunPhase>(DISPATCH_ACTIVE_RUN_PHASES)
 const VALID_ROLES: ReadonlySet<string> = new Set<DispatchRoomMessageRole>(['user', 'assistant', 'member'])
@@ -181,6 +186,23 @@ export function sanitizeRoomMessagesSnapshot(raw: unknown): DispatchRoomMessages
   return { roomId: (raw['roomId'] as string).trim(), messages, hasMore: raw['hasMore'] === true }
 }
 
+/** Validate an untrusted renderer -> main delegated room-task result. */
+export function sanitizeRoomTaskResult(raw: unknown): DispatchRoomTaskResult | undefined {
+  if (!isRecord(raw) || !isValidDispatchRoomId(raw['roomId'])) return undefined
+  const page = sanitizeRoomMessagesSnapshot({
+    roomId: raw['roomId'],
+    messages: Array.isArray(raw['messages']) ? raw['messages'].slice(-MAX_ROOM_TASK_MESSAGES) : [],
+    hasMore: false
+  })
+  if (!page) return undefined
+  return {
+    roomId: page.roomId,
+    roomName: str(raw['roomName'], 200) || 'Room',
+    messages: page.messages,
+    ...(raw['paused'] === true ? { paused: true } : {})
+  }
+}
+
 let ownerProvider: (() => BrowserWindow | null) | undefined
 
 /** Primary desktop window `WebContents` (the only renderer trusted to report runs or answer runtime queries). */
@@ -296,6 +318,52 @@ export async function stopRendererRun(
     return { ok: false, stopped: false, message: !response.ok ? response.message : 'Desktop renderer is unavailable' }
   }
   return { ok: true, stopped: response.stopped }
+}
+
+/**
+ * Delegate one task into a local collaboration room via the renderer's room orchestration path (#376).
+ * Aborting `signal` (token revocation, `stop_run`, timeout, connector stop) immediately asks the
+ * renderer to stop the room run **only if** it is still owned by this delegation's `runTag`, so an
+ * unrelated user turn in the same room is never interrupted.
+ */
+export async function runRendererRoomTask(roomId: string, task: string, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted()
+  const runTag = `dispatch-room:${randomUUID()}`
+  let rejectAborted!: (reason: unknown) => void
+  const aborted = new Promise<never>((_resolve, reject) => {
+    rejectAborted = reject
+  })
+  // Keep the rejection handler attached so an abort after the race settles is never unhandled.
+  aborted.catch(() => undefined)
+  const onAbort = (): void => {
+    void requestRendererRuntime({ op: 'stop_run', runId: runTag, kind: 'room', roomId }).catch(() => undefined)
+    rejectAborted(signal.reason ?? new Error('Delegated room task aborted.'))
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  let response: DispatchRendererRuntimeResponse
+  try {
+    response = await Promise.race([
+      requestRendererRuntime({ op: 'run_room_task', roomId, task, runTag }, { timeoutMs: DISPATCH_ROOM_TASK_TIMEOUT_MS }),
+      aborted
+    ])
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+  }
+  signal.throwIfAborted()
+  if (!response.ok || response.op !== 'run_room_task') {
+    const message = !response.ok && response.message ? response.message : 'Desktop renderer is unavailable.'
+    throw new Error(message)
+  }
+  const result = sanitizeRoomTaskResult(response.result)
+  if (!result) throw new Error('The desktop renderer returned a malformed room task result.')
+  const reply = formatDelegatedRoomReply(result)
+  if (reply.trim()) return reply
+  if (result.paused) {
+    throw new Error(
+      'The room paused on its round, relay, or stall guard before producing a reply. Continue the room in BotArk.'
+    )
+  }
+  throw new Error('The room did not produce a text reply.')
 }
 
 /** Register main-side IPC listeners for renderer run events and runtime responses (idempotent). */

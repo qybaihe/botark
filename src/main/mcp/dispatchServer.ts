@@ -3,14 +3,17 @@ import { createServer, type IncomingHttpHeaders, type Server as HttpServer } fro
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js'
-import type {
-  DispatchAgentTarget,
-  DispatchGrokAgentOption,
-  DispatchOperationCategory,
-  DispatchPolicyMode,
-  DispatchRoomMessagesSnapshot,
-  DispatchRoomSnapshot,
-  DispatchTokenKind
+import {
+  canonicalDispatchTargetId,
+  dispatchBotPlatform,
+  isDispatchRoomTarget,
+  type DispatchAgentTarget,
+  type DispatchOperationCategory,
+  type DispatchPolicyMode,
+  type DispatchRoomMessagesSnapshot,
+  type DispatchRoomSnapshot,
+  type DispatchTargetKind,
+  type DispatchTokenKind
 } from '@shared/dispatchMcp'
 import { MINI_APP_UNTRUSTED_NOTICE, type MiniAppSummaryView } from '@shared/miniApps'
 import type { MiniAppToolResponse } from '../miniapps/service'
@@ -57,20 +60,23 @@ const DISPATCH_TOOLS: Tool[] = [
   {
     name: 'list_agents',
     description:
-      'List the BotArk / Grok Bot agents this token is allowed to delegate tasks to. Returns { agents: [{ id, name, description }] }.',
+      'List the BotArk delegation targets this token is allowed to send tasks to: Grok Bot agents, stateless API bots ' +
+      '(Gemini, Qwen, Doubao), and local collaboration rooms. Returns { agents: [{ id, name, description, kind, platform }] } ' +
+      'where kind is "bot" or "room".',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
   },
   {
     name: 'delegate_task',
     description:
-      'Delegate one self-contained task to an allowlisted BotArk / Grok Bot agent in a fresh, isolated conversation. ' +
+      'Delegate one self-contained task to an allowlisted BotArk bot or local collaboration room. ' +
+      'Bots run in a fresh, isolated session; rooms receive only this task text through their normal orchestration. ' +
       'Pass only the current task text in `task` (never forward chat history or private transcripts). ' +
       'Returns { task_id, status, result } when finished, or { task_id, status: "running" } if still working—poll get_task_result with that task_id.',
     inputSchema: {
       type: 'object',
       properties: {
-        agent_id: { type: 'string', description: 'The `id` of an agent returned by list_agents.' },
-        task: { type: 'string', description: 'The self-contained task instruction to send to the agent.' }
+        agent_id: { type: 'string', description: 'The `id` of a bot or room returned by list_agents.' },
+        task: { type: 'string', description: 'The self-contained task instruction to send to the target.' }
       },
       required: ['agent_id', 'task'],
       additionalProperties: false
@@ -217,6 +223,16 @@ export type DispatchAuthResult =
   | { status: 'revoked'; tokenId: string; tokenLabel: string }
   | { status: 'unauthorized' }
 
+/** Minimal projection returned by `listAgents` for `list_agents` and approval prompts. */
+export interface DispatchListedTarget {
+  id: string
+  name: string
+  description: string
+  accountLabel?: string
+  kind?: DispatchTargetKind
+  platformId?: string
+}
+
 export interface DispatchServerDeps {
   /** Legacy single-hash auth adapter (kept for tests and simple embedders). */
   getTokenHash?: () => string | undefined
@@ -232,7 +248,7 @@ export interface DispatchServerDeps {
   getCallerMiniAppScope?: (tokenId: string, credentialId?: string) => readonly string[] | undefined
   getAllowlist?: () => DispatchAgentTarget[]
   getPolicy?: (category: DispatchOperationCategory) => DispatchPolicyMode
-  listAgents: (targets: DispatchAgentTarget[]) => Promise<DispatchGrokAgentOption[]>
+  listAgents: (targets: DispatchAgentTarget[]) => Promise<DispatchListedTarget[]>
   runTask: (target: DispatchAgentTarget, task: string, signal: AbortSignal) => Promise<string>
   shouldConfirmTask?: () => boolean
   confirmTask?: (info: { agentName: string; task: string }) => Promise<boolean>
@@ -372,10 +388,14 @@ export function canonicalDispatchAgentId(accountId: string, agentId: string): st
   return `${accountId.trim()}:${agentId.trim()}`
 }
 
+export { canonicalDispatchTargetId }
+
 /**
- * Resolve a caller-supplied `agent_id` strictly against the allowlist.
- * Canonical `${accountId}:${agentId}` ids always match; a bare `agentId` is
- * accepted only when it uniquely identifies a single allowlisted target.
+ * Resolve a caller-supplied `agent_id` strictly against the allowlist (fail closed).
+ * Canonical ids (`${accountId}:${agentId}` for Grok, `bot:${platform}:${accountId}` for
+ * stateless API bots, `room:${roomId}` for rooms) always match. A bare id (`agentId` for
+ * Grok, `accountId` for a stateless bot, `roomId` for a room) is accepted only when it
+ * uniquely identifies exactly one allowlisted target across all kinds.
  */
 export function resolveAllowedTarget(
   rawAgentId: unknown,
@@ -385,13 +405,19 @@ export function resolveAllowedTarget(
   const input = rawAgentId.trim()
   if (!input || input.length > 512) return undefined
   for (const target of allowlist) {
-    if (canonicalDispatchAgentId(target.accountId, target.agentId) === input) {
-      return { accountId: target.accountId, agentId: target.agentId }
+    if (canonicalDispatchTargetId(target) === input) {
+      return { ...target }
     }
   }
-  const matches = allowlist.filter((target) => target.agentId === input)
+  const matches = allowlist.filter((target) =>
+    isDispatchRoomTarget(target)
+      ? target.roomId === input
+      : dispatchBotPlatform(target) === 'grok'
+        ? target.agentId === input
+        : target.accountId === input
+  )
   if (matches.length === 1) {
-    return { accountId: matches[0]!.accountId, agentId: matches[0]!.agentId }
+    return { ...matches[0]! }
   }
   return undefined
 }
@@ -684,8 +710,8 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
       let scopeTargets = initialScope
       if (policy === 'ask') {
         const gate = await gateApproval({
-          agentName: 'Allowed agents',
-          summary: 'List the Grok Bot agents within this token\'s scope.'
+          agentName: 'Allowed targets',
+          summary: 'List the BotArk bots and rooms within this token\'s scope.'
         })
         if (!gate.ok) return gate.response
         decision = gate.decision
@@ -706,7 +732,9 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
         agents: agents.map((agent) => ({
           id: agent.id,
           name: agent.name,
-          description: agent.description
+          description: agent.description,
+          kind: agent.kind ?? 'bot',
+          platform: agent.platformId ?? 'grok'
         }))
       })
     }
@@ -758,7 +786,8 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
         )
       }
       const task = rawTask ?? ''
-      const targetId = canonicalDispatchAgentId(target.accountId, target.agentId)
+      const targetId = canonicalDispatchTargetId(target)
+      const isRoomTarget = isDispatchRoomTarget(target)
       if (!task || task.length > DISPATCH_MAX_TASK_CHARS) {
         emitAudit({
           ...auditBase,
@@ -777,7 +806,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
       }
 
       let decision: 'allow' | 'approved' = 'allow'
-      let agentName = target.agentId
+      let agentName = isRoomTarget ? target.roomId : (target.agentId ?? target.accountId)
       if (policy === 'ask') {
         let accountLabel: string | undefined
         try {
@@ -840,17 +869,28 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
       const localRun = { controller, stoppedByUser: false }
       localRunAborts.set(runId, localRun)
       activeRuns.upsert(
-        {
-          runId,
-          kind: 'bot',
-          botId: target.agentId,
-          botName: agentName,
-          platformId: 'grok',
-          accountId: target.accountId,
-          agentId: target.agentId,
-          phase: 'connecting',
-          lastSummary: 'Delegated task'
-        },
+        isRoomTarget
+          ? {
+              runId,
+              kind: 'room',
+              botId: target.roomId,
+              botName: agentName,
+              platformId: 'room',
+              roomId: target.roomId,
+              phase: 'connecting',
+              lastSummary: 'Delegated room task'
+            }
+          : {
+              runId,
+              kind: 'bot',
+              botId: target.agentId ?? target.accountId,
+              botName: agentName,
+              platformId: dispatchBotPlatform(target),
+              accountId: target.accountId,
+              ...(target.agentId ? { agentId: target.agentId } : {}),
+              phase: 'connecting',
+              lastSummary: 'Delegated task'
+            },
         { source: 'main' }
       )
       let tokenControllers = inFlightByCredential.get(callerCredKey)
@@ -895,7 +935,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
             : localRun.stoppedByUser
               ? 'Task was stopped.'
               : controller.signal.aborted
-                ? 'Timed out waiting for the Grok agent reply.'
+                ? 'Timed out waiting for the delegated reply.'
                 : error instanceof Error
                   ? error.message
                   : String(error)
@@ -966,7 +1006,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
         return Boolean(
           record &&
             ((record.tokenId && record.tokenId !== credentialKey(caller)) ||
-              !resolveAllowedTarget(canonicalDispatchAgentId(record.accountId, record.agentId), scopeTargets))
+              !resolveAllowedTarget(record.targetId, scopeTargets))
         )
       }
       if (isOutOfScope(initialScope)) {
@@ -985,7 +1025,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
         const existing = registry.get(taskId)
         const gate = await gateApproval({
           target: taskId,
-          agentName: existing ? canonicalDispatchAgentId(existing.accountId, existing.agentId) : 'Task result',
+          agentName: existing ? existing.targetId : 'Task result',
           summary: `Read status and result of task ${taskId}.`
         })
         if (!gate.ok) return gate.response
