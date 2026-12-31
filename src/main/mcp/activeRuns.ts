@@ -2,6 +2,7 @@ import type { DispatchAgentTarget, DispatchActiveRunKind, DispatchActiveRunPhase
 import {
   canonicalDispatchTargetId,
   DISPATCH_ACTIVE_RUN_PHASES,
+  DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS,
   dispatchBotPlatform,
   isDispatchBotTarget,
   isDispatchRoomTarget,
@@ -18,7 +19,7 @@ export const ACTIVE_RUN_ID_MAX_CHARS = 128
 const ACTIVE_RUN_LABEL_MAX_CHARS = 120
 const ACTIVE_RUN_INTERNAL_ID_MAX_CHARS = 256
 /** Canonical session target ids can reach `session:meta-muse:` + accountId + sessionId. */
-const ACTIVE_RUN_DISPATCH_TARGET_MAX_CHARS = 600
+const ACTIVE_RUN_DISPATCH_TARGET_MAX_CHARS = DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS
 
 const VALID_KINDS: ReadonlySet<string> = new Set<DispatchActiveRunKind>(['bot', 'room'])
 const VALID_PHASES: ReadonlySet<string> = new Set<DispatchActiveRunPhase>(DISPATCH_ACTIVE_RUN_PHASES)

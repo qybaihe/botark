@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   canonicalDispatchTargetId,
   DEFAULT_DISPATCH_CATEGORY_POLICIES,
+  DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS,
+  DISPATCH_SESSION_ID_MAX_CHARS,
+  DISPATCH_TARGET_ID_MAX_CHARS,
   type DispatchAgentTarget,
   type DispatchCategoryPolicies
 } from '@shared/dispatchMcp'
@@ -15,10 +18,12 @@ import {
 import {
   generateDispatchToken,
   hashDispatchToken,
+  resolveAllowedTarget,
   startDispatchMcpServer,
   type DispatchCallerContext,
   type RunningDispatchServer
 } from './dispatchServer'
+import { sanitizeDispatchTargets } from './dispatchStore'
 
 const GROK_TARGET: DispatchAgentTarget = { accountId: 'acc-1', agentId: 'agent-research' }
 const QWEN_TARGET: DispatchAgentTarget = { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' }
@@ -739,5 +744,34 @@ describe('Dispatch MCP multi-platform & room targets (#376)', () => {
     expect(
       ctx.audit.some((e) => e.decision === 'revoked' && e.target === MUSE_SESSION_ID && e.targetMode === 'continue')
     ).toBe(true)
+  })
+
+  it('resolves and delegates to a maximum-length continuable session id (256-char accountId + 256-char sessionId) (#376 NIT 3)', async () => {
+    const accountId = `a${'1'.repeat(DISPATCH_TARGET_ID_MAX_CHARS - 1)}`
+    const sessionId = `s${'2'.repeat(DISPATCH_SESSION_ID_MAX_CHARS - 1)}`
+    const [sanitized] = sanitizeDispatchTargets([{ kind: 'session', platformId: 'meta-muse', accountId, sessionId }])
+    expect(sanitized).toEqual({ kind: 'session', platformId: 'meta-muse', accountId, sessionId })
+    const canonicalId = canonicalDispatchTargetId(sanitized!)
+    expect(canonicalId.length).toBe(DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS)
+    expect(canonicalId.length).toBeGreaterThan(512)
+    expect(resolveAllowedTarget(canonicalId, [sanitized!])).toEqual(sanitized)
+    expect(resolveAllowedTarget(`${canonicalId}x`, [sanitized!])).toBeUndefined()
+
+    const runTask = vi.fn(async (target: DispatchAgentTarget) => `ok:${canonicalDispatchTargetId(target).length}`)
+    const ctx = await startServer({ globalAllowlist: [sanitized!], runTask })
+    const res = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: canonicalId,
+      task: 'Max length id'
+    })
+    expect(res.isError).toBeUndefined()
+    expect(res.payload).toMatchObject({ status: 'completed', result: `ok:${DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS}` })
+    expect(runTask).toHaveBeenCalledTimes(1)
+
+    const tooLong = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: `${canonicalId}x`,
+      task: 'Over cap'
+    })
+    expect(tooLong.payload['error']).toBe('agent_not_allowed')
+    expect(runTask).toHaveBeenCalledTimes(1)
   })
 })

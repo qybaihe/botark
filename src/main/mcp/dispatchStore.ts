@@ -98,14 +98,20 @@ export function isValidDispatchTargetIdPart(raw: unknown, maxChars = DISPATCH_TA
   return true
 }
 
+/** Wildcard-shaped values are never valid conversation ids: every conversation is allowlisted individually. */
+const FORBIDDEN_SESSION_IDS: ReadonlySet<string> = new Set(['*', 'all'])
+
 /**
  * Strict validator for an allowlisted Meta Muse conversation id. Applies every target-id rule
- * (non-empty, bounded, no control chars / lone surrogates / `:` / `/` / `\` / prototype keys) and
- * additionally rejects any `..` traversal segment.
+ * (non-empty, bounded, no control chars / lone surrogates / `:` / `/` / `\` / prototype keys),
+ * rejects any `..` traversal segment, and rejects wildcard-shaped ids (`*`, `all`) so the
+ * "no wildcard" contract is explicit.
  */
 export function isValidDispatchSessionId(raw: unknown): raw is string {
   if (!isValidDispatchTargetIdPart(raw, DISPATCH_SESSION_ID_MAX_CHARS)) return false
-  return !raw.trim().includes('..')
+  const value = raw.trim()
+  if (value.includes('..')) return false
+  return !FORBIDDEN_SESSION_IDS.has(value.toLowerCase())
 }
 
 /**

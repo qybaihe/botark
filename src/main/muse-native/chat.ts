@@ -89,6 +89,13 @@ export type {
 /** Abort reason for a turn replaced by a newer send: stop locally, keep it running server-side. */
 export const MUSE_STREAM_SUPERSEDED = 'superseded'
 export const MUSE_STREAM_STOPPED = 'stopped'
+/**
+ * Thrown when a strict (`strictTurnHistory`) turn's `chat.stream` ACK omits `message_id`: without
+ * the ACKed user message id, history recovery cannot safely attribute rows to this turn, so the
+ * run is cancelled upstream and failed closed instead of risking a prior-history backfill (#376).
+ */
+export const MUSE_ACK_MISSING_MESSAGE_ID =
+  'Meta Muse did not return a message id for this delegated turn; the run was cancelled.'
 
 /**
  * Upper bound on post-reply inactivity while `activity_code` stays busy after
@@ -1086,6 +1093,13 @@ export async function streamChat(
     if (ack['ok'] === false || (!ackUserMessageId && !ackSession)) throw new Error('Muse did not acknowledge this send')
     if (sessionId && ackSession && ackSession !== sessionId) throw new Error('Muse acknowledged a different chat session')
     sessionId ||= ackSession
+    if (input.strictTurnHistory && !ackUserMessageId) {
+      // Fail closed (#376 security review): without the ACKed user message id, `recoverHistory`
+      // cannot prove which rows belong to this turn. Cancel the run upstream and abort before
+      // `started` is set so no events or `chat.history` rows are ever collected.
+      cancelUpstream(sessionId)
+      throw new Error(MUSE_ACK_MISSING_MESSAGE_ID)
+    }
     started = true
     input.onAck?.(sessionId || undefined)
     sharedTurnMatches = !earlyEvents.some(({ event, scoped }) => !scoped && event.name === 'message.user' && mine(event.payload))

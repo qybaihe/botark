@@ -28,6 +28,7 @@ import { probeAccountPlatformConnectivityDeduped } from '../platformConnectivity
 import { rebindGrokAccountWatch } from '../grok/grokWatchManager'
 import { rebindDotAccountNetwork } from '../dot/dotClient'
 import { cancelHarkWatch } from '../hark/harkClient'
+import { handleDispatchAccountPurged } from '../mcp/dispatchIpc'
 
 const managers = new Map<number, MuseSessionManager>()
 const windows = new Map<number, BrowserWindow>()
@@ -164,6 +165,9 @@ export function registerMuseIpc(): void {
   ipcMain.handle(MUSE_CHANNELS.signOut, async (event, accountId: unknown) => {
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     await managerFor(event).signOut(accountId)
+    // Strip every Dispatch target for this account (fresh bot + continuable conversations) so
+    // re-signing into the same slot never silently re-arms previously allowlisted targets (#376).
+    await handleDispatchAccountPurged(accountId)
   })
 
   ipcMain.handle(MUSE_CHANNELS.openLogin, async (event, request: unknown) => {
@@ -187,6 +191,8 @@ export function registerMuseIpc(): void {
   ipcMain.handle(MUSE_CHANNELS.cancelLogin, async (event, accountId: unknown) => {
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     await managerFor(event).cancelLogin(accountId)
+    // `cancelLogin` wipes the account partition just like `signOut`; drop its Dispatch targets too.
+    await handleDispatchAccountPurged(accountId)
   })
 
   ipcMain.handle(MUSE_CHANNELS.getQuota, async (event, accountId: unknown) => {

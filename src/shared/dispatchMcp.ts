@@ -22,6 +22,12 @@ export const DISPATCH_TARGET_ID_MAX_CHARS = 256
 export const DISPATCH_ROOM_ID_MAX_CHARS = 128
 /** Upper bound for an explicitly allowlisted Meta Muse conversation id (`sessionId`). */
 export const DISPATCH_SESSION_ID_MAX_CHARS = 256
+/**
+ * Maximum length of a canonical Dispatch target id (`session:meta-muse:<accountId>:<sessionId>`),
+ * derived from the sanitizer limits so target resolution never rejects a valid allowlisted id.
+ */
+export const DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS =
+  'session:meta-muse:'.length + DISPATCH_TARGET_ID_MAX_CHARS + 1 + DISPATCH_SESSION_ID_MAX_CHARS
 /** Upper bound on Meta Muse conversations listed per account in the Settings continuation picker. */
 export const DISPATCH_MUSE_SESSIONS_MAX_LIST = 100
 

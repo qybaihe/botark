@@ -426,6 +426,10 @@ describe('dispatchStore', () => {
     for (const bad of [
       '',
       '   ',
+      '*',
+      ' * ',
+      'all',
+      'ALL',
       '..',
       'a..b',
       '../x',
@@ -453,6 +457,9 @@ describe('dispatchStore', () => {
         { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_b' },
         // A fresh bot target for the same account is a distinct target, never merged or widened.
         { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
+        // Wildcard-shaped ids are rejected (NIT 4: no wildcard contract is explicit).
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: '*' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'all' },
         // Wrong platform / missing platform / unexpected agentId / malformed ids all fail closed.
         { kind: 'session', platformId: 'grok', accountId: 'muse_1', sessionId: 'sess_c' },
         { kind: 'session', platformId: 'qwen', accountId: 'qwen_1', sessionId: 'sess_c' },

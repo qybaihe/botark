@@ -5,6 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js'
 import {
   canonicalDispatchTargetId,
+  DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS,
   dispatchBotPlatform,
   isDispatchRoomTarget,
   isDispatchSessionTarget,
@@ -414,7 +415,7 @@ export function resolveAllowedTarget(
 ): DispatchAgentTarget | undefined {
   if (typeof rawAgentId !== 'string') return undefined
   const input = rawAgentId.trim()
-  if (!input || input.length > 512) return undefined
+  if (!input || input.length > DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS) return undefined
   for (const target of allowlist) {
     if (canonicalDispatchTargetId(target) === input) {
       return { ...target }

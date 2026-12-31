@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import { MUSE_STREAM_SUPERSEDED, MuseChatChannel, streamChat } from './chat'
+import { MUSE_ACK_MISSING_MESSAGE_ID, MUSE_STREAM_SUPERSEDED, MuseChatChannel, streamChat } from './chat'
 import { historyAssistants, historyAssistantsAfterTurn, isMuseApprovalActivity, parseHistoryTranscript, parseMediaParts, parseRichWidgets } from './chatExtractors'
 import { MuseGatewayError, type MuseNativeGateway, type SubscriptionHandle } from './gateway'
 
@@ -1512,5 +1512,55 @@ describe('Muse short-reply truncation and session lifecycle (#255)', () => {
       turnStartedAtMs: 1_800_000_100_000
     })
     expect(legacy.map((r) => r.id)).toContain('old_future')
+  })
+
+  it('historyAssistantsAfterTurn strictPostTurn NEVER falls back to timestamps when ackUserMessageId is absent (BLOCKER 1)', () => {
+    const raw = {
+      events: [
+        { event: 'message.user', message_id: 'old_u1', occurred_at_ms: 1_800_000_098_000, payload: { display_text: 'old q' } },
+        { event: 'message.assistant', message_id: 'recent_prior', occurred_at_ms: 1_800_000_099_000, payload: { display_text: 'CANARY 1s before' } },
+        { event: 'message.assistant', message_id: 'future_prior', occurred_at_ms: 1_900_000_000_000, payload: { display_text: 'CANARY future' } },
+        { event: 'message.assistant', message_id: 'live_seen', payload: { display_text: 'live bubble' } }
+      ]
+    }
+    for (const ackUserMessageId of [undefined, '', '   ']) {
+      const strict = historyAssistantsAfterTurn(raw, {
+        ...(ackUserMessageId !== undefined ? { ackUserMessageId } : {}),
+        knownAssistantIds: new Set(['live_seen']),
+        turnStartedAtMs: 1_800_000_100_000,
+        strictPostTurn: true
+      })
+      expect(strict.map((r) => r.id)).toEqual(['live_seen'])
+    }
+    // Default (interactive) mode without ackUserMessageId keeps its 15s timestamp-cutoff fallback.
+    const legacy = historyAssistantsAfterTurn(raw, {
+      knownAssistantIds: new Set(['live_seen']),
+      turnStartedAtMs: 1_800_000_100_000
+    })
+    expect(legacy.map((r) => r.id)).toEqual(expect.arrayContaining(['recent_prior', 'future_prior', 'live_seen']))
+  })
+
+  it.each([
+    ['flat ACK', { session_id: 'sess_1' }],
+    ['wrapped ACK', { ok: true, result: { session_id: 'sess_1' } }]
+  ])('streamChat strictTurnHistory cancels upstream and fails closed on a %s without message_id (BLOCKER 1)', async (_label, ackPayload) => {
+    const fake = new FakeGateway()
+    const channel = new MuseChatChannel(fake as unknown as MuseNativeGateway)
+    const subscribe = fake.subscribe.bind(fake)
+    vi.spyOn(fake, 'subscribe').mockImplementation(async (method, params, onEvent, signal, onDispatched) => {
+      if (method !== 'chat.stream') return subscribe(method, params, onEvent, signal, onDispatched)
+      onDispatched?.()
+      return { ack: Promise.resolve(ackPayload), done: Promise.resolve(), cancel: () => undefined }
+    })
+    try {
+      const turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+        text: 'continue', nodeId: 'dev', sessionId: 'sess_1', strictTurnHistory: true
+      }, vi.fn(), { settleMs: 5, timeoutMs: 2_000 })
+      await expect(turn).rejects.toThrow(MUSE_ACK_MISSING_MESSAGE_ID)
+      expect(fake.requests).toEqual([{ method: 'chat.cancel', params: { session_id: 'sess_1' } }])
+      expect(fake.historyCalls).toBe(0)
+    } finally {
+      channel.stop()
+    }
   })
 })

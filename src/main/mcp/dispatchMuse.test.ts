@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MuseChatChannel } from '../muse-native/chat'
+import { MUSE_ACK_MISSING_MESSAGE_ID, MuseChatChannel } from '../muse-native/chat'
 import type { MuseNativeGateway, SubscriptionHandle } from '../muse-native/gateway'
 import {
   listDispatchMuseSessions,
@@ -45,6 +45,8 @@ class FakeMuseGateway extends EventEmitter {
   streamAckErrorBySession = new Map<string, Error>()
   /** Override the `chat.stream` ACK `session_id` for a session (simulates an upstream session mismatch). */
   streamAckSessionOverride = new Map<string, string>()
+  /** Override the whole `chat.stream` ACK payload (e.g. flat/wrapped ACKs that omit `message_id`). */
+  streamAckPayload?: (params: Record<string, unknown>, index: number) => Record<string, unknown>
   /** Override the `chat.history` response (defaults to an empty event list). */
   chatHistoryPayload: unknown = { ok: true, result: { events: [] } }
   /** Override the `sessions.list` response. */
@@ -116,7 +118,11 @@ class FakeMuseGateway extends EventEmitter {
       return {
         ack: ackError
           ? Promise.reject(ackError)
-          : Promise.resolve({ session_id: ackSession, message_id: `usr_${index}` }),
+          : Promise.resolve(
+              this.streamAckPayload
+                ? this.streamAckPayload(params, index)
+                : { session_id: ackSession, message_id: `usr_${index}` }
+            ),
         done: new Promise<void>(() => undefined),
         cancel: () => {
           record.cancelled = true
@@ -914,6 +920,87 @@ describe('runDelegatedMuseSessionTask continuable-session isolation & safety (#3
       refusing.channel.stop()
       refusing.gateway.dispose()
     }
+  })
+
+  it.each([
+    ['flat ACK { session_id }', (params: Record<string, unknown>) => ({ session_id: params['session_id'] })],
+    [
+      'wrapped ACK { ok: true, result: { session_id } }',
+      (params: Record<string, unknown>) => ({ ok: true, result: { session_id: params['session_id'] } })
+    ]
+  ])(
+    'BLOCKER 1: fails closed and cancels upstream when a continued-session %s omits message_id (zero history canary)',
+    async (_label, makeAck) => {
+      vi.useFakeTimers()
+      const { gateway, channel, deps } = makeHarness()
+      const CANARY = 'CANARY_ACK_NO_MSGID_4b2e'
+      gateway.streamAckPayload = makeAck
+      gateway.chatHistoryPayload = {
+        ok: true,
+        result: {
+          events: [
+            { event: 'message.user', message_id: 'old_u1', occurred_at_ms: Date.now() - 2_000, payload: { display_text: 'old q' } },
+            { event: 'message.assistant', message_id: 'old_a1', occurred_at_ms: Date.now() - 1_000, payload: { display_text: `${CANARY} recent` } },
+            { event: 'message.assistant', message_id: 'old_a2', occurred_at_ms: Date.now() + 120_000, payload: { display_text: `${CANARY} future` } }
+          ]
+        }
+      }
+      try {
+        const err = await runDelegatedMuseSessionTask(
+          'muse_acc_1',
+          'sess_cont_1',
+          'Continue the plan',
+          new AbortController().signal,
+          deps
+        ).then((value) => ({ ok: true as const, value }), (e: unknown) => ({ ok: false as const, error: e as Error }))
+
+        expect(err.ok).toBe(false)
+        if (!err.ok) expect(err.error.message).toBe(MUSE_ACK_MISSING_MESSAGE_ID)
+        expect(JSON.stringify(err)).not.toContain(CANARY)
+        // The orphaned upstream run is cancelled for that exact session, and chat.history is never read.
+        expect(gateway.callsTo('chat.cancel')).toEqual([
+          { method: 'chat.cancel', params: { session_id: 'sess_cont_1' } }
+        ])
+        expect(gateway.callsTo('chat.history')).toHaveLength(0)
+        expect(gateway.callsTo('session.start')).toHaveLength(0)
+        expect(gateway.callsTo('egress.approval.decide')).toHaveLength(0)
+        // The single-flight slot is released after the failure.
+        const retry = runDelegatedMuseSessionTask(
+          'muse_acc_1',
+          'sess_cont_1',
+          'Retry',
+          new AbortController().signal,
+          deps
+        )
+        const retryErr = await retry.then(() => undefined, (e: unknown) => e as Error)
+        expect(retryErr?.message).toBe(MUSE_ACK_MISSING_MESSAGE_ID)
+      } finally {
+        channel.stop()
+        gateway.dispose()
+      }
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
+  it('BLOCKER 1: fresh-mode delegation also fails closed and cancels upstream when the ACK omits message_id', async () => {
+    vi.useFakeTimers()
+    const { gateway, channel, deps } = makeHarness()
+    gateway.streamAckPayload = (params) => ({ session_id: params['session_id'] })
+    try {
+      const err = await runDelegatedMuseTask('muse_acc_1', 'Hi', new AbortController().signal, deps).then(
+        () => undefined,
+        (e: unknown) => e as Error
+      )
+      expect(err?.message).toBe(MUSE_ACK_MISSING_MESSAGE_ID)
+      expect(gateway.callsTo('chat.cancel')).toEqual([
+        { method: 'chat.cancel', params: { session_id: 'muse_fresh_1' } }
+      ])
+      expect(gateway.callsTo('chat.history')).toHaveLength(0)
+    } finally {
+      channel.stop()
+      gateway.dispose()
+    }
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('cancels the continued session upstream when the caller aborts mid-turn (token revocation / stop_run)', async () => {
