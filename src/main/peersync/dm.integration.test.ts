@@ -1,10 +1,10 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
-import type { PeerSyncStateView } from '@shared/peerSync'
+import type { PeerInbound, PeerSyncStateView } from '@shared/peerSync'
 import { decodeInvite } from './invite'
 import { inviteIdFromNonce } from './keys'
 import { PeerSyncIdentity, type IdentitySecretBox } from './identity'
@@ -20,11 +20,54 @@ import { HandshakeAdmission, InviteStrikes } from './strike'
 
 const dirs: string[] = []
 const running: PeerSyncService[] = []
+const stateLogs: StateLog[] = []
+/** Safety net for a hung link; event-driven waits resolve on the matching `onState` push. */
+const STATE_WAIT_TIMEOUT_MS = 15_000
 
 afterEach(async () => {
+  for (const log of stateLogs.splice(0)) log.dispose()
   await Promise.all(running.splice(0).map((service) => service.stop().catch(() => undefined)))
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
+
+class StateLog {
+  readonly entries: PeerSyncStateView[] = []
+  private readonly listeners = new Set<{ check: () => void; cancel: () => void }>()
+
+  readonly record = (state: PeerSyncStateView): void => {
+    this.entries.push(state)
+    for (const listener of [...this.listeners]) listener.check()
+  }
+
+  waitFor(predicate: (state: PeerSyncStateView) => boolean, timeoutMs = STATE_WAIT_TIMEOUT_MS): Promise<PeerSyncStateView> {
+    const current = this.entries.at(-1)
+    if (current && predicate(current)) return Promise.resolve(current)
+    return new Promise((resolve, reject) => {
+      const listener = {
+        check: () => {
+          const state = this.entries.at(-1)
+          if (!state || !predicate(state)) return
+          listener.cancel()
+          resolve(state)
+        },
+        cancel: () => {
+          clearTimeout(timer)
+          this.listeners.delete(listener)
+        }
+      }
+      const timer = setTimeout(() => {
+        listener.cancel()
+        reject(new Error('timed out waiting for peer sync state'))
+      }, timeoutMs)
+      timer.unref?.()
+      this.listeners.add(listener)
+    })
+  }
+
+  dispose(): void {
+    for (const listener of [...this.listeners]) listener.cancel()
+  }
+}
 
 function memoryBox(): IdentitySecretBox {
   return {
@@ -43,17 +86,26 @@ function directory(): string {
   return dir
 }
 
-async function boot(name: string, port = 0, bufferedAmount?: () => number): Promise<{
+interface BootOptions {
+  bufferedAmount?: () => number
+  flushDelayMs?: number
+  allowTestFrames?: boolean
+  onInbound?: (message: PeerInbound) => void
+}
+
+async function boot(name: string, port = 0, extra?: BootOptions): Promise<{
   service: PeerSyncService
   identity: PeerSyncIdentity
   dir: string
   states: PeerSyncStateView[]
+  waitForState: StateLog['waitFor']
 }> {
   const dir = directory()
   const identity = PeerSyncIdentity.open(dir, memoryBox())
-  const states: PeerSyncStateView[] = []
+  const log = new StateLog()
+  stateLogs.push(log)
   const service = new PeerSyncService({
-    onState: (state) => states.push(state),
+    onState: log.record,
     directory: dir,
     identity,
     bindHosts: ['127.0.0.1'],
@@ -61,11 +113,14 @@ async function boot(name: string, port = 0, bufferedAmount?: () => number): Prom
     port,
     allowLoopback: true,
     resolveHost: async (host) => (host === 'a.local' || host === 'b.local' ? ['127.0.0.1'] : ['8.8.8.8']),
-    bufferedAmount
+    bufferedAmount: extra?.bufferedAmount,
+    flushDelayMs: extra?.flushDelayMs,
+    allowTestFrames: extra?.allowTestFrames,
+    onInbound: extra?.onInbound
   })
   running.push(service)
   await service.start()
-  return { service, identity, dir, states }
+  return { service, identity, dir, states: log.entries, waitForState: log.waitFor.bind(log) }
 }
 
 async function connect(port: number): Promise<WebSocket> {
@@ -341,7 +396,7 @@ describe('direct human DM', () => {
 
   it('never sends a cancelled DM after restart and reconnect', async () => {
     let blocked = false
-    const alice = await boot('a.local', 0, () => blocked ? OUTBOX_BUFFER_CAP + 1 : 0)
+    const alice = await boot('a.local', 0, { bufferedAmount: () => (blocked ? OUTBOX_BUFFER_CAP + 1 : 0) })
     const bob = await boot('b.local')
     await bob.service.pair(alice.service.rotateInvite().inviteToken!)
     const a = alice.identity.peerId
@@ -376,8 +431,12 @@ describe('direct human DM', () => {
 
   it('frees a full queue once the peer acks, and says so without another action', async () => {
     let blocked = false
-    const alice = await boot('a.local', 0, () => blocked ? OUTBOX_BUFFER_CAP + 1 : 0)
-    const bob = await boot('b.local')
+    // `pump` sends one DM per ack, so flush on the next tick instead of serializing 32 x 50 ms debounces.
+    const alice = await boot('a.local', 0, {
+      bufferedAmount: () => (blocked ? OUTBOX_BUFFER_CAP + 1 : 0),
+      flushDelayMs: 0
+    })
+    const bob = await boot('b.local', 0, { flushDelayMs: 0 })
     await bob.service.pair(alice.service.rotateInvite().inviteToken!)
     const a = alice.identity.peerId
     const b = bob.identity.peerId
@@ -386,20 +445,122 @@ describe('direct human DM', () => {
     await onceAccepted(alice.service, b)
     await onceAccepted(bob.service, a)
     blocked = true
-    for (let i = 0; i < 32; i++) alice.service.send(b, `queued ${i}`)
+    const sent = Array.from({ length: 32 }, (_, i) => alice.service.send(b, `queued ${i}`).id)
     expect(alice.service.getState().peers[0]?.dmOutbox?.remaining).toBe(0)
     expect(() => alice.service.send(b, 'overflow')).toThrow(/outbox is full/)
     expect(alice.service.getState().transcripts[b]).toHaveLength(32)
     alice.states.length = 0
     blocked = false
-    await waitFor(() => alice.states.at(-1)?.peers[0]?.dmOutbox?.remaining === 32)
-    expect(alice.states.at(-1)?.peers[0]?.dmOutbox?.pending).toEqual([])
+    const published = await alice.waitForState((state) => state.peers[0]?.dmOutbox?.remaining === 32)
+    expect(published.peers[0]?.dmOutbox?.pending).toEqual([])
     expect(bob.service.getState().transcripts[a]?.map((message) => message.body)).toEqual(Array.from({ length: 32 }, (_, i) => `queued ${i}`))
+    const seen = JSON.parse(readFileSync(join(bob.dir, 'seen.json'), 'utf8')) as { peers: Record<string, string[]> }
+    expect(sent.every((id) => seen.peers[a]?.includes(id) === true)).toBe(true)
+  })
+
+  it('frees one slot per ack across out-of-order, duplicate, and unknown acks', async () => {
+    let blocked = false
+    const alice = await boot('a.local', 0, {
+      bufferedAmount: () => (blocked ? OUTBOX_BUFFER_CAP + 1 : 0),
+      flushDelayMs: 0
+    })
+    const bob = await boot('b.local', 0, { allowTestFrames: true, flushDelayMs: 0 })
+    await bob.service.pair(alice.service.rotateInvite().inviteToken!)
+    const a = alice.identity.peerId
+    const b = bob.identity.peerId
+    alice.service.accept(b)
+    bob.service.accept(a)
+    await onceAccepted(alice.service, b)
+    await onceAccepted(bob.service, a)
+    blocked = true
+    const ids = ['first', 'second', 'third'].map((body) => alice.service.send(b, body).id)
+    expect(alice.service.getState().peers[0]?.dmOutbox?.remaining).toBe(29)
+    alice.states.length = 0
+
+    bob.service.sendTestFrame(a, { v: 1, type: 'ack', id: 'missing-id' })
+    bob.service.sendTestFrame(a, { v: 1, type: 'ack', id: ids[1]! })
+    const afterSecond = await alice.waitForState((state) => state.peers[0]?.dmOutbox?.remaining === 30)
+    expect(afterSecond.peers[0]?.dmOutbox?.pending.map((item) => item.id)).toEqual([ids[0], ids[2]])
+
+    bob.service.sendTestFrame(a, { v: 1, type: 'ack', id: ids[1]! })
+    bob.service.sendTestFrame(a, { v: 1, type: 'ack', id: ids[0]! })
+    bob.service.sendTestFrame(a, { v: 1, type: 'ack', id: ids[2]! })
+    const drained = await alice.waitForState((state) => state.peers[0]?.dmOutbox?.remaining === 32)
+    expect(drained.peers[0]?.dmOutbox?.pending).toEqual([])
+    expect(alice.service.getState().peers[0]?.dmOutbox?.remaining).toBe(32)
+  })
+
+  it('resends an unacked DM ahead of later queued DMs after the peer drops the link', async () => {
+    let blocked = false
+    const alice = await boot('a.local', 0, {
+      bufferedAmount: () => (blocked ? OUTBOX_BUFFER_CAP + 1 : 0),
+      flushDelayMs: 0,
+      allowTestFrames: true
+    })
+    // Hold Bob's inbound flush so `first` stays in memory only, then restore the pre-crash disk snapshot.
+    const bob = await boot('b.local', 0, { flushDelayMs: 60_000 })
+    await bob.service.pair(alice.service.rotateInvite().inviteToken!)
+    const a = alice.identity.peerId
+    const b = bob.identity.peerId
+    alice.service.accept(b)
+    bob.service.accept(a)
+    await onceAccepted(alice.service, b)
+    await onceAccepted(bob.service, a)
+    const bobPort = bob.service.getState().port!
+    const crashDir = directory()
+    cpSync(bob.dir, crashDir, { recursive: true })
+
+    const first = alice.service.send(b, 'first')
+    await waitFor(() => bob.service.getState().transcripts[a]?.some((message) => message.id === first.id) === true)
+    blocked = true
+    const second = alice.service.send(b, 'second')
+    // Drop Bob's socket without a clean shutdown flush so `first` is never acked.
+    const bobLinks = (bob.service as unknown as { links: Map<string, { socket: WebSocket }> }).links
+    bobLinks.get(a)!.socket.terminate()
+    await waitFor(() => alice.service.getState().peers[0]?.connected === false)
+    await bob.service.stop()
+
+    const inbound: string[] = []
+    const bob2Log = new StateLog()
+    stateLogs.push(bob2Log)
+    const bob2 = new PeerSyncService({
+      onState: bob2Log.record,
+      directory: crashDir,
+      identity: bob.identity,
+      bindHosts: ['127.0.0.1'],
+      advertiseHosts: ['b.local'],
+      port: bobPort,
+      allowLoopback: true,
+      resolveHost: async () => ['127.0.0.1'],
+      flushDelayMs: 0,
+      onInbound: (message) => inbound.push(message.id)
+    })
+    running.push(bob2)
+    expect(bob2.getState().transcripts[a] ?? []).toEqual([])
+    blocked = false
+    await startRetry(bob2)
+    await bob2Log.waitFor((state) => (state.transcripts[a]?.length ?? 0) === 2)
+    expect(inbound).toEqual([first.id, second.id])
+    expect(bob2.getState().transcripts[a]?.map((message) => message.id)).toEqual([first.id, second.id])
+    const drained = await alice.waitForState((state) => state.peers[0]?.dmOutbox?.remaining === 32)
+    expect(drained.peers[0]?.dmOutbox?.pending).toEqual([])
+
+    // A replay of an already durable id is deduped by SeenWindow yet still re-acked.
+    const aliceFiles = (alice.service as unknown as { files: PeerFiles }).files
+    const ackSpy = vi.spyOn(aliceFiles, 'acknowledge')
+    try {
+      alice.service.sendTestFrame(b, { v: 1, type: 'dm', id: first.id, from: a, body: 'first' })
+      await waitFor(() => ackSpy.mock.calls.some(([peerId, id]) => peerId === b && id === first.id))
+    } finally {
+      ackSpy.mockRestore()
+    }
+    expect(inbound).toEqual([first.id, second.id])
+    expect(bob2.getState().transcripts[a]?.map((message) => message.id)).toEqual([first.id, second.id])
   })
 
   it('pauses the outbox while bufferedAmount is over the cap', async () => {
     let blocked = false
-    const alice = await boot('a.local', 0, () => (blocked ? OUTBOX_BUFFER_CAP + 1 : 0))
+    const alice = await boot('a.local', 0, { bufferedAmount: () => (blocked ? OUTBOX_BUFFER_CAP + 1 : 0) })
     const bob = await boot('b.local')
     await bob.service.pair(alice.service.rotateInvite().inviteToken!)
     const bobPeer = alice.service.getState().peers[0]!

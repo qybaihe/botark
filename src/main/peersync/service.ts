@@ -1241,7 +1241,10 @@ export class PeerSyncService {
     ws.on('message', (data, isBinary) => this.onMessage(link, data, isBinary))
     ws.on('close', () => {
       if (this.links.get(open.peerId)?.socket === ws) {
+        this.clearBackpressure(open.peerId)
         this.links.delete(open.peerId)
+        this.files.clearInflight(open.peerId)
+        this.closeLink(link)
         this.scheduleRedial(open.peerId)
       }
       this.publish()
