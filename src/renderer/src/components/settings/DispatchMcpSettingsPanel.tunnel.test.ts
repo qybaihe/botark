@@ -579,7 +579,12 @@ describe('DispatchMcpSettingsPanel named tunnel & Cloudflare Access UI (#245)', 
     expect(exposeBtn!.textContent).toContain('Expose via public Cloudflare tunnel')
 
     // Dismissing the legacy notice persists via IPC without changing tunnel mode.
-    await click(findButton(notice!, 'Dismiss') ?? allNodes(notice!).find((n) => n.nodeName === 'BUTTON')!)
+    const dismissNotice = allNodes(notice!).find(
+      (n) => n.nodeName === 'BUTTON' && n.attributes['aria-label'] === 'Dismiss'
+    )
+    expect(dismissNotice).toBeDefined()
+    expect(dismissNotice!.attributes['title']).toBe('Dismiss')
+    await click(dismissNotice!)
     expect(requests).toContainEqual({ op: 'dismissLegacyTunnelNotice' })
     expect(requests.some((r) => r.op === 'setTunnelMode')).toBe(false)
     expect(allNodes(container).some((n) => n.attributes['data-legacy-tunnel-notice'] === 'true')).toBe(false)

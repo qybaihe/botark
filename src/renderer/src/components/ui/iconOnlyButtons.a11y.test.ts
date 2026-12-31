@@ -13,6 +13,7 @@ import { MarkdownText } from '@/components/chat/MarkdownText'
 import { MediaPreview } from '@/components/chat/MediaPreview'
 import { OutboxQueueCard } from '@/components/outbox/OutboxPanel'
 import { PeerInviteCard } from '@/components/peers/PeerInviteCard'
+import { DispatchMcpSettingsPanel } from '@/components/settings/DispatchMcpSettingsPanel'
 import { SCOPED_EN, translate } from '@/lib/i18n'
 import { ZH } from '@/lib/i18n.zh'
 import { usePrefsStore, type Locale } from '@/store/prefsStore'
@@ -117,6 +118,12 @@ const SURFACES: ReadonlyArray<{
     render: () => renderToStaticMarkup(createElement(JumpToLatest, { unseen: 0, onClick: () => {} })),
     expectedEnLabels: ['Jump to latest'],
     ssrLocaleReactive: false
+  },
+  {
+    name: 'Dispatch MCP settings refresh & copy actions',
+    render: () => renderToStaticMarkup(createElement(DispatchMcpSettingsPanel)),
+    expectedEnLabels: ['Refresh', 'Copy'],
+    ssrLocaleReactive: false
   }
 ]
 
@@ -142,6 +149,7 @@ const ICON_ONLY_LABEL_KEYS = [
   'Delete',
   'Delete follow-up',
   'Delete group and move its bots to the default group',
+  'Delete mini app {name}',
   'Dismiss',
   'Download',
   'Downloading…',
@@ -176,6 +184,7 @@ const ICON_ONLY_LABEL_KEYS = [
   'Sending…',
   'Sign out',
   'Stop',
+  'Toggle token visibility',
   'Unpin',
   'Zoom In',
   'Zoom out',

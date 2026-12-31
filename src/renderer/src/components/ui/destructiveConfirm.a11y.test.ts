@@ -3,12 +3,19 @@ import { act, createElement, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CredentialEntryView, CredentialVaultStateView } from '@shared/credentialVault'
+import {
+  DEFAULT_DISPATCH_CATEGORY_POLICIES,
+  type DispatchMcpRequest,
+  type DispatchMcpStateView
+} from '@shared/dispatchMcp'
+import type { MiniAppView } from '@shared/miniApps'
 import type { MobileSyncStateView } from '@shared/mobileSync'
 import { MobileSyncSettingsPanel } from '@/components/mobile-sync/MobileSyncSettingsPanel'
 import { GoalsSection } from '@/components/muse/GoalsSection'
 import { PeersSection } from '@/components/muse/PeersSection'
 import { GrokAutomationsSection, GrokMemoriesAndSkillsSection } from '@/components/grok/GrokInfoSections'
 import { CredentialVaultSettingsPanel } from '@/components/settings/CredentialVaultSettingsPanel'
+import { DispatchMcpSettingsPanel } from '@/components/settings/DispatchMcpSettingsPanel'
 import { translate } from '@/lib/i18n'
 import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { usePrefsStore } from '@/store/prefsStore'
@@ -302,6 +309,99 @@ describe('two-step armed confirm on converted destructive icon buttons', () => {
       destructiveCalls: () => removed.length
     })
     expect(removed).toHaveLength(1)
+  })
+
+  it('DispatchMcpSettingsPanel requires a second click before deleting a mini app', async () => {
+    const miniApp: MiniAppView = {
+      id: 'word-count',
+      name: 'Word Counter',
+      description: 'Counts words in text',
+      code: 'function run(input) { return { count: input.text.split(/\\s+/).length }; }',
+      inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+      outputSchema: { type: 'object', properties: { count: { type: 'integer' } }, required: ['count'] },
+      permissions: [],
+      digest: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      status: 'approved',
+      authorTokenId: 'tok_claude',
+      authorTokenLabel: 'Claude Desktop',
+      createdAtMs: 1_800_000_000_000,
+      updatedAtMs: 1_800_000_000_000,
+      callCount: 7
+    }
+    const view: DispatchMcpStateView = {
+      config: {
+        allowedTargets: [],
+        confirmEachTask: true,
+        categoryPolicies: { ...DEFAULT_DISPATCH_CATEGORY_POLICIES },
+        hasToken: false,
+        tokens: []
+      },
+      runtime: { running: false },
+      miniApps: [miniApp]
+    }
+    const ops: DispatchMcpRequest[] = []
+    const request = vi.fn(async (req: DispatchMcpRequest) => {
+      ops.push(req)
+      return view
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+
+    await mount(createElement(DispatchMcpSettingsPanel))
+    expect(container.textContent).toContain('Word Counter')
+
+    await expectTwoStepConfirm({
+      container,
+      triggerLabel: 'Delete mini app Word Counter',
+      confirmLabel: 'Confirm delete',
+      destructiveCalls: () => ops.filter((op) => op.op === 'deleteMiniApp').length
+    })
+    expect(request).toHaveBeenCalledWith({ op: 'deleteMiniApp', appId: 'word-count' })
+  })
+
+  it('DispatchMcpSettingsPanel renders a localized visible confirm label in zh when mini-app delete is armed', async () => {
+    usePrefsStore.setState({ locale: 'zh' })
+    const miniApp: MiniAppView = {
+      id: 'zh-app',
+      name: 'Word Counter',
+      description: '',
+      code: 'function run() { return {}; }',
+      inputSchema: { type: 'object' },
+      outputSchema: { type: 'object' },
+      permissions: [],
+      digest: 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+      status: 'pending',
+      authorTokenId: 'tok_claude',
+      authorTokenLabel: 'Claude Desktop',
+      createdAtMs: 1_800_000_000_000,
+      updatedAtMs: 1_800_000_000_000,
+      callCount: 0
+    }
+    const view: DispatchMcpStateView = {
+      config: {
+        allowedTargets: [],
+        confirmEachTask: true,
+        categoryPolicies: { ...DEFAULT_DISPATCH_CATEGORY_POLICIES },
+        hasToken: false,
+        tokens: []
+      },
+      runtime: { running: false },
+      miniApps: [miniApp]
+    }
+    const ops: DispatchMcpRequest[] = []
+    const request = vi.fn(async (req: DispatchMcpRequest) => {
+      ops.push(req)
+      return view
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+
+    await mount(createElement(DispatchMcpSettingsPanel))
+    const zhTriggerLabel = translate('zh', 'Delete mini app {name}', { name: 'Word Counter' })
+    const trigger = findButtonByLabel(container, zhTriggerLabel)
+    expect(trigger).toBeDefined()
+    expect(trigger!.attributes['title']).toBe(zhTriggerLabel)
+    await fire(trigger!, 'click')
+    expect(ops.filter((op) => op.op === 'deleteMiniApp')).toEqual([])
+    expect(findButtonByText(container, translate('zh', 'Confirm delete'))).toBeDefined()
   })
 
   it('renders a localized visible confirm label in zh when armed', async () => {

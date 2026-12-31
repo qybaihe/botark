@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, ChevronDown, Code2, Copy, Eye, Globe, KeyRound, Lock, Plus, Power, RefreshCw, RotateCw, ScrollText, ShieldCheck, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, Code2, Copy, Eye, EyeOff, Globe, KeyRound, Lock, Plus, Power, RefreshCw, RotateCw, ScrollText, ShieldCheck, Trash2, X } from 'lucide-react'
 import {
   canonicalDispatchTargetId,
   DEFAULT_DISPATCH_CATEGORY_POLICIES,
@@ -21,6 +21,7 @@ import {
 import { PLATFORMS } from '@adapters/platforms'
 import { escapeMiniAppDisplayText, type MiniAppStatus, type MiniAppView } from '@shared/miniApps'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/SegmentedControl'
 import { StatusBadge } from '@/components/ui/Status'
 import { getBridge } from '@/lib/bridge'
@@ -148,6 +149,7 @@ export function DispatchMcpSettingsPanel() {
   const [scopeOverride, setScopeOverride] = useState<Set<string> | null>(null)
   const [miniAppScopeOverride, setMiniAppScopeOverride] = useState<Set<string> | null>(null)
   const [expandedMiniAppId, setExpandedMiniAppId] = useState<string | null>(null)
+  const [confirmDeleteMiniAppId, setConfirmDeleteMiniAppId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [loadingAgents, setLoadingAgents] = useState(false)
   const [showToken, setShowToken] = useState(false)
@@ -651,9 +653,9 @@ export function DispatchMcpSettingsPanel() {
               </p>
             )}
           </div>
-          <Button size="sm" variant="ghost" disabled={loadingAgents} onClick={() => void refreshAgents()}>
-            <RefreshCw className={loadingAgents ? 'animate-spin' : undefined} />{tr('Refresh')}
-          </Button>
+          <IconButton label={tr('Refresh')} disabled={loadingAgents} onClick={() => void refreshAgents()}>
+            <RefreshCw className={loadingAgents ? 'animate-spin' : undefined} />
+          </IconButton>
         </div>
 
         {options.length === 0 ? (
@@ -798,9 +800,9 @@ export function DispatchMcpSettingsPanel() {
               </p>
             </div>
           </div>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void refreshMiniApps()}>
-            <RefreshCw />{tr('Refresh')}
-          </Button>
+          <IconButton label={tr('Refresh')} disabled={busy} onClick={() => void refreshMiniApps()}>
+            <RefreshCw />
+          </IconButton>
         </div>
 
         {miniApps.length === 0 ? (
@@ -889,17 +891,30 @@ export function DispatchMcpSettingsPanel() {
                           {tr('Re-approve')}
                         </Button>
                       )}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        aria-label={tr('Delete mini app {name}', { name: app.name })}
-                        onClick={() => void runOp({ op: 'deleteMiniApp', appId: app.id })}
-                        className="text-status-error hover:bg-status-error/8"
-                      >
-                        <Trash2 className="size-3.5" />
-                        {tr('Delete')}
-                      </Button>
+                      {confirmDeleteMiniAppId === app.id ? (
+                        <Button
+                          size="sm"
+                          variant="danger-confirm"
+                          disabled={busy}
+                          onBlur={() => setConfirmDeleteMiniAppId(null)}
+                          onClick={() => {
+                            setConfirmDeleteMiniAppId(null)
+                            void runOp({ op: 'deleteMiniApp', appId: app.id })
+                          }}
+                        >
+                          <Trash2 className="size-3.5" aria-hidden />
+                          {tr('Confirm delete')}
+                        </Button>
+                      ) : (
+                        <IconButton
+                          tone="danger"
+                          label={tr('Delete mini app {name}', { name: escapeMiniAppDisplayText(app.name) })}
+                          disabled={busy}
+                          onClick={() => setConfirmDeleteMiniAppId(app.id)}
+                        >
+                          <Trash2 />
+                        </IconButton>
+                      )}
                     </div>
                   </div>
                   {expanded && (
@@ -963,15 +978,13 @@ export function DispatchMcpSettingsPanel() {
             <span>
               {tr('Public Cloudflare quick tunnels are now opt-in. The connector now starts on 127.0.0.1 only — choose Expose via public Cloudflare tunnel if you still need a public URL.')}
             </span>
-            <Button
-              size="sm"
-              variant="ghost"
+            <IconButton
+              label={tr('Dismiss')}
               disabled={busy}
-              aria-label={tr('Dismiss')}
               onClick={() => void runOp({ op: 'dismissLegacyTunnelNotice' })}
             >
-              <X className="size-3.5" />
-            </Button>
+              <X />
+            </IconButton>
           </div>
         )}
 
@@ -1114,15 +1127,14 @@ export function DispatchMcpSettingsPanel() {
                   </code>
                 )}
               </div>
-              <Button
-                size="sm"
-                variant="ghost"
+              <IconButton
                 data-tailscale-refresh="true"
+                label={tr('Refresh')}
                 disabled={busy}
                 onClick={() => void runOp({ op: 'refreshTailscaleStatus' })}
               >
-                <RefreshCw />{tr('Refresh')}
-              </Button>
+                <RefreshCw />
+              </IconButton>
             </div>
 
             <p className="text-[11.5px] text-ink-muted">
@@ -1147,15 +1159,13 @@ export function DispatchMcpSettingsPanel() {
                     aria-label={tr('Tailnet MCP URL')}
                     className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 font-mono text-[12px] text-ink"
                   />
-                  <Button
-                    size="sm"
-                    variant="secondary"
+                  <IconButton
                     data-tailscale-copy-url="true"
+                    label={copied === 'tailscale-url' ? tr('Copied') : tr('Copy')}
                     onClick={() => copyText(displayMcpUrl, 'tailscale-url')}
                   >
-                    {copied === 'tailscale-url' ? <Check /> : <Copy />}
-                    {copied === 'tailscale-url' ? tr('Copied') : tr('Copy')}
-                  </Button>
+                    {copied === 'tailscale-url' ? <Check className="text-status-online" /> : <Copy />}
+                  </IconButton>
                 </div>
               </div>
             )}
@@ -1331,14 +1341,13 @@ export function DispatchMcpSettingsPanel() {
                 placeholder={tr('Enable the connector to generate a URL')}
                 className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-main px-3 font-mono text-[12px] text-ink"
               />
-              <Button
-                size="sm"
-                variant="secondary"
+              <IconButton
+                label={copied === 'url' ? tr('Copied') : tr('Copy')}
                 disabled={!displayMcpUrl}
                 onClick={() => displayMcpUrl && copyText(displayMcpUrl, 'url')}
               >
-                {copied === 'url' ? <Check /> : <Copy />}{copied === 'url' ? tr('Copied') : tr('Copy')}
-              </Button>
+                {copied === 'url' ? <Check className="text-status-online" /> : <Copy />}
+              </IconButton>
             </div>
             {!running && displayMcpUrl && (
               <p className="mt-1 text-[11.5px] text-ink-muted">
@@ -1361,12 +1370,20 @@ export function DispatchMcpSettingsPanel() {
               />
               {token ? (
                 <>
-                  <Button size="sm" variant="ghost" onClick={() => setShowToken((v) => !v)} aria-label={tr('Toggle token visibility')}>
-                    <Eye />
-                  </Button>
-                  <Button size="sm" variant="secondary" onClick={() => copyText(token, 'token')}>
-                    {copied === 'token' ? <Check /> : <Copy />}{copied === 'token' ? tr('Copied') : tr('Copy')}
-                  </Button>
+                  <IconButton
+                    label={tr('Toggle token visibility')}
+                    active={showToken}
+                    aria-pressed={showToken}
+                    onClick={() => setShowToken((v) => !v)}
+                  >
+                    {showToken ? <EyeOff /> : <Eye />}
+                  </IconButton>
+                  <IconButton
+                    label={copied === 'token' ? tr('Copied') : tr('Copy')}
+                    onClick={() => copyText(token, 'token')}
+                  >
+                    {copied === 'token' ? <Check className="text-status-online" /> : <Copy />}
+                  </IconButton>
                 </>
               ) : state?.config.hasToken ? (
                 <Button size="sm" variant="secondary" disabled={busy} onClick={() => void runOp({ op: 'revealToken' })}>
@@ -1400,13 +1417,15 @@ export function DispatchMcpSettingsPanel() {
                     {tr('Copy “{label}” now — it will not be shown again', { label: issuedToken.label })}
                   </span>
                   <div className="flex items-center gap-1">
-                    <Button size="sm" variant="secondary" onClick={() => copyText(issuedToken.token, 'issued-token')}>
-                      {copied === 'issued-token' ? <Check /> : <Copy />}
-                      {copied === 'issued-token' ? tr('Copied') : tr('Copy')}
-                    </Button>
-                    <Button size="sm" variant="ghost" aria-label={tr('Dismiss')} onClick={() => setIssuedToken(undefined)}>
+                    <IconButton
+                      label={copied === 'issued-token' ? tr('Copied') : tr('Copy')}
+                      onClick={() => copyText(issuedToken.token, 'issued-token')}
+                    >
+                      {copied === 'issued-token' ? <Check className="text-status-online" /> : <Copy />}
+                    </IconButton>
+                    <IconButton label={tr('Dismiss')} onClick={() => setIssuedToken(undefined)}>
                       <X />
-                    </Button>
+                    </IconButton>
                   </div>
                 </div>
                 <code className="mt-2 block break-all rounded-lg bg-main px-2.5 py-1.5 font-mono text-[12px] text-ink select-all">
@@ -1550,9 +1569,9 @@ export function DispatchMcpSettingsPanel() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runOp({ op: 'listAuditLog' })}>
-              <RefreshCw />{tr('Refresh')}
-            </Button>
+            <IconButton label={tr('Refresh')} disabled={busy} onClick={() => void runOp({ op: 'listAuditLog' })}>
+              <RefreshCw />
+            </IconButton>
             <Button size="sm" variant="ghost" disabled={busy || auditLog.length === 0} onClick={() => void runOp({ op: 'clearAuditLog' })}>
               {tr('Clear')}
             </Button>
@@ -1621,10 +1640,12 @@ export function DispatchMcpSettingsPanel() {
         <div className="mt-4 rounded-xl bg-main p-3.5 ring-1 ring-line/60">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[12px] font-medium text-ink">{tr('Suggested Dot instruction')}</span>
-            <Button size="sm" variant="ghost" onClick={() => copyText(DISPATCH_DOT_INSTRUCTION, 'instruction')}>
-              {copied === 'instruction' ? <Check /> : <Copy />}
-              {copied === 'instruction' ? tr('Copied') : tr('Copy')}
-            </Button>
+            <IconButton
+              label={copied === 'instruction' ? tr('Copied') : tr('Copy')}
+              onClick={() => copyText(DISPATCH_DOT_INSTRUCTION, 'instruction')}
+            >
+              {copied === 'instruction' ? <Check className="text-status-online" /> : <Copy />}
+            </IconButton>
           </div>
           <p className="mt-1.5 font-mono text-[12px] leading-relaxed text-ink-secondary">{DISPATCH_DOT_INSTRUCTION}</p>
         </div>
