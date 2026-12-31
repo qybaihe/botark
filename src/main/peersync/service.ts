@@ -453,6 +453,7 @@ export class PeerSyncService {
     } finally {
       for (const link of this.links.values()) this.closeLink(link)
       this.links.clear()
+      this.files.clearInflight()
       this.pendingAcks.length = 0
       this.pendingRoomAcks.length = 0
       if (this.wss) {
@@ -1238,15 +1239,24 @@ export class PeerSyncService {
     this.files.setCaps(open.peerId, open.caps)
     this.rooms.resync(open.peerId)
     this.maybeSendRelayHint(link)
-    ws.on('message', (data, isBinary) => this.onMessage(link, data, isBinary))
-    ws.on('close', () => {
+    const onLinkLost = () => {
       if (this.links.get(open.peerId)?.socket === ws) {
         this.clearBackpressure(open.peerId)
         this.links.delete(open.peerId)
         this.files.clearInflight(open.peerId)
         this.closeLink(link)
         this.scheduleRedial(open.peerId)
+        this.publish()
       }
+    }
+    ws.on('message', (data, isBinary) => this.onMessage(link, data, isBinary))
+    // After FrameQueue detaches, a frame/socket error would otherwise throw out of EventEmitter.
+    ws.on('error', () => {
+      onLinkLost()
+      terminateQuietly(ws)
+    })
+    ws.on('close', () => {
+      onLinkLost()
       this.publish()
     })
     for (const frame of trailingFrames) {
