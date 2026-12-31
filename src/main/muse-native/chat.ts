@@ -273,6 +273,13 @@ export interface StreamChatInput {
    * to fail closed; interactive callers omit it and keep waiting for the Decision Inbox.
    */
   onApprovalPending?: () => void
+  /**
+   * When `false`, a session-lifecycle rejection on `chat.stream` is rethrown instead of retrying
+   * once as a fresh draft without `session_id`. Defaults to `true` (interactive behavior).
+   */
+  allowSessionFallback?: boolean
+  /** Forwarded to `historyAssistantsAfterTurn` as `strictPostTurn` (continuable-session isolation). */
+  strictTurnHistory?: boolean
 }
 
 /** Build chat.stream `items` from text + optional attachment items. */
@@ -970,7 +977,8 @@ export async function streamChat(
     applyHistoryRows(historyAssistantsAfterTurn(hist, {
       ackUserMessageId,
       knownAssistantIds: new Set(order),
-      turnStartedAtMs
+      turnStartedAtMs,
+      ...(input.strictTurnHistory ? { strictPostTurn: true } : {})
     }))
   }
 
@@ -1055,7 +1063,14 @@ export async function streamChat(
     try {
       sent = await openSend(params)
     } catch (error) {
-      if (!input.sessionId || !isMuseSessionLifecycleError(error) || signal.aborted) throw error
+      if (
+        !input.sessionId ||
+        input.allowSessionFallback === false ||
+        !isMuseSessionLifecycleError(error) ||
+        signal.aborted
+      ) {
+        throw error
+      }
       // Rejected before ACK, so the user turn was not accepted: safe to retry
       // once as a fresh draft and adopt the newly allocated session_id (#255).
       earlyEvents.length = 0

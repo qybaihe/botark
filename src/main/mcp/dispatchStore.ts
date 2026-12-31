@@ -3,6 +3,7 @@ import { app } from 'electron'
 import {
   canonicalDispatchTargetId,
   DISPATCH_ROOM_ID_MAX_CHARS,
+  DISPATCH_SESSION_ID_MAX_CHARS,
   DISPATCH_TARGET_ID_MAX_CHARS,
   isDispatchDelegatableBotPlatform,
   type DispatchAgentTarget,
@@ -98,12 +99,24 @@ export function isValidDispatchTargetIdPart(raw: unknown, maxChars = DISPATCH_TA
 }
 
 /**
+ * Strict validator for an allowlisted Meta Muse conversation id. Applies every target-id rule
+ * (non-empty, bounded, no control chars / lone surrogates / `:` / `/` / `\` / prototype keys) and
+ * additionally rejects any `..` traversal segment.
+ */
+export function isValidDispatchSessionId(raw: unknown): raw is string {
+  if (!isValidDispatchTargetIdPart(raw, DISPATCH_SESSION_ID_MAX_CHARS)) return false
+  return !raw.trim().includes('..')
+}
+
+/**
  * Normalize untrusted or persisted allowlist entries into canonical targets (fail closed):
  * - Legacy Grok entries `{ accountId, agentId }` (or `{ kind: 'bot', platformId: 'grok', ... }`)
  *   are preserved as `{ accountId, agentId }` so existing configs round-trip unchanged.
  * - Stateless API bots persist `{ kind: 'bot', platformId, accountId }`; an unexpected `agentId`
  *   on those platforms drops the entry rather than silently widening scope to the whole account.
  * - Rooms persist `{ kind: 'room', roomId }`.
+ * - Continuable Meta Muse conversations persist `{ kind: 'session', platformId: 'meta-muse', accountId, sessionId }`;
+ *   they are never derived from `bot` targets or synthesized on upgrade.
  * - Unknown `kind` values and non-delegatable platforms (e.g. `fo`) are dropped.
  */
 export function sanitizeDispatchTargets(raw: unknown): DispatchAgentTarget[] {
@@ -119,6 +132,14 @@ export function sanitizeDispatchTargets(raw: unknown): DispatchAgentTarget[] {
       const roomId = typeof rec['roomId'] === 'string' ? rec['roomId'].trim() : ''
       if (!isValidDispatchTargetIdPart(roomId, DISPATCH_ROOM_ID_MAX_CHARS)) continue
       target = { kind: 'room', roomId }
+    } else if (kind === 'session') {
+      if (rec['platformId'] !== 'meta-muse') continue
+      const accountId = typeof rec['accountId'] === 'string' ? rec['accountId'].trim() : ''
+      const sessionId = typeof rec['sessionId'] === 'string' ? rec['sessionId'].trim() : ''
+      if (!isValidDispatchTargetIdPart(accountId) || !isValidDispatchSessionId(sessionId)) continue
+      const agentId = rec['agentId']
+      if (agentId !== undefined && (typeof agentId !== 'string' || agentId.trim() !== '')) continue
+      target = { kind: 'session', platformId: 'meta-muse', accountId, sessionId }
     } else if (kind === undefined || kind === 'bot') {
       const rawPlatform = rec['platformId']
       const platform = rawPlatform === undefined ? 'grok' : rawPlatform

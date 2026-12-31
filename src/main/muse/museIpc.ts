@@ -90,6 +90,14 @@ export function getSharedMuseNativeClient(accountId: string): MuseNativeClient |
   return undefined
 }
 
+/** True while the desktop Muse session manager has an interactive turn in flight on `sessionId`. */
+export function isSharedMuseSessionBusy(accountId: string, sessionId: string): boolean {
+  for (const manager of managers.values()) {
+    if (manager.hasActiveTurnOnSession(accountId, sessionId)) return true
+  }
+  return false
+}
+
 function managerFor(event: IpcMainInvokeEvent): MuseSessionManager {
   assertMainFrameSender(event)
   const manager = managers.get(event.sender.id)

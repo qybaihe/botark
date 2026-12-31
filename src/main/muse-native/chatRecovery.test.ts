@@ -1454,4 +1454,63 @@ describe('Muse short-reply truncation and session lifecycle (#255)', () => {
       vi.useRealTimers()
     }
   })
+
+  it('never retries as a fresh draft when allowSessionFallback is false (#376 continuable sessions)', async () => {
+    const fake = new FakeGateway()
+    const channel = new MuseChatChannel(fake as unknown as MuseNativeGateway)
+    const streamParams: Array<Record<string, unknown>> = []
+    const subscribe = fake.subscribe.bind(fake)
+    vi.spyOn(fake, 'subscribe').mockImplementation(async (method, params, onEvent, signal, onDispatched) => {
+      if (method !== 'chat.stream') return subscribe(method, params, onEvent, signal, onDispatched)
+      streamParams.push({ ...params })
+      onDispatched?.()
+      const err = new MuseGatewayError(
+        'chat.stream: HTTP 404 {"ok":false,"error":{"code":"session_not_found","message":"invalid session origin or lifecycle"}}',
+        'http',
+        404
+      )
+      const ack = Promise.reject(err)
+      const done = Promise.reject(err)
+      ack.catch(() => undefined)
+      done.catch(() => undefined)
+      return { ack, done, cancel: () => undefined }
+    })
+    try {
+      const turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+        text: 'continue', nodeId: 'dev', sessionId: 'deleted_sess', allowSessionFallback: false
+      }, vi.fn(), { settleMs: 5, timeoutMs: 2_000 })
+      await expect(turn).rejects.toThrow(/invalid session origin or lifecycle/)
+      expect(streamParams).toHaveLength(1)
+      expect(streamParams[0]).toMatchObject({ session_id: 'deleted_sess' })
+    } finally {
+      channel.stop()
+    }
+  })
+
+  it('historyAssistantsAfterTurn strictPostTurn drops earlier bubbles when the ACKed user message is not in history (#376)', () => {
+    const raw = {
+      events: [
+        { event: 'message.user', message_id: 'old_u1', occurred_at_ms: 1_800_000_000_000, payload: { display_text: 'old q' } },
+        { event: 'message.assistant', message_id: 'old_future', occurred_at_ms: 1_900_000_000_000, payload: { display_text: 'CANARY future' } },
+        { event: 'message.assistant', message_id: 'old_undated', payload: { display_text: 'CANARY undated' } },
+        { event: 'message.assistant', message_id: 'live_seen', payload: { display_text: 'live bubble' } },
+        { event: 'message.assistant', message_id: 'parented', user_message_id: 'usr_now', payload: { display_text: 'parented reply' } }
+      ]
+    }
+    const strict = historyAssistantsAfterTurn(raw, {
+      ackUserMessageId: 'usr_now',
+      knownAssistantIds: new Set(['live_seen']),
+      turnStartedAtMs: 1_800_000_100_000,
+      strictPostTurn: true
+    })
+    expect(strict.map((r) => r.id).sort()).toEqual(['live_seen', 'parented'])
+
+    // Default (interactive) behavior is unchanged: the future-dated row still passes the timestamp cutoff.
+    const legacy = historyAssistantsAfterTurn(raw, {
+      ackUserMessageId: 'usr_now',
+      knownAssistantIds: new Set(['live_seen']),
+      turnStartedAtMs: 1_800_000_100_000
+    })
+    expect(legacy.map((r) => r.id)).toContain('old_future')
+  })
 })

@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => mocks.userDataDir }
 }))
 
-import { loadDispatchMcpConfig, sanitizeDispatchTargets, saveDispatchMcpConfig } from './dispatchStore'
+import { isValidDispatchSessionId, loadDispatchMcpConfig, sanitizeDispatchTargets, saveDispatchMcpConfig } from './dispatchStore'
 
 describe('dispatchStore', () => {
   let dir: string
@@ -386,6 +386,101 @@ describe('dispatchStore', () => {
       { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
       { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
       { kind: 'room', roomId: 'room_1' }
+    ])
+  })
+
+  it('loads a legacy config with fresh Meta Muse targets as zero continuable-session targets (#376)', async () => {
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(
+      join(dir, 'botark-dispatch-mcp.json'),
+      JSON.stringify({
+        allowedTargets: [
+          { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
+          { accountId: 'acc-1', agentId: 'agent-1' }
+        ],
+        tokens: [
+          {
+            id: 'tok_muse',
+            label: 'Muse scoped',
+            kind: 'named',
+            tokenSha256: hashDispatchToken('muse-scoped-token-123456'),
+            createdAtMs: 1000,
+            allowedTargets: [{ kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' }]
+          }
+        ]
+      }),
+      'utf8'
+    )
+    const cfg = loadDispatchMcpConfig()
+    expect(cfg.allowedTargets).toEqual([
+      { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
+      { accountId: 'acc-1', agentId: 'agent-1' }
+    ])
+    expect(cfg.tokens[0]!.allowedTargets).toEqual([{ kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' }])
+    expect(cfg.allowedTargets.some((t) => t.kind === 'session')).toBe(false)
+    expect(cfg.tokens.every((t) => t.allowedTargets.every((x) => x.kind !== 'session'))).toBe(true)
+  })
+
+  it('validates continuable Meta Muse session targets strictly and round-trips valid entries (#376)', () => {
+    expect(isValidDispatchSessionId('sess_ok-1')).toBe(true)
+    for (const bad of [
+      '',
+      '   ',
+      '..',
+      'a..b',
+      '../x',
+      'a/b',
+      'a\\b',
+      'a:b',
+      '__proto__',
+      'constructor',
+      'prototype',
+      'a\nb',
+      'a\u0000b',
+      'a\ud800b',
+      'x'.repeat(257),
+      42,
+      null
+    ]) {
+      expect(isValidDispatchSessionId(bad), `expected ${String(bad)} to be rejected`).toBe(false)
+    }
+
+    expect(
+      sanitizeDispatchTargets([
+        { kind: 'session', platformId: 'meta-muse', accountId: ' muse_1 ', sessionId: ' sess_a ' },
+        // Duplicate canonical id is deduplicated.
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_a' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_b' },
+        // A fresh bot target for the same account is a distinct target, never merged or widened.
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
+        // Wrong platform / missing platform / unexpected agentId / malformed ids all fail closed.
+        { kind: 'session', platformId: 'grok', accountId: 'muse_1', sessionId: 'sess_c' },
+        { kind: 'session', platformId: 'qwen', accountId: 'qwen_1', sessionId: 'sess_c' },
+        { kind: 'session', accountId: 'muse_1', sessionId: 'sess_c' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_c', agentId: 'x' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: '' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: '../escape' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'a/b' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: '__proto__' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'a\u0001b' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'x'.repeat(300) },
+        { kind: 'session', platformId: 'meta-muse', accountId: '__proto__', sessionId: 'sess_c' }
+      ])
+    ).toEqual([
+      { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_a' },
+      { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_b' },
+      { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' }
+    ])
+
+    saveDispatchMcpConfig({
+      allowedTargets: [
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_a' }
+      ]
+    })
+    expect(loadDispatchMcpConfig().allowedTargets).toEqual([
+      { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
+      { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_a' }
     ])
   })
 })

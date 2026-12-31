@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { canonicalDispatchTargetId, type DispatchAgentTarget } from '@shared/dispatchMcp'
+import { canonicalDispatchTargetId, isDispatchBotTarget, type DispatchAgentTarget } from '@shared/dispatchMcp'
 
 export type DispatchTaskStatus = 'running' | 'completed' | 'failed'
 
 export interface DispatchTaskRecord {
   taskId: string
-  /** Canonical allowlist target id (`acc:agent`, `bot:<platform>:<acc>`, or `room:<roomId>`). */
+  /** Canonical allowlist target id (`acc:agent`, `bot:<platform>:<acc>`, `room:<roomId>`, or `session:meta-muse:<acc>:<sid>`). */
   targetId: string
   accountId?: string
   agentId?: string
@@ -17,6 +17,8 @@ export interface DispatchTaskRecord {
   expiresAtMs: number
   result?: string
   error?: string
+  /** Machine-readable failure code (e.g. `session_busy`, `session_not_found`). */
+  errorCode?: string
 }
 
 export interface DispatchTaskView {
@@ -24,6 +26,7 @@ export interface DispatchTaskView {
   status: DispatchTaskStatus
   result?: string
   error?: string
+  error_code?: string
 }
 
 export const DISPATCH_TASK_TTL_MS = 60 * 60 * 1000
@@ -76,7 +79,7 @@ export class DispatchTaskRegistry {
     }
     const now = this.now()
     const accountId = target.kind === 'room' ? undefined : target.accountId
-    const agentId = target.kind === 'room' ? undefined : target.agentId
+    const agentId = isDispatchBotTarget(target) ? target.agentId : undefined
     const record: DispatchTaskRecord = {
       taskId,
       targetId: canonicalDispatchTargetId(target),
@@ -111,11 +114,12 @@ export class DispatchTaskRegistry {
     return entry
   }
 
-  fail(taskId: string, error: string): DispatchTaskRecord | undefined {
+  fail(taskId: string, error: string, errorCode?: string): DispatchTaskRecord | undefined {
     const entry = this.get(taskId)
     if (!entry) return undefined
     entry.status = 'failed'
     entry.error = error
+    if (errorCode) entry.errorCode = errorCode.slice(0, 80)
     entry.updatedAtMs = this.now()
     return entry
   }
@@ -127,7 +131,8 @@ export class DispatchTaskRegistry {
       task_id: entry.taskId,
       status: entry.status,
       ...(entry.result !== undefined ? { result: entry.result } : {}),
-      ...(entry.error !== undefined ? { error: entry.error } : {})
+      ...(entry.error !== undefined ? { error: entry.error } : {}),
+      ...(entry.errorCode !== undefined ? { error_code: entry.errorCode } : {})
     }
   }
 

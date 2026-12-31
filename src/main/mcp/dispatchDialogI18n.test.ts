@@ -108,7 +108,7 @@ const KEYS = {
   namedIntro:
     'This publishes a dedicated MCP connector at {0}/mcp through your own named Cloudflare Tunnel, reachable from the public internet, so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed BotArk targets (bots and rooms).\n\n',
   scopeBullets:
-    '• Only the bots and rooms you checked in Settings are reachable; each bot task runs in a fresh, isolated session.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n',
+    '• Only the targets you checked in Settings are reachable; bot tasks run in a fresh, isolated session unless you explicitly allowlisted a continuable Meta Muse conversation.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n',
   idleClosing:
     '• Closes automatically after {0} minutes of inactivity, when you click Stop, or when BotArk quits.',
   persistentClosing:
@@ -134,7 +134,7 @@ const ZH_NATIVE: Record<string, string> = {
   [KEYS.namedIntro]:
     '开启后将通过你自己的 Cloudflare 命名隧道在 {0}/mcp 发布可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {1} 个 BotArk 委派目标（智能体与群聊）。\n\n',
   [KEYS.scopeBullets]:
-    '• 仅允许访问你在设置中勾选的智能体与群聊，智能体任务都在全新独立会话中运行\n• 每个请求都必须携带随机 256 位 Bearer Token（本地仅存哈希）\n',
+    '• 仅允许访问你在设置中勾选的目标；除非你明确勾选了可续接的 Meta Muse 会话，否则智能体任务都在全新独立会话中运行\n• 每个请求都必须携带随机 256 位 Bearer Token（本地仅存哈希）\n',
   [KEYS.idleClosing]: '• 空闲 {0} 分钟后或点击停止、退出 BotArk 时自动关闭',
   [KEYS.persistentClosing]: '• 持续运行（无空闲自动关闭）；点击停止、切换为关闭、删除账号或退出应用时立即关闭',
   [KEYS.accessNote]: '\n• 已在源站启用 Cloudflare Access JWT 校验，绕过 Access 的直连请求将被拒绝（403）',
@@ -159,7 +159,7 @@ const ENGLISH_FALLBACK_MARKERS = [
   'Expose via public Cloudflare tunnel',
   'Enable the BotArk dispatch connector',
   'This publishes a dedicated MCP connector',
-  'Only the bots and rooms you checked in Settings',
+  'Only the targets you checked in Settings',
   'Every request requires a random 256-bit Bearer token',
   'Closes automatically after',
   'Runs persistently',

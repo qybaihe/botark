@@ -20,8 +20,19 @@ export const DISPATCH_DOT_INSTRUCTION =
 export const DISPATCH_TARGET_ID_MAX_CHARS = 256
 /** Upper bound for a local collaboration room id used as a Dispatch target. */
 export const DISPATCH_ROOM_ID_MAX_CHARS = 128
+/** Upper bound for an explicitly allowlisted Meta Muse conversation id (`sessionId`). */
+export const DISPATCH_SESSION_ID_MAX_CHARS = 256
+/** Upper bound on Meta Muse conversations listed per account in the Settings continuation picker. */
+export const DISPATCH_MUSE_SESSIONS_MAX_LIST = 100
 
-export type DispatchTargetKind = 'bot' | 'room'
+export type DispatchTargetKind = 'bot' | 'room' | 'session'
+
+/**
+ * How a delegated `delegate_task` reaches its target:
+ * - `fresh`: a brand-new isolated session / stateless completion per task (default for every bot target)
+ * - `continue`: appends only the new task text to one explicitly allowlisted existing Meta Muse conversation
+ */
+export type DispatchTargetMode = 'fresh' | 'continue'
 
 /**
  * Bot platforms eligible as direct Dispatch MCP delegation targets (#376).
@@ -30,7 +41,8 @@ export type DispatchTargetKind = 'bot' | 'room'
  * - `grok`: fresh `StartFreshGrokBotConversation` per delegated task
  * - `gemini` / `qwen` / `doubao`: stateless, history-free, tool-free `isolated*Complete`
  * - `meta-muse`: brand-new Muse `session.start` per delegated task (no prior session id,
- *   no BotArk/Muse history reads, Sentinel approvals fail closed)
+ *   no BotArk/Muse history reads, Sentinel approvals fail closed). Continuing an existing Muse
+ *   conversation requires a separate, explicitly picked `{ kind: 'session' }` target.
  */
 export const DISPATCH_DELEGATABLE_BOT_PLATFORMS = ['grok', 'gemini', 'qwen', 'doubao', 'meta-muse'] as const
 export type DispatchDelegatableBotPlatform = (typeof DISPATCH_DELEGATABLE_BOT_PLATFORMS)[number]
@@ -75,17 +87,34 @@ export interface DispatchRoomTarget {
 }
 
 /**
- * A single allowlisted delegation target. Legacy Grok-only configs persist `{ accountId, agentId }`
- * and keep working unchanged; non-Grok bots and rooms use explicit `kind`/`platformId` discriminants.
+ * Explicit per-conversation opt-in (#376 follow-up): lets authorized external agents append new
+ * tasks to one specific existing Meta Muse conversation. Never synthesized from a `bot` target
+ * or on upgrade — the user must pick each conversation individually in Settings.
  */
-export type DispatchAgentTarget = DispatchBotTarget | DispatchRoomTarget
+export interface DispatchMuseSessionTarget {
+  kind: 'session'
+  platformId: 'meta-muse'
+  accountId: string
+  sessionId: string
+}
+
+/**
+ * A single allowlisted delegation target. Legacy Grok-only configs persist `{ accountId, agentId }`
+ * and keep working unchanged; non-Grok bots, rooms, and continuable Muse conversations use explicit
+ * `kind`/`platformId` discriminants.
+ */
+export type DispatchAgentTarget = DispatchBotTarget | DispatchRoomTarget | DispatchMuseSessionTarget
 
 export function isDispatchRoomTarget(target: DispatchAgentTarget): target is DispatchRoomTarget {
   return target.kind === 'room'
 }
 
+export function isDispatchSessionTarget(target: DispatchAgentTarget): target is DispatchMuseSessionTarget {
+  return target.kind === 'session'
+}
+
 export function isDispatchBotTarget(target: DispatchAgentTarget): target is DispatchBotTarget {
-  return target.kind !== 'room'
+  return target.kind !== 'room' && target.kind !== 'session'
 }
 
 export function dispatchBotPlatform(target: DispatchBotTarget): DispatchDelegatableBotPlatform {
@@ -97,9 +126,13 @@ export function dispatchBotPlatform(target: DispatchBotTarget): DispatchDelegata
  * - Grok bot: `${accountId}:${agentId}` (unchanged legacy form)
  * - Account-scoped bot (`gemini`, `qwen`, `doubao`, `meta-muse`): `bot:${platformId}:${accountId}`
  * - Collaboration room: `room:${roomId}`
+ * - Continuable Meta Muse conversation: `session:meta-muse:${accountId}:${sessionId}`
  */
 export function canonicalDispatchTargetId(target: DispatchAgentTarget): string {
   if (isDispatchRoomTarget(target)) return `room:${target.roomId.trim()}`
+  if (isDispatchSessionTarget(target)) {
+    return `session:meta-muse:${target.accountId.trim()}:${target.sessionId.trim()}`
+  }
   const platform = dispatchBotPlatform(target)
   if (platform === 'grok') return `${target.accountId.trim()}:${(target.agentId ?? '').trim()}`
   return `bot:${platform}:${target.accountId.trim()}`
@@ -115,19 +148,33 @@ export interface DispatchGrokAgentOption {
   accountLabel: string
 }
 
-/** Allowlist-picker entry for any delegatable target (Grok bot, stateless API bot, Meta Muse account, or local room). */
+/**
+ * Allowlist-picker entry for any delegatable target (Grok bot, stateless API bot, Meta Muse account,
+ * continuable Meta Muse conversation, or local room).
+ */
 export interface DispatchTargetOption {
   /** Canonical MCP `agent_id` exposed by `list_agents`. */
   id: string
   kind: DispatchTargetKind
-  /** `'grok' | 'gemini' | 'qwen' | 'doubao' | 'meta-muse'` for bots; `'room'` for collaboration rooms. */
+  /** `'grok' | 'gemini' | 'qwen' | 'doubao' | 'meta-muse'` for bots/sessions; `'room'` for collaboration rooms. */
   platformId: string
   name: string
   description: string
   accountLabel: string
   target: DispatchAgentTarget
+  /** `'fresh'` for isolated bot targets; `'continue'` for explicitly allowlisted Muse conversations. */
+  mode?: DispatchTargetMode
+  /** Last-updated timestamp (ms) of a continuable Muse conversation, when known. */
+  sessionUpdatedAtMs?: number
   memberCount?: number
   roomMode?: 'manual' | 'auto'
+}
+
+/** Main-process-internal Meta Muse conversation row returned by `sessions.list` for the continuation picker. */
+export interface DispatchMuseSessionSnapshot {
+  sessionId: string
+  title: string
+  updatedAtMs?: number
 }
 
 export type DispatchOperationCategory = 'read' | 'send' | 'manage' | 'tools' | 'file' | 'credentials' | 'payment'
@@ -241,6 +288,8 @@ export interface DispatchAuditEntry {
   tool: string
   category: DispatchOperationCategory
   target?: string
+  /** Distinguishes fresh isolated delegations from continuable-conversation delegations. */
+  targetMode?: DispatchTargetMode
   /** Truncated and secret-redacted summary; raw tokens and full message bodies are never stored. */
   summary?: string
   decision: DispatchAuditDecision

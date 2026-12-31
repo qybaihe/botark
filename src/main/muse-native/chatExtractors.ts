@@ -1697,6 +1697,13 @@ export function historyAssistantsAfterTurn(
     ackUserMessageId?: string
     knownAssistantIds?: ReadonlySet<string>
     turnStartedAtMs: number
+    /**
+     * Fail-closed mode for continuable sessions (#376): when this turn's ACKed user message id is
+     * known but not yet visible in `chat.history`, never fall back to the timestamp cutoff (which
+     * could pull in earlier bubbles from a pre-existing conversation under clock skew or missing
+     * parent ids). Only bubbles observed live in this turn or parented to this turn are accepted.
+     */
+    strictPostTurn?: boolean
   }
 ): HistoryRow[] {
   const list = extractRawHistoryEvents(raw)
@@ -1731,6 +1738,12 @@ export function historyAssistantsAfterTurn(
       }
     }
     return afterRows
+  }
+
+  if (opts.strictPostTurn && ackId) {
+    return historyAssistants(list).filter(
+      (row) => Boolean(row.id) && (known.has(row.id) || row.parentId === ackId)
+    )
   }
 
   // Fallback when ackUserMessageId isn't echoed in history:

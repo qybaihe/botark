@@ -276,4 +276,49 @@ describe('dispatch scope derivation rules (#219 Phase 3)', () => {
     expect(isRunInScope({ kind: 'room', roomId: 'room-squad' }, roomScope, lookup)).toBe(true)
     expect(isRunInScope({ kind: 'room', roomId: 'room-squad' }, SCOPE_A, lookup)).toBe(false)
   })
+
+  it('isolates fresh Meta Muse targets from continuable-session targets on the same account (#376)', () => {
+    const freshScope: DispatchAgentTarget[] = [{ kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' }]
+    const sessionScope: DispatchAgentTarget[] = [
+      { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_a' }
+    ]
+
+    // Main-owned delegated runs match strictly by canonical target id.
+    const freshRun = {
+      kind: 'bot' as const,
+      platformId: 'meta-muse',
+      accountId: 'muse_1',
+      dispatchTargetId: 'bot:meta-muse:muse_1'
+    }
+    const continuedRun = {
+      kind: 'bot' as const,
+      platformId: 'meta-muse',
+      accountId: 'muse_1',
+      sessionId: 'sess_a',
+      dispatchTargetId: 'session:meta-muse:muse_1:sess_a'
+    }
+    expect(isRunInScope(freshRun, freshScope)).toBe(true)
+    expect(isRunInScope(freshRun, sessionScope)).toBe(false)
+    expect(isRunInScope(continuedRun, sessionScope)).toBe(true)
+    expect(isRunInScope(continuedRun, freshScope)).toBe(false)
+
+    // Renderer-reported interactive runs on a specific conversation match only that conversation.
+    const interactiveA = { kind: 'bot' as const, platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_a' }
+    const interactiveB = { kind: 'bot' as const, platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_b' }
+    const interactiveNoSession = { kind: 'bot' as const, platformId: 'meta-muse', accountId: 'muse_1' }
+    expect(isRunInScope(interactiveA, sessionScope)).toBe(true)
+    expect(isRunInScope(interactiveB, sessionScope)).toBe(false)
+    expect(isRunInScope(interactiveNoSession, sessionScope)).toBe(false)
+
+    // A continuable-session target never grants room visibility via a Muse member on the same account.
+    const museRoom = { roomId: 'room-m', members: [{ accountId: 'muse_1', platformId: 'meta-muse' }] }
+    expect(isRoomVisibleToScope(museRoom, sessionScope)).toBe(false)
+    expect(isRoomVisibleToScope(museRoom, freshScope)).toBe(true)
+
+    // `dispatchTargetId` is internal-only and never appears on the public view.
+    const registry = new ActiveRunsRegistry({ now: () => 10 })
+    const view = registry.upsert(botRun('dispatch:1', continuedRun))
+    expect(JSON.stringify(view)).not.toContain('session:meta-muse')
+    expect(registry.getRecord('dispatch:1')?.dispatchTargetId).toBe('session:meta-muse:muse_1:sess_a')
+  })
 })

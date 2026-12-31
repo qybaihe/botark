@@ -89,6 +89,11 @@ function isRecord(raw: unknown): raw is Record<string, unknown> {
 
 const VALID_DECISIONS = new Set(['allow', 'approved', 'denied', 'timeout', 'revoked', 'out_of_scope'])
 const VALID_OUTCOMES = new Set(['ok', 'error', 'pending'])
+const VALID_TARGET_MODES = new Set(['fresh', 'continue'])
+
+function sanitizeTargetMode(raw: unknown): DispatchAuditEntry['targetMode'] | undefined {
+  return typeof raw === 'string' && VALID_TARGET_MODES.has(raw) ? (raw as DispatchAuditEntry['targetMode']) : undefined
+}
 
 function sanitizeStoredEntry(raw: unknown): DispatchAuditEntry | undefined {
   if (!isRecord(raw)) return undefined
@@ -105,6 +110,7 @@ function sanitizeStoredEntry(raw: unknown): DispatchAuditEntry | undefined {
     ? (raw['outcome'] as DispatchAuditEntry['outcome'])
     : undefined
   if (!decision || !outcome) return undefined
+  const targetMode = sanitizeTargetMode(raw['targetMode'])
   return {
     id: raw['id'].slice(0, 80),
     timestampMs: raw['timestampMs'],
@@ -119,6 +125,7 @@ function sanitizeStoredEntry(raw: unknown): DispatchAuditEntry | undefined {
     ...(typeof raw['target'] === 'string' && raw['target']
       ? { target: redactDispatchSummary(raw['target'], 256) }
       : {}),
+    ...(targetMode ? { targetMode } : {}),
     ...(typeof raw['summary'] === 'string' && raw['summary']
       ? { summary: redactDispatchSummary(raw['summary']) }
       : {}),
@@ -179,6 +186,7 @@ export class DispatchAuditLog {
       tool: input.tool.slice(0, 80),
       category: input.category,
       ...(input.target ? { target: redactDispatchSummary(input.target, 256) } : {}),
+      ...(input.targetMode === 'fresh' || input.targetMode === 'continue' ? { targetMode: input.targetMode } : {}),
       ...(input.summary ? { summary: redactDispatchSummary(input.summary) } : {}),
       decision: input.decision,
       outcome: input.outcome,

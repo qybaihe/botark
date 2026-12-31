@@ -30,6 +30,24 @@ vi.mock('@main/qwen/qwenClient', () => ({ isolatedQwenComplete: qwenComplete }))
 vi.mock('@main/gemini/geminiStore', () => ({ listAccounts: () => [] }))
 vi.mock('@main/doubao/doubaoStore', () => ({ listAccounts: () => [] }))
 
+const museHarness = vi.hoisted(() => ({
+  busySessions: new Set<string>(),
+  sessionStarts: 0,
+  streams: [] as Array<{ sessionId?: string; items: unknown }>,
+  cancels: [] as string[],
+  approvalDecides: 0,
+  client: undefined as unknown
+}))
+vi.mock('@main/muse/accountProxy', () => ({
+  applyProxyToPartition: vi.fn(async () => undefined),
+  loadAccountProxyUrl: vi.fn(async () => null),
+  createProxyAgent: vi.fn(async () => undefined)
+}))
+vi.mock('@main/muse/museIpc', () => ({
+  getSharedMuseNativeClient: () => museHarness.client,
+  isSharedMuseSessionBusy: (_accountId: string, sessionId: string) => museHarness.busySessions.has(sessionId)
+}))
+
 import { adapterRegistry } from '@adapters/registry'
 import type { IncomingMessage, OutgoingMessage, PlatformAdapter, SendReceipt } from '@adapters/types'
 import {
@@ -338,5 +356,190 @@ describe('E2E: Dispatch MCP delegation to collaboration rooms and stateless API 
     await expect(inflightRoom).rejects.toThrow(/token_revoked|401/)
     // The room run was stopped and is no longer busy.
     await vi.waitFor(() => expect(useRooms.getState().speakers['room-squad']).toBeUndefined())
+  })
+
+  it('continues an explicitly allowlisted Meta Muse conversation end-to-end: task-only append, no history leak, session_busy, and mode audit (#376)', async () => {
+    const { EventEmitter } = await import('node:events')
+    const { MuseChatChannel } = await import('@main/muse-native/chat')
+    const CANARY = 'CANARY_E2E_PRIOR_HISTORY_9c1d'
+
+    class E2eMuseGateway extends EventEmitter {
+      private channelEmit?: (e: Record<string, unknown>) => void
+      isReady(): boolean {
+        return true
+      }
+      async connect(): Promise<void> {}
+      async subscribe(
+        method: string,
+        params: Record<string, unknown>,
+        onEvent: (e: Record<string, unknown>) => void
+      ): Promise<{ ack: Promise<unknown>; done: Promise<void>; cancel: () => void }> {
+        if (method === 'chat.subscribe') {
+          this.channelEmit = onEvent
+          return { ack: Promise.resolve({ ok: true }), done: new Promise<void>(() => undefined), cancel: () => undefined }
+        }
+        const sessionId = typeof params['session_id'] === 'string' ? params['session_id'] : undefined
+        museHarness.streams.push({ sessionId, items: params['items'] })
+        const userMessageId = `usr_${museHarness.streams.length}`
+        const botMessageId = `bot_${museHarness.streams.length}`
+        const ack = Promise.resolve({ session_id: sessionId, message_id: userMessageId })
+        void ack.then(() => {
+          setTimeout(() => {
+            onEvent({
+              type: 'event',
+              event: 'delta.message_done',
+              seq: 1,
+              payload: {
+                session_id: sessionId,
+                message_id: botMessageId,
+                user_message_id: userMessageId,
+                status: 'completed',
+                display_text: 'E2E continued reply: ship the beta on Friday.'
+              }
+            })
+            this.channelEmit?.({
+              type: 'event',
+              event: 'agent.status',
+              seq: 2,
+              payload: { session_id: sessionId, activity_code: 'online' }
+            })
+          }, 0)
+        })
+        return { ack, done: new Promise<void>(() => undefined), cancel: () => undefined }
+      }
+      async request(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+        if (method === 'sessions.list') {
+          return {
+            ok: true,
+            result: {
+              sessions: [
+                { id: 'sess_launch', title: 'Launch plan', updated_at_ms: 1_800_000_002_000 },
+                { id: 'sess_private', title: 'Private notes', updated_at_ms: 1_800_000_001_000 }
+              ]
+            }
+          }
+        }
+        if (method === 'chat.history') {
+          return {
+            ok: true,
+            result: {
+              events: [
+                { event: 'message.user', message_id: 'old_u1', occurred_at_ms: Date.now() - 60_000, payload: { display_text: 'old q' } },
+                { event: 'message.assistant', message_id: 'old_a1', occurred_at_ms: Date.now() + 120_000, payload: { display_text: CANARY } }
+              ]
+            }
+          }
+        }
+        if (method === 'session.start') {
+          museHarness.sessionStarts += 1
+          return { ok: true, result: { session_id: `muse_fresh_${museHarness.sessionStarts}` } }
+        }
+        if (method === 'chat.cancel') {
+          if (typeof params['session_id'] === 'string') museHarness.cancels.push(params['session_id'])
+          return { ok: true, result: {} }
+        }
+        if (method === 'egress.approval.decide') museHarness.approvalDecides += 1
+        return { ok: true, result: {} }
+      }
+    }
+
+    const gateway = new E2eMuseGateway()
+    const chat = new MuseChatChannel(gateway as never)
+    museHarness.client = { accountId: 'muse_1', nodeId: 'node_e2e', gateway, chat }
+    museHarness.busySessions.clear()
+    museHarness.sessionStarts = 0
+    museHarness.streams = []
+    museHarness.cancels = []
+    museHarness.approvalDecides = 0
+    electronHarness.getSession('persist:bothub-account-muse_1').cookies.items = [
+      { name: 'hatch_sess', value: 'signed-in', domain: 'muse.ai' } as never
+    ]
+    useBotStore.setState({
+      bots: [],
+      accounts: { muse_1: { id: 'muse_1', platformId: 'meta-muse', status: 'online', label: 'Muse Work' } as never }
+    })
+
+    try {
+      // Settings catalog offers both the fresh Muse target and each existing conversation individually.
+      const catalog = await ipc({ op: 'listAgents' })
+      const catalogIds = (catalog.agents ?? []).map((a) => a.id)
+      expect(catalogIds).toContain('bot:meta-muse:muse_1')
+      expect(catalogIds).toContain('session:meta-muse:muse_1:sess_launch')
+      expect(catalogIds).toContain('session:meta-muse:muse_1:sess_private')
+
+      await ipc({
+        op: 'setAllowlist',
+        targets: [
+          { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
+          { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_launch' }
+        ]
+      })
+      await ipc({ op: 'setCategoryPolicy', category: 'send', policy: 'allow' })
+      const issuedContinue = await ipc({
+        op: 'issueToken',
+        label: 'Continue only',
+        targets: [{ kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_launch' }]
+      })
+      const started = await ipc({ op: 'start' })
+      expect(started.runtime.running).toBe(true)
+      const client = await connectMcp(started.runtime.mcpUrl!, started.token!)
+      const continueClient = await connectMcp(started.runtime.mcpUrl!, issuedContinue.issuedToken!.token)
+      clients.push(client, continueClient)
+
+      // list_agents marks fresh vs continue and shows only the allowlisted conversation's title.
+      const listed = parseResult(await client.callTool({ name: 'list_agents', arguments: {} }))
+      const agents = listed['agents'] as Array<{ id: string; kind: string; mode?: string; name: string }>
+      expect(agents.find((a) => a.id === 'bot:meta-muse:muse_1')).toMatchObject({ kind: 'bot', mode: 'fresh' })
+      expect(agents.find((a) => a.id === 'session:meta-muse:muse_1:sess_launch')).toMatchObject({
+        kind: 'session',
+        mode: 'continue',
+        name: 'Launch plan'
+      })
+      expect(JSON.stringify(listed)).not.toContain('sess_private')
+
+      // Continue-scoped token cannot reach the fresh target for the same account.
+      const crossRes = await continueClient.callTool({
+        name: 'delegate_task',
+        arguments: { agent_id: 'bot:meta-muse:muse_1', task: 'Escalate' }
+      })
+      expect(crossRes.isError).toBe(true)
+      expect(parseResult(crossRes)['error']).toBe('agent_not_allowed')
+
+      // Busy conversation (user actively chatting in BotArk) is refused cleanly with zero sends.
+      museHarness.busySessions.add('sess_launch')
+      const busyRes = parseResult(
+        await continueClient.callTool({
+          name: 'delegate_task',
+          arguments: { agent_id: 'session:meta-muse:muse_1:sess_launch', task: 'While user is typing' }
+        })
+      )
+      expect(busyRes).toMatchObject({ status: 'failed', error_code: 'session_busy' })
+      expect(museHarness.streams).toHaveLength(0)
+      museHarness.busySessions.delete('sess_launch')
+
+      // Delegation appends only the new task text to that exact session and returns only the new reply.
+      const continued = parseResult(
+        await continueClient.callTool({
+          name: 'delegate_task',
+          arguments: { agent_id: 'session:meta-muse:muse_1:sess_launch', task: 'When do we ship?' }
+        })
+      )
+      expect(continued).toMatchObject({ status: 'completed', result: 'E2E continued reply: ship the beta on Friday.' })
+      expect(JSON.stringify(continued)).not.toContain(CANARY)
+      expect(museHarness.sessionStarts).toBe(0)
+      expect(museHarness.streams).toEqual([
+        { sessionId: 'sess_launch', items: [{ type: 'text', text: 'When do we ship?' }] }
+      ])
+      expect(museHarness.approvalDecides).toBe(0)
+
+      // Audit log distinguishes continue vs fresh and records session_busy.
+      const audit = (await ipc({ op: 'listAuditLog' })).auditLog ?? []
+      const continueEntries = audit.filter((e) => e.tool === 'delegate_task' && e.targetMode === 'continue')
+      expect(continueEntries.some((e) => e.outcome === 'ok')).toBe(true)
+      expect(continueEntries.some((e) => e.errorCategory === 'session_busy')).toBe(true)
+    } finally {
+      chat.stop()
+      museHarness.client = undefined
+    }
   })
 })
