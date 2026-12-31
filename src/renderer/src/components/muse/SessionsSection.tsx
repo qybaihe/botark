@@ -1,12 +1,15 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { Pencil, Pin, PinOff, Trash2, X } from "lucide-react"
 import type { MuseChatSessionView } from "@shared/ipc"
 import { EmptyLine, Section } from "@/components/info/Section"
 import { Button } from "@/components/ui/Button"
 import { TextInput } from "@/components/ui/Field"
+import { IconButton } from "@/components/ui/IconButton"
 import { RefreshButton } from "@/components/muse/RefreshButton"
 import { getBridge } from "@/lib/bridge"
 import { cn } from "@/lib/cn"
+import { t } from "@/lib/i18n"
 import { cleanSidebarError, isOnlineAccountStatus } from "@/lib/sidebarCompat"
 import { useBotStore } from "@/store/botStore"
 
@@ -213,11 +216,13 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
         <div className="mb-2 rounded-lg border border-line bg-surface p-2 text-[12px]">
           <div className="mb-1 flex items-center justify-between">
             <span className="font-medium text-ink-secondary">{desktopCopy("搜索结果 (", "Search results (")}{searchHits.length})</span>
-            <button
-              type="button"
+            <IconButton
+              size="sm"
+              label={t('Close')}
               onClick={() => setSearchHits(null)}
-              className="text-[11px] text-ink-muted hover:text-ink"
-            >{desktopCopy("关闭", "Close")}</button>
+            >
+              <X />
+            </IconButton>
           </div>
           {searchHits.length === 0 ? (
             <p className="text-ink-muted">{desktopCopy("无匹配聊天记录", "No matching chat messages")}</p>
@@ -300,7 +305,7 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
                     </p>
                   </div>
                 </div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
                   {bot && (
                     <Button
                       size="sm"
@@ -316,8 +321,9 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
                       {isActive ? desktopCopy("刷新历史", "Refresh History") : desktopCopy("打开对话", "Open conversation")}
                     </Button>
                   )}
-                  <Button
-                    size="sm"
+                  <IconButton
+                    label={item.pinned ? t('Unpin') : t('Pin')}
+                    active={item.pinned}
                     disabled={busyId === item.id}
                     onClick={() =>
                       void mutate(item.id, {
@@ -326,16 +332,18 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
                       })
                     }
                   >
-                    {item.pinned ? desktopCopy("取消置顶", "Unpin") : desktopCopy("置顶", "Pin")}
-                  </Button>
-                  <Button
-                    size="sm"
+                    {item.pinned ? <PinOff /> : <Pin />}
+                  </IconButton>
+                  <IconButton
+                    label={t('Rename')}
                     disabled={busyId === item.id}
                     onClick={() => {
                       setRenameId(item.id)
                       setRenameTitle(item.title)
                     }}
-                  >{desktopCopy("重命名", "Rename")}</Button>
+                  >
+                    <Pencil />
+                  </IconButton>
                   <Button
                     size="sm"
                     variant={confirmingArchive ? "primary" : undefined}
@@ -352,14 +360,25 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
                         ? desktopCopy("再点一次确认归档", "Click again to archive")
                         : desktopCopy("归档", "Archive")}
                   </Button>
-                  <Button
-                    size="sm"
-                    variant={confirmingDelete ? "danger-confirm" : "danger"}
-                    disabled={busyId === item.id}
-                    onClick={() => ask(item.id, "delete")}
-                  >
-                    {confirmingDelete ? desktopCopy("再点一次确认删除", "Click again to confirm deletion") : desktopCopy("删除", "Delete")}
-                  </Button>
+                  {confirmingDelete ? (
+                    <Button
+                      size="sm"
+                      variant="danger-confirm"
+                      disabled={busyId === item.id}
+                      onClick={() => ask(item.id, "delete")}
+                    >
+                      {desktopCopy("再点一次确认删除", "Click again to confirm deletion")}
+                    </Button>
+                  ) : (
+                    <IconButton
+                      tone="danger"
+                      label={t('Delete')}
+                      disabled={busyId === item.id}
+                      onClick={() => ask(item.id, "delete")}
+                    >
+                      <Trash2 />
+                    </IconButton>
+                  )}
                 </div>
               </li>
             )

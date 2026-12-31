@@ -530,15 +530,15 @@ describe('LiveRunsPanel & QuotaOverviewStrip rendering and interactions', () => 
     })
 
     const botRow = findByAttr(container, 'data-testid', 'live-run-bot:running')
-    await click(findButton(botRow, (n) => n.textContent === 'Stop'))
+    await click(findButton(botRow, (n) => (n.attributes['aria-label'] ?? '').startsWith('Stop ')))
     expect(cancelSpy).toHaveBeenCalledWith('running')
 
     const roomRow = findByAttr(container, 'data-testid', 'live-run-room:room-1')
-    await click(findButton(roomRow, (n) => n.textContent === 'Stop'))
+    await click(findButton(roomRow, (n) => (n.attributes['aria-label'] ?? '').startsWith('Stop ')))
     expect(useRooms.getState().speakers['room-1']).toBeUndefined()
 
     const failedRow = findByAttr(container, 'data-testid', 'live-run-bot:failed')
-    await click(findButton(failedRow, (n) => n.textContent === 'Retry'))
+    await click(findButton(failedRow, (n) => (n.attributes['aria-label'] ?? '').startsWith('Retry ')))
     expect(sent).toEqual(['Resend me'])
     expect(allNodes(container).some((n) => n.attributes['data-testid'] === 'live-run-bot:failed')).toBe(false)
 

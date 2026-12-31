@@ -24,6 +24,7 @@ import {
   ArkWorkspaceVaultSvg
 } from '@/components/ui/ArkGlyphs'
 import { PlatformGlyph } from '@/components/ui/PlatformGlyph'
+import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/cn'
 import { cleanSidebarError } from '@/lib/sidebarCompat'
 import { t } from '@/lib/i18n'
@@ -97,15 +98,14 @@ export function AntigravityAccountAndModelSection({ accountId }: { accountId: st
     <Section
       title={desktopCopy("Antigravity 模型与配额", "Antigravity Model & Quota")}
       action={
-        <button
-          type="button"
+        <IconButton
+          size="sm"
+          label={t('Refresh')}
           onClick={() => void refresh()}
           disabled={loading}
-          className="press-icon inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-hover hover:text-ink"
         >
-          <RefreshCw className={cn('size-3', loading && 'animate-spin')} />
-          {t('Refresh')}
-        </button>
+          <RefreshCw className={cn(loading && 'animate-spin')} />
+        </IconButton>
       }
     >
       {profile && (

@@ -1,6 +1,6 @@
 import { LEGACY_PROMPT_BACKUP_KEY, LEGACY_PROMPT_STORAGE_KEY, usePromptStore } from '@/store/promptStore'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { Download, FolderPlus, RefreshCw, ShieldAlert, Sparkles, Trash2 } from 'lucide-react'
+import { Download, FolderPlus, Pencil, RefreshCw, ShieldAlert, Sparkles, Trash2 } from 'lucide-react'
 import { listGrokAuthAccountIds } from '@adapters/grokbot/tokenStore'
 import { adapterRegistry } from '@adapters/registry'
 import { SecurityVaultCenter } from '@/components/info/SecurityVaultCard'
@@ -9,6 +9,7 @@ import { TraySettingsCard } from '@/components/settings/TraySettingsCard'
 import { SidebarSettingsCard } from '@/components/settings/SidebarSettingsCard'
 import { Button } from '@/components/ui/Button'
 import { SwitchPill } from '@/components/ui/Controls'
+import { IconButton } from '@/components/ui/IconButton'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
@@ -607,10 +608,9 @@ export function GeneralSettingsSection({
                     {tr('{count} bots', { count })}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="ghost"
+                <div className="flex items-center gap-1">
+                  <IconButton
+                    label={tr('Rename')}
                     onClick={() => {
                       cancelGroupRename.current = false
                       composingGroupRename.current = false
@@ -618,17 +618,16 @@ export function GeneralSettingsSection({
                       setEditingGroupName(g.name)
                     }}
                   >
-                    {tr('Rename')}
-                  </Button>
+                    <Pencil />
+                  </IconButton>
                   {groups.length > 1 && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
+                    <IconButton
+                      tone="danger"
+                      label={tr('Delete group and move its bots to the default group')}
                       onClick={() => removeGroup(g.id)}
-                      title={tr('Delete group and move its bots to the default group')}
                     >
-                      <Trash2 className="size-3.5 text-status-error" />
-                    </Button>
+                      <Trash2 />
+                    </IconButton>
                   )}
                 </div>
               </li>

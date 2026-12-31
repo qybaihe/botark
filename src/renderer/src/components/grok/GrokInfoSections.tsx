@@ -1,11 +1,13 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
+import { Pencil, Trash2 } from 'lucide-react'
 import type { GrokServiceId } from '@shared/ipc'
 import { asObj, str } from '@shared/parse'
 import { adapterRegistry } from '@adapters/registry'
 import { EmptyLine, Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
 import { TextInput } from '@/components/ui/Field'
+import { IconButton } from '@/components/ui/IconButton'
 import { RefreshButton } from '@/components/muse/RefreshButton'
 import { getBridge } from '@/lib/bridge'
 import { cleanSidebarError } from '@/lib/sidebarCompat'
@@ -521,12 +523,15 @@ function GrokAgentsAndRoomsInspector({
                       className="rounded px-1.5 py-0.5 text-[10.5px] text-ink-secondary hover:bg-hover hover:text-ink"
                     >{desktopCopy("独立栏", "Separate sidebar entry")}</button>
                     {agents.length > 1 && (
-                      <button
-                        type="button"
+                      <IconButton
+                        size="sm"
+                        tone="danger"
+                        label={t('Delete')}
                         disabled={busy}
                         onClick={() => void deleteAgent(a.id)}
-                        className="rounded px-1 text-[10.5px] text-ink-muted hover:text-status-error"
-                      >{desktopCopy("删除", "Delete")}</button>
+                      >
+                        <Trash2 />
+                      </IconButton>
                     )}
                   </div>
                 </li>
@@ -1119,7 +1124,7 @@ function GrokAutomationsInspector({
                   </span>
                 </div>
                 <p className="mt-0.5 text-[11px] text-ink-muted">{a.schedule}</p>
-                <div className="mt-2 flex gap-1.5">
+                <div className="mt-2 flex items-center gap-1.5">
                   <Button
                     size="sm"
                     variant="secondary"
@@ -1129,14 +1134,14 @@ function GrokAutomationsInspector({
                     {a.isEnabled ? desktopCopy("暂停", "Pause") : desktopCopy("启用", "Enable")}
                   </Button>
                   {!a.isRoutine && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
+                    <IconButton
+                      tone="danger"
+                      label={t('Delete')}
                       disabled={busyId === a.id}
                       onClick={() => void removeAutomation(a.id)}
                     >
-                      {t('Delete')}
-                    </Button>
+                      <Trash2 />
+                    </IconButton>
                   )}
                 </div>
               </li>
@@ -1348,25 +1353,26 @@ function GrokMemoriesAndSkillsInspector({
                       <p className="text-[11px] text-ink-secondary">{s.description}</p>
                     )}
                   </div>
-                  <div className="flex shrink-0 gap-1">
-                    <Button
-                      size="sm"
-                      variant="ghost"
+                  <div className="flex shrink-0 items-center gap-1">
+                    <IconButton
+                      label={t('Edit')}
                       disabled={busy}
                       onClick={() => {
                         setEditingSkill(s.name)
                         setNewSkillName(s.name)
                         setNewSkillContent(s.body)
                       }}
-                    >{desktopCopy("编辑", "Edit")}</Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
+                    >
+                      <Pencil />
+                    </IconButton>
+                    <IconButton
+                      tone="danger"
+                      label={t('Delete')}
                       disabled={busy}
                       onClick={() => void removeSkill(s.name)}
                     >
-                      {t('Delete')}
-                    </Button>
+                      <Trash2 />
+                    </IconButton>
                   </div>
                 </li>
               ))}
@@ -1978,9 +1984,13 @@ function GrokFilesInspector({
                   {f.name}
                 </button>
                 {!f.storeRef && (
-                  <Button size="sm" variant="ghost" onClick={() => void removeFile(f.name)}>
-                    {t('Delete')}
-                  </Button>
+                  <IconButton
+                    tone="danger"
+                    label={t('Delete')}
+                    onClick={() => void removeFile(f.name)}
+                  >
+                    <Trash2 />
+                  </IconButton>
                 )}
               </li>
             ))}

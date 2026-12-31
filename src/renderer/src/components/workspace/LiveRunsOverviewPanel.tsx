@@ -416,17 +416,14 @@ const LiveRunOverviewRow = memo(function LiveRunOverviewRow({
           )}
 
           <div className="mt-2.5 flex items-center justify-end gap-1.5">
-            <Button
-              size="sm"
-              variant="ghost"
+            <IconButton
               disabled={stopping}
               data-testid={`live-run-stop-${run.runId}`}
-              aria-label={t('liveRunsOverview.stopRun', { name: run.botName })}
+              label={t('liveRunsOverview.stopRun', { name: run.botName })}
               onClick={(event) => onRequestStop(run, event.currentTarget)}
             >
-              <Square className="size-3" aria-hidden />
-              {t('liveRunsOverview.stop')}
-            </Button>
+              <Square />
+            </IconButton>
             <Button
               size="sm"
               variant="secondary"

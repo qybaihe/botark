@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { BotAvatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/cn'
 import { desktopNotice } from '@/lib/desktopCopy'
 import { useLocale, useT } from '@/lib/i18n'
@@ -277,28 +278,22 @@ const LiveRunRow = memo(function LiveRunRow({
 
           <div className="mt-2.5 flex items-center justify-end gap-1.5">
             {run.canStop && (
-              <Button
-                size="sm"
-                variant="ghost"
+              <IconButton
                 disabled={stopping}
-                aria-label={t('liveRuns.stopRun', { name: run.title })}
+                label={t('liveRuns.stopRun', { name: run.title })}
                 onClick={() => void onStop(run)}
               >
-                <Square className="size-3" aria-hidden />
-                {t('liveRuns.stop')}
-              </Button>
+                <Square />
+              </IconButton>
             )}
             {run.canRetry && (
-              <Button
-                size="sm"
-                variant="ghost"
+              <IconButton
                 disabled={retrying}
-                aria-label={t('liveRuns.retryRun', { name: run.title })}
+                label={t('liveRuns.retryRun', { name: run.title })}
                 onClick={() => void onRetry(run)}
               >
-                <RotateCcw className={cn('size-3', retrying && 'animate-spin')} aria-hidden />
-                {t('liveRuns.retry')}
-              </Button>
+                <RotateCcw className={cn(retrying && 'animate-spin')} />
+              </IconButton>
             )}
             <Button
               size="sm"

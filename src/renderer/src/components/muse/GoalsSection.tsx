@@ -1,9 +1,11 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Trash2 } from 'lucide-react'
 import { asObj } from '@shared/parse'
 import { EmptyLine, Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
 import { TextInput } from '@/components/ui/Field'
+import { IconButton } from '@/components/ui/IconButton'
 import { RefreshButton } from '@/components/muse/RefreshButton'
 import { getBridge } from '@/lib/bridge'
 import { cleanSidebarError, isIncompatibleApiError, isOnlineAccountStatus } from '@/lib/sidebarCompat'
@@ -190,9 +192,14 @@ function AccountGoalsSection({
                   <p className="truncate text-[12.5px] font-medium text-ink">{g.title}</p>
                   {g.description && <p className="mt-0.5 text-[11.5px] text-ink-secondary">{g.description}</p>}
                 </div>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void removeGoal(g.id)}>
-                  {t('Delete')}
-                </Button>
+                <IconButton
+                  tone="danger"
+                  label={t('Delete')}
+                  disabled={busy}
+                  onClick={() => void removeGoal(g.id)}
+                >
+                  <Trash2 />
+                </IconButton>
               </li>
             ))}
           </ul>

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
+import { X } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { getBridge } from '@/lib/bridge'
 import { useT } from '@/lib/i18n'
 import { findPeerInviteAsync, formatInviteCountdown, inviteSecondsLeft } from '@/lib/peerInvite'
@@ -86,7 +88,9 @@ export function PeerPairingDialog() {
       <div className="w-full max-w-md rounded-2xl bg-surface p-4 shadow-soft">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-[15px] font-semibold text-ink">{tr('Pair a desktop')}</h2>
-          <button type="button" className="text-[12px] text-ink-secondary" onClick={() => setOpen(false)}>{tr('Close')}</button>
+          <IconButton label={tr('Close')} onClick={() => setOpen(false)} className="-mr-1">
+            <X />
+          </IconButton>
         </div>
         {state?.disabledReason && (
           <p className="mb-3 text-[13px] text-status-error">{state.disabledReason}</p>

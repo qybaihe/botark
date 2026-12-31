@@ -12,6 +12,7 @@ export function JumpToLatest({ unseen, onClick }: { unseen: number; onClick: () 
       data-jump-to-latest
       onClick={onClick}
       aria-label={unseen > 0 ? unseenLabel : t('Jump to latest')}
+      title={unseen > 0 ? unseenLabel : t('Jump to latest')}
       className={cn(
         'press absolute bottom-3 left-1/2 z-10 flex h-8 -translate-x-1/2 animate-pop-lift items-center gap-1.5 rounded-full shadow-float',
         unseen > 0

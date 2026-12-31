@@ -741,14 +741,13 @@ export const RoomMessageRow = memo(function RoomMessageRow({
 
         <div className="mt-1 flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
           {cleanText && (
-            <button
-              type="button"
+            <IconButton
+              label={copied ? t('Copied') : t('Copy')}
               onClick={copyBody}
-              className="press inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-ink-muted hover:bg-hover hover:text-ink"
+              className="-my-1.5"
             >
-              {copied ? <Check className="size-3 text-status-online" /> : <Copy className="size-3" />}
-              {copied ? desktopCopy("已复制", "Copied") : desktopCopy("复制", "Copy")}
-            </button>
+              {copied ? <Check className="text-status-online" /> : <Copy />}
+            </IconButton>
           )}
           <button
             type="button"

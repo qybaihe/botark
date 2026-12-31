@@ -638,14 +638,14 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
 
               <Section title={desktopCopy("操作", "Actions")}>
                 <div className="flex items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="secondary"
+                  <IconButton
+                    label={t('Export')}
                     disabled={room.messages.length === 0}
                     onClick={() => exportRoomMarkdownFile(room)}
-                    className="flex-1"
+                    className="border border-line bg-hover"
                   >
-                    <ArkExportDocSvg className="size-3.5" />{desktopCopy("导出", "Export")}</Button>
+                    <ArkExportDocSvg />
+                  </IconButton>
                   <Button
                     size="sm"
                     variant="ghost"
@@ -654,21 +654,28 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
                     title={desktopCopy("清空对话", "Clear conversation")}
                   >
                     <RotateCcw className="size-3.5" />{desktopCopy("清空", "Clear")}</Button>
-                  <Button
-                    size="sm"
-                    variant={confirmDelete ? 'danger-confirm' : 'danger'}
-                    onClick={() => {
-                      if (!confirmDelete) {
-                        setConfirmDelete(true)
-                        return
-                      }
-                      deleteRoom(room.id)
-                    }}
-                    onBlur={() => setConfirmDelete(false)}
-                  >
-                    <Trash2 className="size-3.5" />
-                    {confirmDelete ? desktopCopy("确认", "Confirm") : desktopCopy("删除", "Delete")}
-                  </Button>
+                  {confirmDelete ? (
+                    <Button
+                      size="sm"
+                      variant="danger-confirm"
+                      onClick={() => {
+                        setConfirmDelete(false)
+                        deleteRoom(room.id)
+                      }}
+                      onBlur={() => setConfirmDelete(false)}
+                    >
+                      <Trash2 className="size-3.5" />
+                      {desktopCopy("确认", "Confirm")}
+                    </Button>
+                  ) : (
+                    <IconButton
+                      tone="danger"
+                      label={t('Delete')}
+                      onClick={() => setConfirmDelete(true)}
+                    >
+                      <Trash2 />
+                    </IconButton>
+                  )}
                 </div>
               </Section>
             </>

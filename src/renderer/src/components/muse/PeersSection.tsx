@@ -1,9 +1,11 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Trash2 } from 'lucide-react'
 import { asObj, str } from '@shared/parse'
 import { EmptyLine, Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
 import { TextInput } from '@/components/ui/Field'
+import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
 import { RefreshButton } from '@/components/muse/RefreshButton'
 import {
@@ -468,11 +470,14 @@ function AccountPeersSection({ accountId }: { accountId: string }) {
                             {peerRules.map((r) => (
                               <li key={r.id} className="flex items-center justify-between gap-2 rounded bg-hover px-2 py-1">
                                 <span className="truncate text-ink">{r.ruleText}</span>
-                                <button
-                                  type="button"
+                                <IconButton
+                                  size="sm"
+                                  tone="danger"
+                                  label={t('Delete')}
                                   onClick={() => deletePeerRule(p.museId, r.id)}
-                                  className="text-status-error hover:underline"
-                                >{desktopCopy("删除", "Delete")}</button>
+                                >
+                                  <Trash2 />
+                                </IconButton>
                               </li>
                             ))}
                           </ul>
