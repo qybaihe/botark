@@ -671,6 +671,52 @@ describe('Stall reminder and escalation pause for autonomous rooms (#330)', () =
       expect(hasObservableProgress(post(a, { id: 'a3' }), ctx([...history, post(b, { id: 'b2' })]))).toBe(false)
     })
 
+    it('applies exact ASCII and CJK information-weight boundaries without grapheme padding', () => {
+      // Pure ASCII: 13 letters/digits is below the concrete bar (14) even with a digit; 14 with a digit counts.
+      expect(hasObservableProgress(post('abcdefghijklm'), ctx())).toBe(false)
+      expect(hasObservableProgress(post('abcdefghijkl 9'), ctx())).toBe(false)
+      expect(hasObservableProgress(post('abcdefghijklm 9'), ctx())).toBe(true)
+      // 24 plain ASCII letters stand on their own; 23 do not.
+      expect(hasObservableProgress(post('abcdefghijklmnopqrstuvw'), ctx())).toBe(false)
+      expect(hasObservableProgress(post('abcdefghijklmnopqrstuvwx'), ctx())).toBe(true)
+      // CJK: 6 ideographs (weight 18, no concrete token) fall short of 7 graphemes; 7 stand alone.
+      expect(hasObservableProgress(post('根因已经定位'), ctx())).toBe(false)
+      expect(hasObservableProgress(post('根因已经定位到'), ctx())).toBe(true)
+      // Mixed CJK + ASCII reaches weight 24 (6 CJK * 3 + 6 ASCII = 24) even below 7 CJK graphemes.
+      expect(hasObservableProgress(post('根因已经定位 abcde'), ctx())).toBe(false)
+      expect(hasObservableProgress(post('根因已经定位 abcdef'), ctx())).toBe(true)
+    })
+
+    it('matches prior decisions, artifact refs, and code blocks lazily without changing novelty results', () => {
+      const priors = [
+        post('Decision: Ship behind a feature flag for enterprise tenants.', { id: 'p1' }),
+        post('Logs are in logs/x.log and https://ex.co/a', { id: 'p2', authorBotId: 'beta' }),
+        post('```ts\nexport const MAX_RETRIES = 5\n```', { id: 'p3' })
+      ]
+      // Repeating an older decision, ref, or code block is not progress; new ones are.
+      expect(
+        hasObservableProgress(post('Decision: Ship behind a feature flag for enterprise tenants!', { id: 'n1' }), ctx(priors))
+      ).toBe(false)
+      expect(hasObservableProgress(post('Decision: Roll out to all tenants immediately.', { id: 'n2' }), ctx(priors))).toBe(true)
+      expect(hasObservableProgress(post('@Beta logs/x.log', { id: 'n3' }), ctx(priors))).toBe(false)
+      expect(hasObservableProgress(post('@Beta https://ex.co/a', { id: 'n3b' }), ctx(priors))).toBe(false)
+      expect(hasObservableProgress(post('@Beta https://ex.co/b', { id: 'n4' }), ctx(priors))).toBe(true)
+      expect(hasObservableProgress(post('```ts\nexport const MAX_RETRIES = 5\n```', { id: 'n5' }), ctx(priors))).toBe(false)
+      expect(hasObservableProgress(post('```ts\nexport const BACKOFF_CAP_MS = 30_000\n```', { id: 'n6' }), ctx(priors))).toBe(true)
+      // A repeated message with no decisions/refs/code still compares prose against the full window.
+      expect(hasObservableProgress(post('ok', { id: 'n7' }), ctx(priors))).toBe(false)
+    })
+
+    it('does not treat short repetitive strings with very different lengths as Jaccard repeats', () => {
+      // Bigram set sizes are tiny ({ab, ba} vs {ab, ba, ...}); length alone must never force a match.
+      const shortRepeat = 'ab'.repeat(12)
+      const longerDistinct = `${'ab'.repeat(12)} cd ef gh ij kl mn op qr st uv wx yz`
+      expect(hasObservableProgress(post(longerDistinct, { id: 'l1' }), ctx([post(shortRepeat, { id: 's1' })]))).toBe(true)
+      // A long run of one repeated character still equals itself (bigram set size 1).
+      const run = 'a'.repeat(24)
+      expect(hasObservableProgress(post('a'.repeat(48), { id: 'r2' }), ctx([post(run, { id: 'r1' })]))).toBe(false)
+    })
+
     it('increments on non-progress, resets on progress, and fires remind once before escalate', () => {
       const config = { remindAfter: 2, escalateAfter: 2, enabled: true }
       let state = recordStallTurn(undefined, false)

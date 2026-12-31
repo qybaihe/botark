@@ -157,6 +157,11 @@ const MULTI_SEGMENT_PATH_RE =
 const ACRONYM_RE = /\b[A-Z]{2,}\b/
 const INLINE_CODE_RE = /`[^`\r\n]+`/
 
+// Non-global twins for stateless `.test()` probes (`matchAll` still uses the `/g` originals).
+const FILE_WITH_EXT_TEST_RE = new RegExp(FILE_WITH_EXT_RE.source, 'iu')
+const MULTI_SEGMENT_PATH_TEST_RE = new RegExp(MULTI_SEGMENT_PATH_RE.source, 'u')
+const ASCII_ONLY_RE = /^[\x00-\x7f]*$/
+
 const graphemeSegmenter =
   typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
     ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -166,11 +171,14 @@ function stripInvisible(text: string): string {
   return text.normalize('NFC').replace(INVISIBLE_RE, '')
 }
 
-function graphemes(text: string): string[] {
-  if (!text) return []
-  if (!graphemeSegmenter) return Array.from(text)
-  const out: string[] = []
-  for (const { segment } of graphemeSegmenter.segment(text)) out.push(segment)
+/** Concatenate the non-mention segments of `text` without intermediate filter/map arrays. */
+function stripMentions(text: string, members: readonly RoomMember[]): string {
+  const segments = splitMentionSegments(text, members)
+  if (segments.length === 1 && !segments[0]!.member) return text
+  let out = ''
+  for (const segment of segments) {
+    if (!segment.member) out += segment.text
+  }
   return out
 }
 
@@ -178,11 +186,7 @@ function graphemes(text: string): string[] {
 export function visibleReplyBody(text: string, members: readonly RoomMember[]): string {
   const stripped = stripRoomProtocolLines(stripInvisible(text))
   if (!stripped) return ''
-  const withoutMentions = splitMentionSegments(stripped, members)
-    .filter((segment) => !segment.member)
-    .map((segment) => segment.text)
-    .join('')
-  return withoutMentions.replace(/\s+/gu, ' ').trim()
+  return stripMentions(stripped, members).replace(/\s+/gu, ' ').trim()
 }
 
 /** Drop clauses whose only content is asking a mentioned teammate to act (or handing the floor over). */
@@ -192,16 +196,22 @@ function stripDelegationClauses(text: string, members: readonly RoomMember[]): s
     const chunk = rawChunk.trim()
     if (!chunk) continue
     const segments = splitMentionSegments(chunk, members)
-    if (!segments.some((segment) => segment.member)) {
+    let hasMember = false
+    for (const segment of segments) {
+      if (segment.member) {
+        hasMember = true
+        break
+      }
+    }
+    if (!hasMember) {
       kept.push(chunk)
       continue
     }
-    const bare = segments
-      .filter((segment) => !segment.member)
-      .map((segment) => segment.text)
-      .join('')
-      .replace(/^[\s,，:：、]+/u, '')
-      .trim()
+    let bare = ''
+    for (const segment of segments) {
+      if (!segment.member) bare += segment.text
+    }
+    bare = bare.replace(/^[\s,，:：、]+/u, '').trim()
     if (!bare || DELEGATION_REQUEST_RE.test(bare) || /[?？]\s*$/u.test(bare)) continue
     kept.push(chunk)
   }
@@ -217,45 +227,68 @@ function normalizeKey(text: string): string {
     .trim()
 }
 
-function substantiveProse(text: string, members: readonly RoomMember[]): { key: string; substantive: boolean } {
+/** Normalized prose key (plus its label-stripped source) without running the substantiveness pass. */
+function proseKey(text: string, members: readonly RoomMember[]): { key: string; withoutLabels: string } {
   const cleaned = stripDelegationClauses(stripRoomProtocolLines(stripInvisible(text)), members)
-  if (!cleaned) return { key: '', substantive: false }
-  const withoutMentions = splitMentionSegments(cleaned, members)
-    .filter((segment) => !segment.member)
-    .map((segment) => segment.text)
-    .join('')
-  const withoutLabels = withoutMentions
+  if (!cleaned) return { key: '', withoutLabels: '' }
+  const withoutLabels = stripMentions(cleaned, members)
     .split(/\r?\n/)
     .map((line) => line.replace(DECISION_LABEL_RE, ''))
     .join('\n')
-  const key = normalizeKey(withoutLabels)
-  if (!key) return { key: '', substantive: false }
+  return { key: normalizeKey(withoutLabels), withoutLabels }
+}
 
+/**
+ * Information-weight substantiveness check for an already-normalized prose `key`.
+ * `key` holds only `\p{L}`, `\p{N}`, and single spaces, so an ASCII-only key needs no
+ * grapheme segmentation; non-ASCII keys stop as soon as either standalone bar is met.
+ */
+function isSubstantiveKey(key: string, withoutLabels: string): boolean {
+  if (!key) return false
   let weight = 0
-  let cjk = 0
-  for (const g of graphemes(key)) {
-    if (CJK_GRAPHEME_RE.test(g)) {
-      cjk++
-      weight += 3
-    } else if (LETTER_OR_DIGIT_RE.test(g)) {
-      weight += 1
+  if (ASCII_ONLY_RE.test(key)) {
+    for (let i = 0; i < key.length; i++) {
+      if (key.charCodeAt(i) !== 0x20) weight++
+    }
+  } else {
+    let cjk = 0
+    const segments = graphemeSegmenter ? graphemeSegmenter.segment(key) : undefined
+    const count = (g: string): boolean => {
+      if (CJK_GRAPHEME_RE.test(g)) {
+        cjk++
+        weight += 3
+        return cjk >= MIN_SUBSTANTIVE_CJK_GRAPHEMES || weight >= MIN_SUBSTANTIVE_WEIGHT
+      }
+      if (LETTER_OR_DIGIT_RE.test(g)) weight += 1
+      return weight >= MIN_SUBSTANTIVE_WEIGHT
+    }
+    if (segments) {
+      for (const { segment } of segments) {
+        if (count(segment)) return true
+      }
+    } else {
+      for (const g of Array.from(key)) {
+        if (count(g)) return true
+      }
     }
   }
-  const hasConcreteToken =
-    /\p{N}/u.test(key) || ACRONYM_RE.test(withoutLabels) || INLINE_CODE_RE.test(withoutLabels) ||
-    FILE_WITH_EXT_RE.test(withoutLabels)
-  FILE_WITH_EXT_RE.lastIndex = 0
-  const substantive =
-    cjk >= MIN_SUBSTANTIVE_CJK_GRAPHEMES ||
-    weight >= MIN_SUBSTANTIVE_WEIGHT ||
-    (weight >= MIN_CONCRETE_WEIGHT && hasConcreteToken)
-  return { key, substantive }
+  if (weight >= MIN_SUBSTANTIVE_WEIGHT) return true
+  if (weight < MIN_CONCRETE_WEIGHT) return false
+  return (
+    /\p{N}/u.test(key) ||
+    ACRONYM_RE.test(withoutLabels) ||
+    INLINE_CODE_RE.test(withoutLabels) ||
+    FILE_WITH_EXT_TEST_RE.test(withoutLabels)
+  )
 }
 
 function extractCodeOrDiff(text: string): string {
   const cleaned = stripInvisible(text)
   const fenced = FENCED_CODE_RE.exec(cleaned)?.[1]
-  if (fenced && normalizeKey(fenced)) return normalizeKey(fenced)
+  if (fenced) {
+    const fencedKey = normalizeKey(fenced)
+    if (fencedKey) return fencedKey
+  }
   const diffLines = cleaned.match(DIFF_LINE_RE)
   if (diffLines && diffLines.length >= 2) return normalizeKey(diffLines.join('\n'))
   return ''
@@ -272,11 +305,7 @@ function extractConcreteArtifactRefs(post: RoomMessage): string[] {
     if (typeof ref?.label !== 'string') continue
     const label = ref.label.trim().replace(/^@file\s+/i, '')
     if (/^https?:\/\//i.test(label)) add(label)
-    else {
-      FILE_WITH_EXT_RE.lastIndex = 0
-      MULTI_SEGMENT_PATH_RE.lastIndex = 0
-      if (FILE_WITH_EXT_RE.test(label) || MULTI_SEGMENT_PATH_RE.test(label)) add(label)
-    }
+    else if (FILE_WITH_EXT_TEST_RE.test(label) || MULTI_SEGMENT_PATH_TEST_RE.test(label)) add(label)
   }
   const text = stripInvisible(typeof post.text === 'string' ? post.text : '')
   if (text) {
@@ -285,8 +314,6 @@ function extractConcreteArtifactRefs(post: RoomMessage): string[] {
     for (const m of text.matchAll(FILE_WITH_EXT_RE)) add(m[1]!)
     for (const m of text.matchAll(MULTI_SEGMENT_PATH_RE)) add(m[1]!)
   }
-  FILE_WITH_EXT_RE.lastIndex = 0
-  MULTI_SEGMENT_PATH_RE.lastIndex = 0
   return [...refs]
 }
 
@@ -297,12 +324,15 @@ function bigrams(key: string): Set<string> {
   return out
 }
 
-function jaccard(a: Set<string>, b: Set<string>): number {
-  if (!a.size || !b.size) return 0
-  let shared = 0
+function jaccardAtLeastThreshold(a: Set<string>, b: Set<string>): boolean {
+  if (!a.size || !b.size) return false
   const [small, large] = a.size <= b.size ? [a, b] : [b, a]
+  // Jaccard is bounded above by |small| / |large| (IEEE-754 division is monotonic), so skip
+  // the intersection pass when even identical `small` cannot reach the threshold.
+  if (small.size / large.size < STALL_SIMILARITY_THRESHOLD) return false
+  let shared = 0
   for (const item of small) if (large.has(item)) shared++
-  return shared / (a.size + b.size - shared)
+  return shared / (a.size + b.size - shared) >= STALL_SIMILARITY_THRESHOLD
 }
 
 function isNovelKey(key: string, recentKeys: readonly string[]): boolean {
@@ -311,7 +341,7 @@ function isNovelKey(key: string, recentKeys: readonly string[]): boolean {
   for (const prev of recentKeys) {
     if (!prev) continue
     if (prev === key) return false
-    if (keyBigrams && prev.length >= 20 && jaccard(keyBigrams, bigrams(prev)) >= STALL_SIMILARITY_THRESHOLD) {
+    if (keyBigrams && prev.length >= 20 && jaccardAtLeastThreshold(keyBigrams, bigrams(prev))) {
       return false
     }
   }
@@ -356,35 +386,61 @@ export function hasObservableProgress(
   if (context.isFinalDeliverable || context.isToolAction) return true
   if (post.media?.length) return true
 
-  const decisionKey = (text: string): string => {
-    const withoutDelegation = stripDelegationClauses(stripInvisible(text), context.members)
-    return normalizeKey(
-      splitMentionSegments(withoutDelegation, context.members)
-        .filter((segment) => !segment.member)
-        .map((segment) => segment.text)
-        .join('')
-    )
-  }
+  const decisionKey = (text: string): string =>
+    normalizeKey(stripMentions(stripDelegationClauses(stripInvisible(text), context.members), context.members))
 
   const recent = recentBotMessages(context.priorMessages)
-  const recentKeys = recent.map((m) => substantiveProse(m.text, context.members).key)
-  const recentRefs = new Set(recent.flatMap((m) => extractConcreteArtifactRefs(m)))
-  const recentDecisions = new Set(
-    recent.flatMap((m) => extractMessageDecisions(m).map((d) => decisionKey(d.text)))
-  )
+
+  // Recent-window features are derived lazily so a plain prose turn never scans the 10 prior
+  // messages for decisions, artifact refs, or code blocks, and prose keys/bigrams are built once.
+  let recentKeys: string[] | undefined
+  let recentKeyBigrams: Array<Set<string> | undefined> | undefined
+  const isNovelProseKey = (key: string): boolean => {
+    if (!key) return false
+    recentKeys ??= recent.map((m) => proseKey(m.text, context.members).key)
+    const keyBigrams = key.length >= 20 ? bigrams(key) : undefined
+    for (let i = 0; i < recentKeys.length; i++) {
+      const prev = recentKeys[i]!
+      if (!prev) continue
+      if (prev === key) return false
+      if (!keyBigrams || prev.length < 20) continue
+      recentKeyBigrams ??= new Array<Set<string> | undefined>(recentKeys.length)
+      let prevBigrams = recentKeyBigrams[i]
+      if (!prevBigrams) {
+        prevBigrams = bigrams(prev)
+        recentKeyBigrams[i] = prevBigrams
+      }
+      if (jaccardAtLeastThreshold(keyBigrams, prevBigrams)) return false
+    }
+    return true
+  }
 
   const decisions = extractMessageDecisions(post)
     .map((d) => decisionKey(d.text))
     .filter((key) => key && !PLACEHOLDER_DECISION_RE.test(key))
-  if (decisions.some((key) => !recentDecisions.has(key) && isNovelKey(key, recentKeys))) return true
+  if (decisions.length > 0) {
+    const recentDecisions = new Set<string>()
+    for (const m of recent) {
+      for (const d of extractMessageDecisions(m)) recentDecisions.add(decisionKey(d.text))
+    }
+    if (decisions.some((key) => !recentDecisions.has(key) && isNovelProseKey(key))) return true
+  }
 
-  if (extractConcreteArtifactRefs(post).some((ref) => !recentRefs.has(ref))) return true
+  const postRefs = extractConcreteArtifactRefs(post)
+  if (postRefs.length > 0) {
+    const unseenRefs = new Set(postRefs)
+    for (const m of recent) {
+      for (const ref of extractConcreteArtifactRefs(m)) unseenRefs.delete(ref)
+      if (unseenRefs.size === 0) break
+    }
+    if (unseenRefs.size > 0) return true
+  }
 
   const codeKey = extractCodeOrDiff(post.text)
   if (codeKey && isNovelKey(codeKey, recent.map((m) => extractCodeOrDiff(m.text)))) return true
 
-  const { key, substantive } = substantiveProse(post.text, context.members)
-  return substantive && isNovelKey(key, recentKeys)
+  const { key, withoutLabels } = proseKey(post.text, context.members)
+  return isSubstantiveKey(key, withoutLabels) && isNovelProseKey(key)
 }
 
 /**

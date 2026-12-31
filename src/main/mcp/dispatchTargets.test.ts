@@ -113,6 +113,41 @@ describe('dispatchTargets catalog (#376)', () => {
     expect(listed.map((o) => o.id)).toEqual(['bot:gemini:gem_1'])
   })
 
+  it('sanitizes room names like toPublicRoomView, deduplicates repeated allowlist entries, and skips unknown accounts', async () => {
+    const { toPublicRoomView } = await import('./dispatchRooms')
+    const messyRoom: DispatchRoomSnapshot = { ...GROK_ROOM, name: 'Launch\u202e Room api_key=sk-1234567890abcdef' }
+    const deps = makeDeps({
+      listGrokAgents: async () => [
+        { accountId: 'acc-1', agentId: 'agent-a', id: 'acc-1:agent-a', name: 'A', description: '', accountLabel: 'a' },
+        { accountId: 'acc-9', agentId: 'agent-z', id: 'acc-9:agent-z', name: 'Z', description: '', accountLabel: 'z' }
+      ],
+      listRooms: async () => [messyRoom]
+    })
+    const listed = await listAllowedDispatchTargets(
+      [
+        { accountId: 'acc-1', agentId: 'agent-a' },
+        { accountId: 'acc-1', agentId: 'agent-a' },
+        { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+        { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' },
+        { kind: 'bot', platformId: 'qwen', accountId: 'qwen_missing' },
+        { kind: 'room', roomId: 'room_research' },
+        { kind: 'room', roomId: 'room_research' }
+      ],
+      deps
+    )
+    expect(listed.map((o) => o.id)).toEqual(['acc-1:agent-a', 'bot:qwen:qwen_1', 'room:room_research'])
+    const view = toPublicRoomView(messyRoom)
+    expect(listed[2]).toMatchObject({
+      name: view.name,
+      description: `Collaboration room (${view.mode}) · ${view.memberCount} bots`,
+      accountLabel: `${view.memberCount} members`,
+      memberCount: view.memberCount,
+      roomMode: view.mode
+    })
+    expect(listed[2]!.name).not.toContain('\u202e')
+    expect(listed[2]!.name).not.toContain('sk-1234567890abcdef')
+  })
+
   it('lists allowlisted Meta Muse accounts with platform metadata and skips Muse discovery when none are allowlisted (#376)', async () => {
     const listed = await listAllowedDispatchTargets(
       [

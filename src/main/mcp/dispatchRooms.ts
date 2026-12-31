@@ -109,6 +109,11 @@ function validTimestamp(raw: unknown): number | undefined {
   return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : undefined
 }
 
+/** Sanitize an untrusted room name with the exact `toPublicRoomView(room).name` projection. */
+export function cleanDispatchRoomName(raw: unknown): string {
+  return cleanInline(raw, 'Room', DISPATCH_ROOM_NAME_MAX_CHARS)
+}
+
 /**
  * Structurally rebuild a room snapshot into the public `list_rooms` projection.
  * Internal fields (`accountId`, `agentId`, `branchOrigin`, cursors, session ids, Slack
@@ -124,7 +129,7 @@ export function toPublicRoomView(room: DispatchRoomSnapshot, activeRunId?: strin
   const lastActivityAt = validTimestamp(room.lastActivityAt)
   return {
     roomId: cleanInline(room.roomId, 'room', DISPATCH_ROOM_ID_MAX_CHARS),
-    name: cleanInline(room.name, 'Room', DISPATCH_ROOM_NAME_MAX_CHARS),
+    name: cleanDispatchRoomName(room.name),
     mode: room.mode === 'manual' ? 'manual' : 'auto',
     memberCount: members.length,
     members,
@@ -144,6 +149,20 @@ export interface DispatchRoomMessagesPage {
   truncated: boolean
 }
 
+// Characters that `sanitizeRoomMessageText` either strips outright (the non-surrogate matches of
+// `UNSAFE_TEXT_RE` in `miniapps/sanitize.ts`) or treats as whitespace. Every other character —
+// including lone surrogates (U+FFFD), inline data URLs (`[inline file]`), and secrets (`[REDACTED]`)
+// — leaves at least one non-whitespace character in the sanitized output.
+// eslint-disable-next-line no-control-regex
+const BLANK_OR_STRIPPED_ONLY_RE = /^[\s\u0000-\u0008\u000e-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*$/
+
+/** Exact `sanitizeRoomMessageText(rawText).trim().length > 0` check without running full redaction. */
+function hasVisibleSanitizedText(rawText: string): boolean {
+  if (!BLANK_OR_STRIPPED_ONLY_RE.test(rawText)) return true
+  // All-whitespace/control bodies longer than the cap are truncated with a trailing `…`, which is non-blank.
+  return rawText.length > DISPATCH_ROOM_MESSAGE_MAX_CHARS && sanitizeRoomMessageText(rawText).trim().length > 0
+}
+
 /**
  * Filter, redact, sanitize, paginate, and byte-cap a raw room-message window.
  * Returns messages in chronological order; `nextBefore` is the cursor to fetch older rows.
@@ -153,35 +172,40 @@ export function buildRoomMessagesPage(
   opts: { limit: number; before?: string }
 ): DispatchRoomMessagesPage {
   const limit = clampRoomMessagesLimit(opts.limit)
-  const visible: DispatchRoomMessageView[] = []
-  for (const raw of snapshot.messages) {
+  // Walk newest -> oldest so only rows that can land on this page pay full sanitization; any
+  // remaining older rows only need a visibility check to decide `hasMore`.
+  const kept: DispatchRoomMessageView[] = []
+  let bytes = 2 // `[]`
+  let droppedForBudget = false
+  let olderVisible = false
+  for (let i = snapshot.messages.length - 1; i >= 0; i--) {
+    const raw = snapshot.messages[i]!
     if (!raw || typeof raw !== 'object') continue
     if (!isValidDispatchRoomId(raw.id)) continue
     if (isExcludedRoomMessage(raw)) continue
     const rawText = typeof raw.text === 'string' ? raw.text : ''
+    if (kept.length >= limit || droppedForBudget) {
+      if (raw.hasMedia === true || hasVisibleSanitizedText(rawText)) {
+        olderVisible = true
+        break
+      }
+      continue
+    }
     const sanitized = sanitizeRoomMessageText(rawText)
     const text = sanitized.trim() ? sanitized : raw.hasMedia === true ? DISPATCH_ROOM_INLINE_FILE_PLACEHOLDER : ''
     if (!text.trim()) continue
     const createdAt = validTimestamp(raw.createdAt)
-    visible.push({
+    const message: DispatchRoomMessageView = {
       id: raw.id.trim(),
       author: cleanInline(raw.author, 'Unknown', DISPATCH_ROOM_AUTHOR_MAX_CHARS),
       role: normalizeRole(raw),
       ...(createdAt !== undefined ? { createdAt } : {}),
       text
-    })
-  }
-
-  // Keep the newest `limit` rows, then enforce the total UTF-8 byte budget from newest to oldest.
-  const byCount = visible.slice(-limit)
-  let droppedForBudget = false
-  const kept: DispatchRoomMessageView[] = []
-  let bytes = 2 // `[]`
-  for (let i = byCount.length - 1; i >= 0; i--) {
-    const message = byCount[i]!
+    }
     const size = utf8ByteLength(JSON.stringify(message)) + (kept.length > 0 ? 1 : 0)
     if (kept.length > 0 && bytes + size > DISPATCH_ROOM_MESSAGES_MAX_BYTES) {
       droppedForBudget = true
+      olderVisible = true
       break
     }
     bytes += size
@@ -189,11 +213,13 @@ export function buildRoomMessagesPage(
   }
   kept.reverse()
 
-  const olderFilteredOut = visible.length > byCount.length
-  const hasMore = snapshot.hasMore || olderFilteredOut || droppedForBudget
+  const hasMore = snapshot.hasMore || olderVisible || droppedForBudget
   // When every scanned row was excluded (e.g. 400 `[TOOL]` rows), fall back to the oldest
   // scanned id so `hasMore: true` always comes with a usable cursor for the next page.
-  const oldestScannedId = snapshot.messages.find((raw) => raw && isValidDispatchRoomId(raw.id))?.id.trim()
+  const oldestScannedId =
+    hasMore && kept.length === 0
+      ? snapshot.messages.find((raw) => raw && isValidDispatchRoomId(raw.id))?.id.trim()
+      : undefined
   const nextBefore = hasMore ? (kept.length > 0 ? kept[0]!.id : oldestScannedId) : undefined
   return {
     messages: kept,

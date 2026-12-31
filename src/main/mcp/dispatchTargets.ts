@@ -28,7 +28,7 @@ import {
 import { PLATFORMS } from '../../adapters/platforms'
 import { listGrokAgentsForAccounts, runDelegatedGrokTask } from './dispatchGrok'
 import { runDelegatedMuseTask } from './dispatchMuse'
-import { toPublicRoomView } from './dispatchRooms'
+import { cleanDispatchRoomName } from './dispatchRooms'
 import { listRendererMuseAccounts, listRendererRooms, runRendererRoomTask } from './dispatchRuntimeBridge'
 
 export type StatelessBotPlatform = Exclude<DispatchDelegatableBotPlatform, 'grok' | 'meta-muse'>
@@ -71,18 +71,20 @@ async function defaultCompleteStateless(
 const STATELESS_PLATFORMS: readonly StatelessBotPlatform[] = ['gemini', 'qwen', 'doubao']
 
 function roomOption(room: DispatchRoomSnapshot): DispatchTargetOption {
-  const view = toPublicRoomView(room)
   const target: DispatchAgentTarget = { kind: 'room', roomId: room.roomId }
+  const name = cleanDispatchRoomName(room.name)
+  const mode = room.mode === 'manual' ? 'manual' : 'auto'
+  const memberCount = room.members.length
   return {
     id: canonicalDispatchTargetId(target),
     kind: 'room',
     platformId: 'room',
-    name: view.name,
-    description: `Collaboration room (${view.mode}) · ${view.memberCount} bot${view.memberCount === 1 ? '' : 's'}`,
-    accountLabel: `${view.memberCount} member${view.memberCount === 1 ? '' : 's'}`,
+    name,
+    description: `Collaboration room (${mode}) · ${memberCount} bot${memberCount === 1 ? '' : 's'}`,
+    accountLabel: `${memberCount} member${memberCount === 1 ? '' : 's'}`,
     target,
-    memberCount: view.memberCount,
-    roomMode: view.mode
+    memberCount,
+    roomMode: mode
   }
 }
 
@@ -220,7 +222,9 @@ export async function listAllowedDispatchTargets(
     options.push(option)
   }
   for (const agent of grokAgents) {
-    push({
+    if (!allowedKeys.has(agent.id) || seen.has(agent.id)) continue
+    seen.add(agent.id)
+    options.push({
       id: agent.id,
       kind: 'bot',
       platformId: 'grok',
@@ -230,10 +234,21 @@ export async function listAllowedDispatchTargets(
       target: { accountId: agent.accountId, agentId: agent.agentId }
     })
   }
-  for (const { platform, accounts } of statelessLists) {
+  if (statelessTargets.length > 0) {
+    const statelessIdsByPlatform = new Map<StatelessBotPlatform, string[]>()
     for (const item of statelessTargets) {
-      if (item.platform !== platform || !accounts.includes(item.accountId)) continue
-      push(statelessOption(platform, item.accountId))
+      const ids = statelessIdsByPlatform.get(item.platform)
+      if (ids) ids.push(item.accountId)
+      else statelessIdsByPlatform.set(item.platform, [item.accountId])
+    }
+    for (const { platform, accounts } of statelessLists) {
+      const wanted = statelessIdsByPlatform.get(platform)
+      if (!wanted) continue
+      const available = new Set(accounts)
+      for (const accountId of wanted) {
+        if (!available.has(accountId)) continue
+        push(statelessOption(platform, accountId))
+      }
     }
   }
   for (const account of museAccounts) {
