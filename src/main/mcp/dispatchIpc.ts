@@ -670,8 +670,8 @@ async function confirmPublicTunnel(
     detail:
       intro +
       nativeDisplayCopy(
-        '• 仅允许访问你在设置中勾选的智能体与群聊，智能体任务都在全新独立会话中运行\n• 每个请求都必须携带随机 256 位 Bearer Token（本地仅存哈希）\n',
-        '• Only the bots and rooms you checked in Settings are reachable; each bot task runs in a fresh, isolated session.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n'
+        '• 仅允许访问你在设置中勾选的目标；除非你明确勾选了可续接的 Meta Muse 会话，否则智能体任务都在全新独立会话中运行\n• 每个请求都必须携带随机 256 位 Bearer Token（本地仅存哈希）\n',
+        '• Only the targets you checked in Settings are reachable; bot tasks run in a fresh, isolated session unless you explicitly allowlisted a continuable Meta Muse conversation.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n'
       ) +
       closing +
       accessNote,
@@ -1091,7 +1091,7 @@ export async function handleDispatchAccountPurged(accountId: string): Promise<vo
     (t) => isDispatchBotTarget(t) && dispatchBotPlatform(t) === 'grok'
   )
   const affectsAllowlist =
-    id === '*' || cfg.allowedTargets.some((t) => isDispatchBotTarget(t) && t.accountId === id)
+    id === '*' || cfg.allowedTargets.some((t) => !isDispatchRoomTarget(t) && t.accountId === id)
   const noGrokAccountsLeft = id !== '*' && hasGrokTargets && listGrokAccountIds().length === 0
   if (!affectsAllowlist && !noGrokAccountsLeft) return
   await stopDispatchConnector({ awaitPending: true })

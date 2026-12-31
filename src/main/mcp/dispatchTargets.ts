@@ -7,6 +7,10 @@
  *   helpers (history-free, tool-free, file-free, ephemeral; fail-closed per-account proxy)
  * - Meta Muse accounts (`meta-muse`) via `runDelegatedMuseTask` (brand-new `session.start` per
  *   task, no prior session/history reads, Sentinel approvals fail closed, fail-closed proxy)
+ * - Explicitly allowlisted existing Meta Muse conversations (`{ kind: 'session', platformId: 'meta-muse',
+ *   accountId, sessionId }`) via `runDelegatedMuseSessionTask` (appends only the new task text to
+ *   that exact conversation, returns only the post-delegation reply, single-flight per session,
+ *   Sentinel approvals fail closed, fail-closed proxy)
  * - Local collaboration rooms (`{ kind: 'room', roomId }`) via the renderer room orchestration path
  *
  * Every other platform fails closed. `fo` (Fo by Wajo) and `gemini-web` are additionally refused
@@ -17,19 +21,23 @@ import {
   dispatchBotPlatform,
   isDispatchDelegatableBotPlatform,
   isDispatchRoomTarget,
+  isDispatchSessionTarget,
   isRoomEligibleDispatchTarget,
   type DispatchAgentTarget,
   type DispatchBotTarget,
   type DispatchDelegatableBotPlatform,
   type DispatchMuseAccountSnapshot,
+  type DispatchMuseSessionSnapshot,
+  type DispatchMuseSessionTarget,
   type DispatchRoomSnapshot,
   type DispatchTargetOption
 } from '@shared/dispatchMcp'
 import { PLATFORMS } from '../../adapters/platforms'
 import { listGrokAgentsForAccounts, runDelegatedGrokTask } from './dispatchGrok'
-import { runDelegatedMuseTask } from './dispatchMuse'
-import { cleanDispatchRoomName } from './dispatchRooms'
+import { listDispatchMuseSessions, runDelegatedMuseSessionTask, runDelegatedMuseTask } from './dispatchMuse'
+import { cleanDispatchLabel, cleanDispatchRoomName } from './dispatchRooms'
 import { listRendererMuseAccounts, listRendererRooms, runRendererRoomTask } from './dispatchRuntimeBridge'
+import { isValidDispatchSessionId } from './dispatchStore'
 
 export type StatelessBotPlatform = Exclude<DispatchDelegatableBotPlatform, 'grok' | 'meta-muse'>
 
@@ -38,7 +46,10 @@ export interface DispatchTargetDeps {
   listStatelessAccounts?: (platform: StatelessBotPlatform) => Promise<readonly string[]>
   completeStateless?: (platform: StatelessBotPlatform, accountId: string, task: string, signal: AbortSignal) => Promise<string>
   listMuseAccounts?: () => Promise<readonly DispatchMuseAccountSnapshot[]>
+  /** List existing Meta Muse conversations for one account (`sessions.list`); throws when unavailable. */
+  listMuseSessions?: (accountId: string) => Promise<readonly DispatchMuseSessionSnapshot[]>
   runMuseTask?: (accountId: string, task: string, signal: AbortSignal) => Promise<string>
+  runMuseSessionTask?: (accountId: string, sessionId: string, task: string, signal: AbortSignal) => Promise<string>
   listRooms?: () => Promise<DispatchRoomSnapshot[]>
   runRoomTask?: (roomId: string, task: string, signal: AbortSignal) => Promise<string>
 }
@@ -69,6 +80,27 @@ async function defaultCompleteStateless(
 }
 
 const STATELESS_PLATFORMS: readonly StatelessBotPlatform[] = ['gemini', 'qwen', 'doubao']
+const DISPATCH_MUSE_SESSION_TITLE_MAX_CHARS = 120
+
+function grokOption(agent: {
+  accountId: string
+  agentId: string
+  id: string
+  name: string
+  description: string
+  accountLabel: string
+}): DispatchTargetOption {
+  return {
+    id: agent.id,
+    kind: 'bot',
+    platformId: 'grok',
+    name: agent.name,
+    description: agent.description,
+    accountLabel: agent.accountLabel,
+    target: { accountId: agent.accountId, agentId: agent.agentId },
+    mode: 'fresh'
+  }
+}
 
 function roomOption(room: DispatchRoomSnapshot): DispatchTargetOption {
   const target: DispatchAgentTarget = { kind: 'room', roomId: room.roomId }
@@ -98,7 +130,8 @@ function statelessOption(platform: StatelessBotPlatform, accountId: string): Dis
     name: platformName,
     description: `Stateless ${platformName} completion (fresh isolated task, no tools or chat history)`,
     accountLabel: accountId,
-    target
+    target,
+    mode: 'fresh'
   }
 }
 
@@ -113,7 +146,37 @@ function museOption(account: DispatchMuseAccountSnapshot): DispatchTargetOption 
     name: platformName,
     description: `Fresh ${platformName} session per task (no BotArk chat history; Sentinel approvals fail closed)`,
     accountLabel: label,
-    target
+    target,
+    mode: 'fresh'
+  }
+}
+
+function museSessionOption(
+  account: DispatchMuseAccountSnapshot,
+  session: DispatchMuseSessionSnapshot
+): DispatchTargetOption {
+  const target: DispatchMuseSessionTarget = {
+    kind: 'session',
+    platformId: 'meta-muse',
+    accountId: account.accountId,
+    sessionId: session.sessionId
+  }
+  const platformName = platformDisplayName('meta-muse')
+  const label = account.label.trim() || account.accountId
+  const updatedAtMs =
+    typeof session.updatedAtMs === 'number' && Number.isFinite(session.updatedAtMs) && session.updatedAtMs > 0
+      ? session.updatedAtMs
+      : undefined
+  return {
+    id: canonicalDispatchTargetId(target),
+    kind: 'session',
+    platformId: 'meta-muse',
+    name: cleanDispatchLabel(session.title, `${platformName} conversation`, DISPATCH_MUSE_SESSION_TITLE_MAX_CHARS),
+    description: `Continues this existing ${platformName} conversation (external agents can see and append to its history; Sentinel approvals fail closed)`,
+    accountLabel: label,
+    target,
+    mode: 'continue',
+    ...(updatedAtMs !== undefined ? { sessionUpdatedAtMs: updatedAtMs } : {})
   }
 }
 
@@ -122,6 +185,7 @@ export async function listAllDispatchTargetOptions(deps: DispatchTargetDeps = {}
   const listGrok = deps.listGrokAgents ?? listGrokAgentsForAccounts
   const listAccounts = deps.listStatelessAccounts ?? defaultListStatelessAccounts
   const listMuse = deps.listMuseAccounts ?? listRendererMuseAccounts
+  const listMuseSessions = deps.listMuseSessions ?? listDispatchMuseSessions
   const listRooms = deps.listRooms ?? listRendererRooms
 
   const [grokAgents, statelessLists, museAccounts, rooms] = await Promise.all([
@@ -136,24 +200,35 @@ export async function listAllDispatchTargetOptions(deps: DispatchTargetDeps = {}
     listRooms().catch(() => [] as DispatchRoomSnapshot[])
   ])
 
-  const options: DispatchTargetOption[] = grokAgents.map((agent) => ({
-    id: agent.id,
-    kind: 'bot',
-    platformId: 'grok',
-    name: agent.name,
-    description: agent.description,
-    accountLabel: agent.accountLabel,
-    target: { accountId: agent.accountId, agentId: agent.agentId }
-  }))
+  const options: DispatchTargetOption[] = grokAgents.map(grokOption)
   for (const { platform, accounts } of statelessLists) {
     for (const accountId of accounts) {
       if (typeof accountId !== 'string' || !accountId.trim()) continue
       options.push(statelessOption(platform, accountId.trim()))
     }
   }
+  const validMuseAccounts: DispatchMuseAccountSnapshot[] = []
   for (const account of museAccounts) {
     if (typeof account?.accountId !== 'string' || !account.accountId.trim()) continue
-    options.push(museOption({ accountId: account.accountId.trim(), label: account.label ?? '' }))
+    const clean = { accountId: account.accountId.trim(), label: account.label ?? '' }
+    validMuseAccounts.push(clean)
+    options.push(museOption(clean))
+  }
+  // Existing conversations for the per-conversation continuation picker (Settings only). Each
+  // account fails closed independently so an offline/signed-out account never blocks the catalog.
+  if (validMuseAccounts.length > 0) {
+    const sessionLists = await Promise.all(
+      validMuseAccounts.map(async (account) => ({
+        account,
+        sessions: await listMuseSessions(account.accountId).catch(() => [] as readonly DispatchMuseSessionSnapshot[])
+      }))
+    )
+    for (const { account, sessions } of sessionLists) {
+      for (const session of sessions) {
+        if (!isValidDispatchSessionId(session?.sessionId)) continue
+        options.push(museSessionOption(account, session))
+      }
+    }
   }
   for (const room of rooms) {
     if (!isRoomEligibleDispatchTarget(room)) continue
@@ -164,7 +239,8 @@ export async function listAllDispatchTargetOptions(deps: DispatchTargetDeps = {}
 
 /**
  * Resolve only the allowlisted targets, querying strictly the backends those targets need
- * (so a Grok-only allowlist never waits on the renderer room bridge or API-key vaults).
+ * (so a Grok-only allowlist never waits on the renderer room bridge or API-key vaults, and
+ * `sessions.list` is queried only for accounts with allowlisted continuable conversations).
  */
 export async function listAllowedDispatchTargets(
   targets: readonly DispatchAgentTarget[],
@@ -174,10 +250,18 @@ export async function listAllowedDispatchTargets(
   const grokTargets: Array<{ accountId: string; agentId: string }> = []
   const statelessTargets: Array<{ platform: StatelessBotPlatform; accountId: string }> = []
   const museAccountIds = new Set<string>()
+  const museSessionIdsByAccount = new Map<string, string[]>()
   const roomIds = new Set<string>()
   for (const target of targets) {
     if (isDispatchRoomTarget(target)) {
       roomIds.add(target.roomId)
+      continue
+    }
+    if (isDispatchSessionTarget(target)) {
+      if (!isValidDispatchSessionId(target.sessionId)) continue
+      const list = museSessionIdsByAccount.get(target.accountId)
+      if (list) list.push(target.sessionId)
+      else museSessionIdsByAccount.set(target.accountId, [target.sessionId])
       continue
     }
     const platform = dispatchBotPlatform(target)
@@ -194,10 +278,13 @@ export async function listAllowedDispatchTargets(
   const listGrok = deps.listGrokAgents ?? listGrokAgentsForAccounts
   const listAccounts = deps.listStatelessAccounts ?? defaultListStatelessAccounts
   const listMuse = deps.listMuseAccounts ?? listRendererMuseAccounts
+  const listMuseSessions = deps.listMuseSessions ?? listDispatchMuseSessions
   const listRooms = deps.listRooms ?? listRendererRooms
   const neededPlatforms = [...new Set(statelessTargets.map((item) => item.platform))]
+  const needsMuseAccounts = museAccountIds.size > 0 || museSessionIdsByAccount.size > 0
+  const sessionAccounts = [...museSessionIdsByAccount.keys()]
 
-  const [grokAgents, statelessLists, museAccounts, rooms] = await Promise.all([
+  const [grokAgents, statelessLists, museAccounts, rooms, museSessionLists] = await Promise.all([
     grokTargets.length > 0
       ? listGrok([...new Set(grokTargets.map((item) => item.accountId))]).catch(() => [])
       : Promise.resolve([]),
@@ -207,10 +294,17 @@ export async function listAllowedDispatchTargets(
         accounts: await listAccounts(platform).catch(() => [] as readonly string[])
       }))
     ),
-    museAccountIds.size > 0
+    needsMuseAccounts
       ? listMuse().catch(() => [] as readonly DispatchMuseAccountSnapshot[])
       : Promise.resolve([] as readonly DispatchMuseAccountSnapshot[]),
-    roomIds.size > 0 ? listRooms().catch(() => [] as DispatchRoomSnapshot[]) : Promise.resolve([] as DispatchRoomSnapshot[])
+    roomIds.size > 0 ? listRooms().catch(() => [] as DispatchRoomSnapshot[]) : Promise.resolve([] as DispatchRoomSnapshot[]),
+    Promise.all(
+      sessionAccounts.map(async (accountId) => ({
+        accountId,
+        // `undefined` = list unavailable (keep allowlisted target visible); array = authoritative.
+        sessions: await listMuseSessions(accountId).catch(() => undefined)
+      }))
+    )
   ])
 
   const allowedKeys = new Set(targets.map(canonicalDispatchTargetId))
@@ -222,17 +316,7 @@ export async function listAllowedDispatchTargets(
     options.push(option)
   }
   for (const agent of grokAgents) {
-    if (!allowedKeys.has(agent.id) || seen.has(agent.id)) continue
-    seen.add(agent.id)
-    options.push({
-      id: agent.id,
-      kind: 'bot',
-      platformId: 'grok',
-      name: agent.name,
-      description: agent.description,
-      accountLabel: agent.accountLabel,
-      target: { accountId: agent.accountId, agentId: agent.agentId }
-    })
+    push(grokOption(agent))
   }
   if (statelessTargets.length > 0) {
     const statelessIdsByPlatform = new Map<StatelessBotPlatform, string[]>()
@@ -251,9 +335,27 @@ export async function listAllowedDispatchTargets(
       }
     }
   }
+  const museAccountById = new Map(museAccounts.map((account) => [account.accountId, account]))
   for (const account of museAccounts) {
     if (!museAccountIds.has(account.accountId)) continue
     push(museOption(account))
+  }
+  for (const { accountId, sessions } of museSessionLists) {
+    const account = museAccountById.get(accountId)
+    const wanted = museSessionIdsByAccount.get(accountId)
+    if (!account || !wanted) continue
+    if (sessions === undefined) {
+      // Transient gateway/proxy failure: keep the explicitly allowlisted target listed with a
+      // generic title instead of making it vanish; execution still verifies the session upstream.
+      for (const sessionId of wanted) push(museSessionOption(account, { sessionId, title: '' }))
+      continue
+    }
+    const byId = new Map(sessions.map((session) => [session.sessionId, session]))
+    for (const sessionId of wanted) {
+      const session = byId.get(sessionId)
+      // Deleted upstream: omit from list_agents (delegate_task also fails with session_not_found).
+      if (session) push(museSessionOption(account, session))
+    }
   }
   for (const room of rooms) {
     if (!roomIds.has(room.roomId) || !isRoomEligibleDispatchTarget(room)) continue
@@ -276,6 +378,23 @@ export async function runDelegatedDispatchTask(
   if (isDispatchRoomTarget(target)) {
     const runRoom = deps.runRoomTask ?? runRendererRoomTask
     return runRoom(target.roomId, task, signal)
+  }
+  if (isDispatchSessionTarget(target)) {
+    const sessionId = target.sessionId.trim()
+    if (!isValidDispatchSessionId(sessionId)) {
+      throw new Error('Meta Muse conversation id is invalid for this dispatch target.')
+    }
+    const listMuse = deps.listMuseAccounts ?? listRendererMuseAccounts
+    const runMuseSession = deps.runMuseSessionTask ?? runDelegatedMuseSessionTask
+    // Re-verify the Muse account still exists at execution time so a removed account never runs.
+    const accounts = await listMuse()
+    signal.throwIfAborted()
+    if (!accounts.some((account) => account.accountId === target.accountId)) {
+      throw new Error(`No ${platformDisplayName('meta-muse')} account matches this dispatch target.`)
+    }
+    const reply = await runMuseSession(target.accountId, sessionId, task, signal)
+    if (!reply.trim()) throw new Error(`The ${platformDisplayName('meta-muse')} bot did not return a text reply.`)
+    return reply
   }
   const platform = dispatchBotPlatform(target)
   if (!isDispatchDelegatableBotPlatform(platform)) {

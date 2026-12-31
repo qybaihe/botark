@@ -1235,6 +1235,17 @@ export class MuseSessionManager {
     return this.native.get(accountId)
   }
 
+  /**
+   * True while an interactive BotArk turn (direct chat, room turn, or option-widget tap, over
+   * either the native or hook transport) is in flight on `sessionId` for `accountId`. Used by
+   * Dispatch MCP continuable-conversation delegation (#376) to refuse interleaving two turns.
+   */
+  hasActiveTurnOnSession(accountId: string, sessionId: string): boolean {
+    if (!sessionId) return false
+    const turn = this.activeStreams.get(accountId)
+    return Boolean(turn && turn.sessionId === sessionId)
+  }
+
   private async hasSessionCookie(accountId: string, signal?: AbortSignal): Promise<boolean> {
     const ses = electronSession.fromPartition(partitionForAccount(accountId))
     const read = () => ses.cookies.get({ name: 'hatch_sess' })

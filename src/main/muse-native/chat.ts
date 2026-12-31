@@ -89,6 +89,13 @@ export type {
 /** Abort reason for a turn replaced by a newer send: stop locally, keep it running server-side. */
 export const MUSE_STREAM_SUPERSEDED = 'superseded'
 export const MUSE_STREAM_STOPPED = 'stopped'
+/**
+ * Thrown when a strict (`strictTurnHistory`) turn's `chat.stream` ACK omits `message_id`: without
+ * the ACKed user message id, history recovery cannot safely attribute rows to this turn, so the
+ * run is cancelled upstream and failed closed instead of risking a prior-history backfill (#376).
+ */
+export const MUSE_ACK_MISSING_MESSAGE_ID =
+  'Meta Muse did not return a message id for this delegated turn; the run was cancelled.'
 
 /**
  * Upper bound on post-reply inactivity while `activity_code` stays busy after
@@ -273,6 +280,13 @@ export interface StreamChatInput {
    * to fail closed; interactive callers omit it and keep waiting for the Decision Inbox.
    */
   onApprovalPending?: () => void
+  /**
+   * When `false`, a session-lifecycle rejection on `chat.stream` is rethrown instead of retrying
+   * once as a fresh draft without `session_id`. Defaults to `true` (interactive behavior).
+   */
+  allowSessionFallback?: boolean
+  /** Forwarded to `historyAssistantsAfterTurn` as `strictPostTurn` (continuable-session isolation). */
+  strictTurnHistory?: boolean
 }
 
 /** Build chat.stream `items` from text + optional attachment items. */
@@ -970,7 +984,8 @@ export async function streamChat(
     applyHistoryRows(historyAssistantsAfterTurn(hist, {
       ackUserMessageId,
       knownAssistantIds: new Set(order),
-      turnStartedAtMs
+      turnStartedAtMs,
+      ...(input.strictTurnHistory ? { strictPostTurn: true } : {})
     }))
   }
 
@@ -1055,7 +1070,14 @@ export async function streamChat(
     try {
       sent = await openSend(params)
     } catch (error) {
-      if (!input.sessionId || !isMuseSessionLifecycleError(error) || signal.aborted) throw error
+      if (
+        !input.sessionId ||
+        input.allowSessionFallback === false ||
+        !isMuseSessionLifecycleError(error) ||
+        signal.aborted
+      ) {
+        throw error
+      }
       // Rejected before ACK, so the user turn was not accepted: safe to retry
       // once as a fresh draft and adopt the newly allocated session_id (#255).
       earlyEvents.length = 0
@@ -1071,6 +1093,13 @@ export async function streamChat(
     if (ack['ok'] === false || (!ackUserMessageId && !ackSession)) throw new Error('Muse did not acknowledge this send')
     if (sessionId && ackSession && ackSession !== sessionId) throw new Error('Muse acknowledged a different chat session')
     sessionId ||= ackSession
+    if (input.strictTurnHistory && !ackUserMessageId) {
+      // Fail closed (#376 security review): without the ACKed user message id, `recoverHistory`
+      // cannot prove which rows belong to this turn. Cancel the run upstream and abort before
+      // `started` is set so no events or `chat.history` rows are ever collected.
+      cancelUpstream(sessionId)
+      throw new Error(MUSE_ACK_MISSING_MESSAGE_ID)
+    }
     started = true
     input.onAck?.(sessionId || undefined)
     sharedTurnMatches = !earlyEvents.some(({ event, scoped }) => !scoped && event.name === 'message.user' && mine(event.payload))

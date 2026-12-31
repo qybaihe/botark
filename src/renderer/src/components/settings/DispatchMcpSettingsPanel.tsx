@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronDown, Code2, Copy, Eye, Globe, KeyRound, Lock, Plus, Power, RefreshCw, RotateCw, ScrollText, ShieldCheck, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, Code2, Copy, Eye, Globe, KeyRound, Lock, Plus, Power, RefreshCw, RotateCw, ScrollText, ShieldCheck, Trash2, X } from 'lucide-react'
 import {
   canonicalDispatchTargetId,
   DEFAULT_DISPATCH_CATEGORY_POLICIES,
   DISPATCH_DOT_INSTRUCTION,
   DISPATCH_OPERATION_CATEGORIES,
+  isDispatchSessionTarget,
   isRoomEligibleDispatchTarget,
   type DispatchAgentTarget,
   type DispatchAuditDecision,
@@ -50,6 +51,14 @@ function targetKey(target: DispatchAgentTarget): string {
 function targetPlatformBadge(option: DispatchTargetOption, tr: TFn): string {
   if (option.kind === 'room') return tr('Room')
   return PLATFORMS.find((platform) => platform.id === option.platformId)?.name ?? option.platformId
+}
+
+function formatSessionUpdatedAt(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(ms))
+  } catch {
+    return new Date(ms).toLocaleString()
+  }
 }
 
 function categoryLabel(category: DispatchOperationCategory, tr: TFn): string {
@@ -256,6 +265,8 @@ export function DispatchMcpSettingsPanel() {
     setAudienceDraft(state.config.cloudflareAccess?.audience ?? '')
   }, [state])
 
+  const allowedTargets = useMemo(() => state?.config.allowedTargets ?? [], [state?.config.allowedTargets])
+
   const options = useMemo(() => {
     const byId = new Map<string, DispatchTargetOption>()
     for (const bot of grokBots) {
@@ -295,22 +306,55 @@ export function DispatchMcpSettingsPanel() {
         roomMode: room.mode === 'manual' ? 'manual' : 'auto'
       })
     }
+    // Keep explicitly allowlisted continuable conversations visible and removable even when
+    // `sessions.list` no longer returns them (deleted upstream or account temporarily offline).
+    for (const target of allowedTargets) {
+      if (!isDispatchSessionTarget(target)) continue
+      const id = canonicalDispatchTargetId(target)
+      if (byId.has(id)) continue
+      const account = accounts[target.accountId]
+      byId.set(id, {
+        id,
+        kind: 'session',
+        platformId: 'meta-muse',
+        name: target.sessionId,
+        description: '',
+        accountLabel: account?.label || account?.displayName || account?.handle || target.accountId,
+        target,
+        mode: 'continue'
+      })
+    }
     return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name))
-  }, [grokBots, accounts, catalog, rooms])
+  }, [grokBots, accounts, catalog, rooms, allowedTargets])
+
+  const hasMuseOptions = useMemo(() => options.some((option) => option.platformId === 'meta-muse'), [options])
+
+  const missingSessionIds = useMemo(() => {
+    const known = new Set(catalog.map((option) => option.id))
+    const missing = new Set<string>()
+    for (const target of allowedTargets) {
+      if (!isDispatchSessionTarget(target)) continue
+      const id = canonicalDispatchTargetId(target)
+      if (!known.has(id)) missing.add(id)
+    }
+    return missing
+  }, [catalog, allowedTargets])
 
   const optionGroups = useMemo(() => {
     const grok = options.filter((option) => option.kind === 'bot' && option.platformId === 'grok')
     const otherBots = options.filter((option) => option.kind === 'bot' && option.platformId !== 'grok')
+    const museSessions = options
+      .filter((option) => option.kind === 'session')
+      .sort((a, b) => (b.sessionUpdatedAtMs ?? 0) - (a.sessionUpdatedAtMs ?? 0))
     const roomOptions = options.filter((option) => option.kind === 'room')
     return [
       { key: 'grok', labelKey: 'Grok Bot agents', items: grok },
       { key: 'other-bots', labelKey: 'Other platform bots', items: otherBots },
+      { key: 'muse-sessions', labelKey: 'Continuable Meta Muse conversations', items: museSessions },
       { key: 'rooms', labelKey: 'Collaboration rooms', items: roomOptions }
-    ].filter((group) => group.items.length > 0)
-  }, [options])
+    ].filter((group) => group.items.length > 0 || (group.key === 'muse-sessions' && hasMuseOptions))
+  }, [options, hasMuseOptions])
 
-  const hasMuseOptions = useMemo(() => options.some((option) => option.platformId === 'meta-muse'), [options])
-  const allowedTargets = state?.config.allowedTargets ?? []
   const allowedSet = useMemo(() => new Set(allowedTargets.map(targetKey)), [allowedTargets])
   const policies = state?.config.categoryPolicies ?? DEFAULT_DISPATCH_CATEGORY_POLICIES
   const tokens = useMemo(() => state?.config.tokens ?? [], [state?.config.tokens])
@@ -596,7 +640,7 @@ export function DispatchMcpSettingsPanel() {
           <div>
             <h3 className="text-[14px] font-semibold text-ink">{tr('Allowed bots & rooms')}</h3>
             <p className="mt-0.5 text-[12.5px] text-ink-secondary">
-              {tr('Only checked bots and rooms are visible to external AI apps. Bot tasks run in a fresh, isolated session with only the task text; room tasks post only that text through the room’s normal orchestration.')}
+              {tr('Only checked targets are visible to external AI apps. Bot tasks run in a fresh, isolated session with only the task text unless you explicitly check a continuable Meta Muse conversation below; room tasks post only that text through the room’s normal orchestration.')}
             </p>
             <p className="mt-0.5 text-[12.5px] text-ink-muted">
               {tr('Local rooms and live runs follow the same scope: a room is visible when it is checked above or when every bot member is an allowed bot.')}
@@ -623,13 +667,36 @@ export function DispatchMcpSettingsPanel() {
                 <div className="mb-1 px-1 text-[11.5px] font-medium uppercase tracking-wide text-ink-muted">
                   {tr(group.labelKey)}
                 </div>
+                {group.key === 'muse-sessions' && (
+                  <div
+                    role="note"
+                    data-dispatch-muse-continue-warning="true"
+                    className="mb-2 flex items-start gap-2 rounded-xl border border-status-attention/30 bg-status-attention/8 px-3.5 py-2.5 text-[12px] text-ink-secondary"
+                  >
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-attention-ink" aria-hidden />
+                    <span>
+                      {tr('External AI agents you authorize can see and append to the history of each conversation you check below. Only check specific conversations you want to share — there is no switch to expose all conversations. Uncheck a conversation to revoke access.')}
+                    </span>
+                  </div>
+                )}
+                {group.items.length === 0 ? (
+                  <p className="rounded-xl bg-main px-3.5 py-2.5 text-[12px] text-ink-muted ring-1 ring-line/60">
+                    {tr('No Meta Muse conversations found yet. Open Meta Muse in BotArk, then refresh this list.')}
+                  </p>
+                ) : (
                 <ul className="flex flex-col divide-y divide-line/60 rounded-xl bg-main ring-1 ring-line/60">
                   {group.items.map((option) => {
                     const checked = allowedSet.has(option.id)
+                    const isSession = option.kind === 'session'
+                    const sessionMissing = isSession && missingSessionIds.has(option.id)
                     const subtitle =
                       option.kind === 'room'
                         ? `${option.roomMode === 'manual' ? tr('Manual @') : tr('Auto')} · ${tr('{count} members', { count: option.memberCount ?? 0 })}`
-                        : option.accountLabel
+                        : sessionMissing
+                          ? `${option.accountLabel} · ${tr('Unavailable Meta Muse conversation (it may have been deleted); uncheck to remove it.')}`
+                          : isSession && option.sessionUpdatedAtMs
+                            ? `${option.accountLabel} · ${tr('Updated {time}', { time: formatSessionUpdatedAt(option.sessionUpdatedAtMs) })}`
+                            : option.accountLabel
                     return (
                       <li key={option.id} data-allowlist-target={option.id}>
                         <label className="flex cursor-pointer items-start gap-3 px-3.5 py-2.5 hover:bg-hover/50">
@@ -646,10 +713,18 @@ export function DispatchMcpSettingsPanel() {
                               <span className="shrink-0 rounded-full bg-accent-600/10 px-1.5 py-0.5 text-[10px] font-medium text-accent-700">
                                 {targetPlatformBadge(option, tr)}
                               </span>
+                              {isSession && (
+                                <span
+                                  data-dispatch-continue-badge="true"
+                                  className="shrink-0 rounded-full bg-status-attention/12 px-1.5 py-0.5 text-[10px] font-medium text-status-attention-ink"
+                                >
+                                  {tr('Continue')}
+                                </span>
+                              )}
                             </span>
                             <span className="block truncate text-[11.5px] text-ink-muted">
                               {subtitle}
-                              {option.description ? ` · ${option.description}` : ''}
+                              {!isSession && option.description ? ` · ${option.description}` : ''}
                             </span>
                           </span>
                         </label>
@@ -657,6 +732,7 @@ export function DispatchMcpSettingsPanel() {
                     )
                   })}
                 </ul>
+                )}
               </div>
             ))}
           </div>
@@ -1379,7 +1455,7 @@ export function DispatchMcpSettingsPanel() {
                             : 'bg-surface text-ink-muted ring-1 ring-line hover:text-ink'
                         )}
                       >
-                        {opt.name}
+                        {opt.kind === 'session' ? `${opt.name} · ${tr('Continue')}` : opt.name}
                       </button>
                     )
                   })}
@@ -1503,6 +1579,19 @@ export function DispatchMcpSettingsPanel() {
                   )}
                   <code className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary">{entry.tool}</code>
                   <span className="text-ink-muted">{categoryLabel(entry.category, tr)}</span>
+                  {entry.targetMode && (
+                    <span
+                      data-audit-target-mode={entry.targetMode}
+                      className={cn(
+                        'rounded-full px-1.5 py-0.5 text-[10.5px] font-medium',
+                        entry.targetMode === 'continue'
+                          ? 'bg-status-attention/12 text-status-attention-ink'
+                          : 'bg-sunken text-ink-muted'
+                      )}
+                    >
+                      {entry.targetMode === 'continue' ? tr('Continue') : tr('Fresh')}
+                    </span>
+                  )}
                   <span className={cn('ml-auto rounded-full px-2 py-0.5 text-[10.5px] font-medium', decisionBadgeClass(entry.decision))}>
                     {decisionBadgeLabel(entry.decision, tr)}
                   </span>

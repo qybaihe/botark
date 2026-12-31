@@ -2,21 +2,39 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   canonicalDispatchTargetId,
   DEFAULT_DISPATCH_CATEGORY_POLICIES,
+  DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS,
+  DISPATCH_SESSION_ID_MAX_CHARS,
+  DISPATCH_TARGET_ID_MAX_CHARS,
   type DispatchAgentTarget,
   type DispatchCategoryPolicies
 } from '@shared/dispatchMcp'
+import { ActiveRunsRegistry } from './activeRuns'
 import type { DispatchAuditInput } from './dispatchAuditLog'
+import {
+  MUSE_DISPATCH_SESSION_BUSY_ERROR,
+  MUSE_DISPATCH_SESSION_NOT_FOUND_ERROR,
+  MuseDispatchError
+} from './dispatchMuse'
 import {
   generateDispatchToken,
   hashDispatchToken,
+  resolveAllowedTarget,
   startDispatchMcpServer,
   type DispatchCallerContext,
   type RunningDispatchServer
 } from './dispatchServer'
+import { sanitizeDispatchTargets } from './dispatchStore'
 
 const GROK_TARGET: DispatchAgentTarget = { accountId: 'acc-1', agentId: 'agent-research' }
 const QWEN_TARGET: DispatchAgentTarget = { kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' }
 const MUSE_TARGET: DispatchAgentTarget = { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' }
+const MUSE_SESSION_TARGET: DispatchAgentTarget = {
+  kind: 'session',
+  platformId: 'meta-muse',
+  accountId: 'muse_1',
+  sessionId: 'sess_launch'
+}
+const MUSE_SESSION_ID = 'session:meta-muse:muse_1:sess_launch'
 const ROOM_TARGET: DispatchAgentTarget = { kind: 'room', roomId: 'room_research' }
 const OTHER_ROOM: DispatchAgentTarget = { kind: 'room', roomId: 'room_private' }
 
@@ -24,6 +42,14 @@ const CATALOG = [
   { id: 'acc-1:agent-research', name: 'Research Bot', description: 'Finds sources', kind: 'bot' as const, platformId: 'grok' },
   { id: 'bot:qwen:qwen_1', name: 'Qwen (API Key)', description: 'Stateless', kind: 'bot' as const, platformId: 'qwen' },
   { id: 'bot:meta-muse:muse_1', name: 'Meta Muse', description: 'Fresh session', kind: 'bot' as const, platformId: 'meta-muse' },
+  {
+    id: MUSE_SESSION_ID,
+    name: 'Launch plan',
+    description: 'Continues this existing Meta Muse conversation',
+    kind: 'session' as const,
+    platformId: 'meta-muse',
+    mode: 'continue' as const
+  },
   { id: 'room:room_research', name: 'Research Squad', description: 'Collaboration room', kind: 'room' as const, platformId: 'room' }
 ]
 
@@ -81,6 +107,7 @@ describe('Dispatch MCP multi-platform & room targets (#376)', () => {
     runTask?: (target: DispatchAgentTarget, task: string, signal: AbortSignal) => Promise<string>
     requestApproval?: () => Promise<'approved' | 'denied'>
     onAudit?: (entry: DispatchAuditInput) => void
+    activeRuns?: ActiveRunsRegistry
   }) {
     const audit: DispatchAuditInput[] = []
     const tokens = opts.tokenScopes ?? { main: opts.globalAllowlist }
@@ -125,6 +152,7 @@ describe('Dispatch MCP multi-platform & room targets (#376)', () => {
         return CATALOG.filter((entry) => keys.has(entry.id))
       },
       runTask,
+      ...(opts.activeRuns ? { activeRuns: opts.activeRuns } : {}),
       ...(opts.requestApproval ? { requestApproval: opts.requestApproval } : {}),
       onAudit: (entry) => {
         audit.push(entry)
@@ -532,5 +560,218 @@ describe('Dispatch MCP multi-platform & room targets (#376)', () => {
     for (const fragment of ['socks5://a', 'socks5', 'not valid JSON', 'Unexpected token', '代理配置无法读取']) {
       expect(serialized, `external result leaked ${fragment}`).not.toContain(fragment)
     }
+  })
+
+  it('refuses a non-allowlisted continuable session id with agent_not_allowed, audits out_of_scope, and makes zero Muse calls (#376)', async () => {
+    const runTask = vi.fn(async () => 'should never run')
+    // The fresh Muse target for the same account IS allowlisted; the continuable conversation is not.
+    const ctx = await startServer({
+      globalAllowlist: [MUSE_TARGET],
+      tokenScopes: { main: [MUSE_TARGET, MUSE_SESSION_TARGET] },
+      runTask
+    })
+
+    const listed = await callTool(ctx.server.mcpUrl, ctx.token(), 'list_agents')
+    expect((listed.payload['agents'] as Array<{ id: string }>).map((a) => a.id)).toEqual(['bot:meta-muse:muse_1'])
+
+    for (const agentId of [MUSE_SESSION_ID, 'sess_launch', 'session:meta-muse:muse_1:sess_other']) {
+      const res = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', { agent_id: agentId, task: 'Continue' })
+      expect(res.isError).toBe(true)
+      expect(res.payload['error']).toBe('agent_not_allowed')
+    }
+    expect(runTask).not.toHaveBeenCalled()
+    expect(ctx.audit.filter((e) => e.decision === 'out_of_scope').map((e) => e.target)).toEqual([
+      MUSE_SESSION_ID,
+      'sess_launch',
+      'session:meta-muse:muse_1:sess_other'
+    ])
+  })
+
+  it('marks fresh vs continuable Muse targets in list_agents and isolates scoped tokens in both directions (#376)', async () => {
+    const seen: DispatchAgentTarget[] = []
+    const ctx = await startServer({
+      globalAllowlist: [MUSE_TARGET, MUSE_SESSION_TARGET],
+      tokenScopes: { freshOnly: [MUSE_TARGET], continueOnly: [MUSE_SESSION_TARGET] },
+      runTask: async (target, task) => {
+        seen.push(target)
+        return `reply from ${canonicalDispatchTargetId(target)}: ${task}`
+      }
+    })
+
+    const continueListed = await callTool(ctx.server.mcpUrl, ctx.token('continueOnly'), 'list_agents')
+    expect(continueListed.payload).toEqual({
+      agents: [
+        {
+          id: MUSE_SESSION_ID,
+          name: 'Launch plan',
+          description: 'Continues this existing Meta Muse conversation',
+          kind: 'session',
+          platform: 'meta-muse',
+          mode: 'continue'
+        }
+      ]
+    })
+    const freshListed = await callTool(ctx.server.mcpUrl, ctx.token('freshOnly'), 'list_agents')
+    expect((freshListed.payload['agents'] as Array<{ id: string }>).map((a) => a.id)).toEqual(['bot:meta-muse:muse_1'])
+
+    // A fresh-scoped token cannot reach the continuable conversation; a continue-scoped token cannot reach fresh.
+    const freshToContinue = await callTool(ctx.server.mcpUrl, ctx.token('freshOnly'), 'delegate_task', {
+      agent_id: MUSE_SESSION_ID,
+      task: 'Escalate'
+    })
+    expect(freshToContinue.payload['error']).toBe('agent_not_allowed')
+    const continueToFresh = await callTool(ctx.server.mcpUrl, ctx.token('continueOnly'), 'delegate_task', {
+      agent_id: 'bot:meta-muse:muse_1',
+      task: 'Escalate'
+    })
+    expect(continueToFresh.payload['error']).toBe('agent_not_allowed')
+    // A bare accountId on a continue-only token never resolves to the continuable conversation.
+    const bareAccount = await callTool(ctx.server.mcpUrl, ctx.token('continueOnly'), 'delegate_task', {
+      agent_id: 'muse_1',
+      task: 'Escalate'
+    })
+    expect(bareAccount.payload['error']).toBe('agent_not_allowed')
+    expect(seen).toEqual([])
+
+    // The continue-scoped token delegates using the exact canonical id; the fresh token cannot read its result.
+    const delegated = await callTool(ctx.server.mcpUrl, ctx.token('continueOnly'), 'delegate_task', {
+      agent_id: MUSE_SESSION_ID,
+      task: 'What is the next milestone?'
+    })
+    expect(delegated.payload).toMatchObject({
+      status: 'completed',
+      result: `reply from ${MUSE_SESSION_ID}: What is the next milestone?`
+    })
+    expect(seen).toEqual([MUSE_SESSION_TARGET])
+
+    const crossRead = await callTool(ctx.server.mcpUrl, ctx.token('freshOnly'), 'get_task_result', {
+      task_id: delegated.payload['task_id']
+    })
+    expect(crossRead.payload).toMatchObject({ status: 'not_found' })
+  })
+
+  it('records targetMode fresh vs continue in the audit log and maps session_busy / session_not_found (#376)', async () => {
+    const ctx = await startServer({
+      globalAllowlist: [MUSE_TARGET, MUSE_SESSION_TARGET],
+      runTask: async (target, task) => {
+        if (canonicalDispatchTargetId(target) === MUSE_SESSION_ID) {
+          if (task === 'busy') throw new MuseDispatchError('session_busy', MUSE_DISPATCH_SESSION_BUSY_ERROR)
+          if (task === 'gone') throw new MuseDispatchError('session_not_found', MUSE_DISPATCH_SESSION_NOT_FOUND_ERROR)
+        }
+        return `ok:${task}`
+      }
+    })
+
+    const freshRes = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: 'bot:meta-muse:muse_1',
+      task: 'fresh task'
+    })
+    expect(freshRes.payload['status']).toBe('completed')
+    const continueRes = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: MUSE_SESSION_ID,
+      task: 'continue task'
+    })
+    expect(continueRes.payload['status']).toBe('completed')
+
+    const busyRes = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: MUSE_SESSION_ID,
+      task: 'busy'
+    })
+    expect(busyRes.payload).toMatchObject({
+      status: 'failed',
+      error_code: 'session_busy',
+      error: MUSE_DISPATCH_SESSION_BUSY_ERROR
+    })
+    const goneRes = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: MUSE_SESSION_ID,
+      task: 'gone'
+    })
+    expect(goneRes.payload).toMatchObject({
+      status: 'failed',
+      error_code: 'session_not_found',
+      error: MUSE_DISPATCH_SESSION_NOT_FOUND_ERROR
+    })
+
+    const delegated = ctx.audit.filter((e) => e.tool === 'delegate_task')
+    expect(delegated.map((e) => ({ target: e.target, targetMode: e.targetMode, outcome: e.outcome, errorCategory: e.errorCategory }))).toEqual([
+      { target: 'bot:meta-muse:muse_1', targetMode: 'fresh', outcome: 'ok', errorCategory: undefined },
+      { target: MUSE_SESSION_ID, targetMode: 'continue', outcome: 'ok', errorCategory: undefined },
+      { target: MUSE_SESSION_ID, targetMode: 'continue', outcome: 'error', errorCategory: 'session_busy' },
+      { target: MUSE_SESSION_ID, targetMode: 'continue', outcome: 'error', errorCategory: 'session_not_found' }
+    ])
+  })
+
+  it('aborts an in-flight continued-session delegation on token revocation and isolates live-run visibility (#376)', async () => {
+    const activeRuns = new ActiveRunsRegistry()
+    const started = deferred<void>()
+    let capturedSignal: AbortSignal | undefined
+    const ctx = await startServer({
+      globalAllowlist: [MUSE_TARGET, MUSE_SESSION_TARGET],
+      tokenScopes: { continueOnly: [MUSE_SESSION_TARGET], freshOnly: [MUSE_TARGET] },
+      policies: { manage: 'allow' },
+      activeRuns,
+      runTask: (_target, _task, signal) => {
+        capturedSignal = signal
+        started.resolve()
+        return new Promise<string>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('continued turn cancelled upstream')), { once: true })
+        })
+      }
+    })
+
+    const inflight = callTool(ctx.server.mcpUrl, ctx.token('continueOnly'), 'delegate_task', {
+      agent_id: MUSE_SESSION_ID,
+      task: 'Long continued task'
+    })
+    await started.promise
+
+    // The continued-session run is visible to its own token and invisible to the fresh-scoped token.
+    const ownRuns = await callTool(ctx.server.mcpUrl, ctx.token('continueOnly'), 'list_active_runs')
+    const ownRunIds = (ownRuns.payload['runs'] as Array<{ runId: string }>).map((r) => r.runId)
+    expect(ownRunIds).toHaveLength(1)
+    expect(JSON.stringify(ownRuns.payload)).not.toContain('sess_launch')
+    const freshRuns = await callTool(ctx.server.mcpUrl, ctx.token('freshOnly'), 'list_active_runs')
+    expect(freshRuns.payload['runs']).toEqual([])
+    const freshStop = await callTool(ctx.server.mcpUrl, ctx.token('freshOnly'), 'stop_run', { run_id: ownRunIds[0]! })
+    expect(freshStop.payload['error']).toBe('run_not_found')
+    expect(capturedSignal?.aborted).toBe(false)
+
+    ctx.revoke('continueOnly')
+    expect(capturedSignal?.aborted).toBe(true)
+    const res = await inflight
+    expect(res.status).toBe(401)
+    expect(res.payload['error']).toBe('token_revoked')
+    expect(
+      ctx.audit.some((e) => e.decision === 'revoked' && e.target === MUSE_SESSION_ID && e.targetMode === 'continue')
+    ).toBe(true)
+  })
+
+  it('resolves and delegates to a maximum-length continuable session id (256-char accountId + 256-char sessionId) (#376 NIT 3)', async () => {
+    const accountId = `a${'1'.repeat(DISPATCH_TARGET_ID_MAX_CHARS - 1)}`
+    const sessionId = `s${'2'.repeat(DISPATCH_SESSION_ID_MAX_CHARS - 1)}`
+    const [sanitized] = sanitizeDispatchTargets([{ kind: 'session', platformId: 'meta-muse', accountId, sessionId }])
+    expect(sanitized).toEqual({ kind: 'session', platformId: 'meta-muse', accountId, sessionId })
+    const canonicalId = canonicalDispatchTargetId(sanitized!)
+    expect(canonicalId.length).toBe(DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS)
+    expect(canonicalId.length).toBeGreaterThan(512)
+    expect(resolveAllowedTarget(canonicalId, [sanitized!])).toEqual(sanitized)
+    expect(resolveAllowedTarget(`${canonicalId}x`, [sanitized!])).toBeUndefined()
+
+    const runTask = vi.fn(async (target: DispatchAgentTarget) => `ok:${canonicalDispatchTargetId(target).length}`)
+    const ctx = await startServer({ globalAllowlist: [sanitized!], runTask })
+    const res = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: canonicalId,
+      task: 'Max length id'
+    })
+    expect(res.isError).toBeUndefined()
+    expect(res.payload).toMatchObject({ status: 'completed', result: `ok:${DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS}` })
+    expect(runTask).toHaveBeenCalledTimes(1)
+
+    const tooLong = await callTool(ctx.server.mcpUrl, ctx.token(), 'delegate_task', {
+      agent_id: `${canonicalId}x`,
+      task: 'Over cap'
+    })
+    expect(tooLong.payload['error']).toBe('agent_not_allowed')
+    expect(runTask).toHaveBeenCalledTimes(1)
   })
 })

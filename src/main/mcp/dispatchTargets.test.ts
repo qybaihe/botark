@@ -63,7 +63,16 @@ function makeDeps(overrides: Partial<DispatchTargetDeps> = {}): DispatchTargetDe
       { accountId: 'muse_1', label: 'Muse Work' },
       { accountId: 'muse_2', label: 'Muse Personal' }
     ]),
+    listMuseSessions: vi.fn(async (accountId) =>
+      accountId === 'muse_1'
+        ? [
+            { sessionId: 'sess_launch', title: 'Launch plan\u202e token=supersecretvalue123', updatedAtMs: 1_800_000_002_000 },
+            { sessionId: 'sess_budget', title: 'Budget review', updatedAtMs: 1_800_000_001_000 }
+          ]
+        : []
+    ),
     runMuseTask: vi.fn(async (accountId, task) => `muse:${accountId}:${task}`),
+    runMuseSessionTask: vi.fn(async (accountId, sessionId, task) => `muse:${accountId}:${sessionId}:${task}`),
     listRooms: async () => [GROK_ROOM, FO_ROOM, GEMINI_WEB_ROOM, EMPTY_ROOM],
     runRoomTask: vi.fn(async (roomId, task) => `${roomId} replied to ${task}`),
     ...overrides
@@ -178,8 +187,77 @@ describe('dispatchTargets catalog (#376)', () => {
     const catalog = await listAllDispatchTargetOptions(makeDeps())
     expect(catalog.filter((o) => o.platformId === 'meta-muse').map((o) => o.id)).toEqual([
       'bot:meta-muse:muse_1',
-      'bot:meta-muse:muse_2'
+      'bot:meta-muse:muse_2',
+      'session:meta-muse:muse_1:sess_launch',
+      'session:meta-muse:muse_1:sess_budget'
     ])
+    expect(catalog.find((o) => o.id === 'bot:meta-muse:muse_1')?.mode).toBe('fresh')
+  })
+
+  it('lists continuable Muse conversations in the Settings catalog with sanitized titles, updated time, and per-account failure isolation (#376)', async () => {
+    const { listAllDispatchTargetOptions } = await import('./dispatchTargets')
+    const catalog = await listAllDispatchTargetOptions(
+      makeDeps({
+        listMuseSessions: async (accountId) => {
+          if (accountId === 'muse_2') throw new Error('proxy unreadable')
+          return [{ sessionId: 'sess_launch', title: 'Launch\u202e plan api_key=sk-1234567890abcdef', updatedAtMs: 1_800_000_002_000 }]
+        }
+      })
+    )
+    const sessionOptions = catalog.filter((o) => o.kind === 'session')
+    expect(sessionOptions).toHaveLength(1)
+    expect(sessionOptions[0]).toMatchObject({
+      id: 'session:meta-muse:muse_1:sess_launch',
+      kind: 'session',
+      platformId: 'meta-muse',
+      mode: 'continue',
+      accountLabel: 'Muse Work',
+      sessionUpdatedAtMs: 1_800_000_002_000,
+      target: { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_launch' }
+    })
+    expect(sessionOptions[0]!.name).not.toContain('\u202e')
+    expect(sessionOptions[0]!.name).not.toContain('sk-1234567890abcdef')
+    // A failing account never removes its own fresh target or breaks the rest of the catalog.
+    expect(catalog.some((o) => o.id === 'bot:meta-muse:muse_2')).toBe(true)
+    expect(catalog.some((o) => o.id === 'room:room_research')).toBe(true)
+  })
+
+  it('resolves allowlisted continuable conversations by title, omits deleted ones, and skips sessions.list when none are allowlisted (#376)', async () => {
+    const listed = await listAllowedDispatchTargets(
+      [
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_budget' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_deleted' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_removed', sessionId: 'sess_x' }
+      ],
+      makeDeps()
+    )
+    expect(listed.map((o) => ({ id: o.id, kind: o.kind, mode: o.mode, name: o.name }))).toEqual([
+      { id: 'bot:meta-muse:muse_1', kind: 'bot', mode: 'fresh', name: 'Meta Muse' },
+      { id: 'session:meta-muse:muse_1:sess_budget', kind: 'session', mode: 'continue', name: 'Budget review' }
+    ])
+
+    // When sessions.list is temporarily unavailable, the allowlisted target stays visible with a fallback title.
+    const degraded = await listAllowedDispatchTargets(
+      [{ kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_budget' }],
+      makeDeps({
+        listMuseSessions: async () => {
+          throw new Error('gateway offline')
+        }
+      })
+    )
+    expect(degraded.map((o) => ({ id: o.id, mode: o.mode, name: o.name }))).toEqual([
+      { id: 'session:meta-muse:muse_1:sess_budget', mode: 'continue', name: 'Meta Muse conversation' }
+    ])
+
+    // Perf invariant (#383): fresh-only Muse allowlists never pay for sessions.list.
+    const listMuseSessions = vi.fn(async () => [])
+    const freshOnly = await listAllowedDispatchTargets(
+      [{ kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' }],
+      makeDeps({ listMuseSessions })
+    )
+    expect(freshOnly.map((o) => o.id)).toEqual(['bot:meta-muse:muse_1'])
+    expect(listMuseSessions).not.toHaveBeenCalled()
   })
 })
 
@@ -232,6 +310,32 @@ describe('runDelegatedDispatchTask routing (#376)', () => {
       )
     ).rejects.toThrow(/No Meta Muse account matches/)
     expect(runMuseTask).not.toHaveBeenCalled()
+  })
+
+  it('routes continuable Meta Muse conversation targets to the continued-session runner and fails closed on a removed account (#376)', async () => {
+    const runMuseSessionTask = vi.fn(async (accountId: string, sessionId: string, task: string) => `continued (${accountId}/${sessionId}): ${task}`)
+    const runMuseTask = vi.fn()
+    const target: DispatchAgentTarget = { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_launch' }
+    const result = await runDelegatedDispatchTask(
+      target,
+      'What is the next milestone?',
+      new AbortController().signal,
+      makeDeps({ runMuseSessionTask, runMuseTask })
+    )
+    expect(result).toBe('continued (muse_1/sess_launch): What is the next milestone?')
+    expect(runMuseSessionTask).toHaveBeenCalledWith('muse_1', 'sess_launch', 'What is the next milestone?', expect.any(AbortSignal))
+    expect(runMuseTask).not.toHaveBeenCalled()
+
+    const removedRunner = vi.fn()
+    await expect(
+      runDelegatedDispatchTask(
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_deleted', sessionId: 'sess_launch' },
+        'Hi',
+        new AbortController().signal,
+        makeDeps({ runMuseSessionTask: removedRunner })
+      )
+    ).rejects.toThrow(/No Meta Muse account matches/)
+    expect(removedRunner).not.toHaveBeenCalled()
   })
 
   it('routes room targets to the renderer room task runner', async () => {

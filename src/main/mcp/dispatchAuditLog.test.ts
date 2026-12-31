@@ -256,8 +256,54 @@ describe('DispatchAuditLog', () => {
     expect(onDisk).not.toContain('\\u202e')
   })
 
-  it('redacts presigned URL signatures in delegated task summaries and errors before persisting to disk', async () => {
-    const log = new DispatchAuditLog({ filePath, maxEntries: 5 })
+  it('persists targetMode (fresh vs continue) across 0600 disk reloads even when a UUID session id is redacted (#376)', async () => {
+    const log = new DispatchAuditLog({ filePath, maxEntries: 10 })
+    log.record({
+      tokenId: 'tok_1',
+      tokenLabel: 'Caller',
+      clientAddress: '127.0.0.1',
+      tool: 'delegate_task',
+      category: 'send',
+      target: 'bot:meta-muse:muse_1',
+      targetMode: 'fresh',
+      decision: 'allow',
+      outcome: 'ok'
+    })
+    log.record({
+      tokenId: 'tok_1',
+      tokenLabel: 'Caller',
+      clientAddress: '127.0.0.1',
+      tool: 'delegate_task',
+      category: 'send',
+      target: 'session:meta-muse:muse_1:a1b2c3d4-e5f6-4789-abcd-ef1234567890',
+      targetMode: 'continue',
+      decision: 'approved',
+      outcome: 'ok'
+    })
+    // Unknown targetMode values are dropped on record.
+    log.record({
+      tokenId: 'tok_1',
+      tokenLabel: 'Caller',
+      clientAddress: '127.0.0.1',
+      tool: 'delegate_task',
+      category: 'send',
+      target: 'room:room_1',
+      targetMode: 'bogus' as never,
+      decision: 'allow',
+      outcome: 'ok'
+    })
+
+    const info = await stat(filePath)
+    if (process.platform !== 'win32') expect(info.mode & 0o777).toBe(0o600)
+    const reloaded = new DispatchAuditLog({ filePath, maxEntries: 10 }).list()
+    const [roomEntry, continueEntry, freshEntry] = reloaded
+    expect(freshEntry).toMatchObject({ target: 'bot:meta-muse:muse_1', targetMode: 'fresh' })
+    expect(continueEntry?.targetMode).toBe('continue')
+    expect(continueEntry?.target?.startsWith('session:meta-muse:muse_1:')).toBe(true)
+    expect(roomEntry?.targetMode).toBeUndefined()
+  })
+
+  it('redacts presigned URL signatures in delegated task summaries and errors before persisting to disk', async () => {    const log = new DispatchAuditLog({ filePath, maxEntries: 5 })
     const sig = 'deadbeef0123456789deadbeef0123456789deadbeef0123456789deadbeef'
     const gcsSig = 'zZ9%2Fpresigned%2Bsig%3D'
     const entry = log.record({

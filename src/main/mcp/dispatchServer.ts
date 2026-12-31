@@ -5,14 +5,17 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js'
 import {
   canonicalDispatchTargetId,
+  DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS,
   dispatchBotPlatform,
   isDispatchRoomTarget,
+  isDispatchSessionTarget,
   type DispatchAgentTarget,
   type DispatchOperationCategory,
   type DispatchPolicyMode,
   type DispatchRoomMessagesSnapshot,
   type DispatchRoomSnapshot,
   type DispatchTargetKind,
+  type DispatchTargetMode,
   type DispatchTokenKind
 } from '@shared/dispatchMcp'
 import { MINI_APP_UNTRUSTED_NOTICE, type MiniAppSummaryView } from '@shared/miniApps'
@@ -61,21 +64,25 @@ const DISPATCH_TOOLS: Tool[] = [
     name: 'list_agents',
     description:
       'List the BotArk delegation targets this token is allowed to send tasks to: Grok Bot agents, stateless API bots ' +
-      '(Gemini, Qwen, Doubao), and local collaboration rooms. Returns { agents: [{ id, name, description, kind, platform }] } ' +
-      'where kind is "bot" or "room".',
+      '(Gemini, Qwen, Doubao), Meta Muse accounts (fresh isolated sessions), explicitly allowlisted continuable Meta Muse ' +
+      'conversations, and local collaboration rooms. Returns { agents: [{ id, name, description, kind, platform, mode? }] } ' +
+      'where kind is "bot", "session", or "room", and mode is "fresh" (isolated per task) or "continue" (appends to an ' +
+      'existing Meta Muse conversation whose history participants can see).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
   },
   {
     name: 'delegate_task',
     description:
-      'Delegate one self-contained task to an allowlisted BotArk bot or local collaboration room. ' +
-      'Bots run in a fresh, isolated session; rooms receive only this task text through their normal orchestration. ' +
+      'Delegate one self-contained task to an allowlisted BotArk bot, continuable Meta Muse conversation, or local collaboration room. ' +
+      'Bots (mode "fresh") run in a fresh, isolated session; continuable conversations (mode "continue") receive only this new task ' +
+      'text appended to that conversation and return only the reply produced after this call (prior history is never returned); ' +
+      'rooms receive only this task text through their normal orchestration. ' +
       'Pass only the current task text in `task` (never forward chat history or private transcripts). ' +
       'Returns { task_id, status, result } when finished, or { task_id, status: "running" } if still working—poll get_task_result with that task_id.',
     inputSchema: {
       type: 'object',
       properties: {
-        agent_id: { type: 'string', description: 'The `id` of a bot or room returned by list_agents.' },
+        agent_id: { type: 'string', description: 'The `id` of a bot, continuable conversation, or room returned by list_agents.' },
         task: { type: 'string', description: 'The self-contained task instruction to send to the target.' }
       },
       required: ['agent_id', 'task'],
@@ -232,6 +239,7 @@ export interface DispatchListedTarget {
   accountLabel?: string
   kind?: DispatchTargetKind
   platformId?: string
+  mode?: DispatchTargetMode
 }
 
 export interface DispatchServerDeps {
@@ -394,9 +402,12 @@ export { canonicalDispatchTargetId }
 /**
  * Resolve a caller-supplied `agent_id` strictly against the allowlist (fail closed).
  * Canonical ids (`${accountId}:${agentId}` for Grok, `bot:${platform}:${accountId}` for
- * stateless API bots, `room:${roomId}` for rooms) always match. A bare id (`agentId` for
- * Grok, `accountId` for a stateless bot, `roomId` for a room) is accepted only when it
- * uniquely identifies exactly one allowlisted target across all kinds.
+ * stateless API bots and fresh Meta Muse, `room:${roomId}` for rooms, and
+ * `session:meta-muse:${accountId}:${sessionId}` for continuable conversations) always match.
+ * A bare id (`agentId` for Grok, `accountId` for a stateless/fresh bot, `roomId` for a room)
+ * is accepted only when it uniquely identifies exactly one allowlisted target across all kinds.
+ * Continuable conversations intentionally have **no** bare-id shorthand: neither a bare
+ * `accountId` nor a bare `sessionId` can ever resolve to a continuable conversation.
  */
 export function resolveAllowedTarget(
   rawAgentId: unknown,
@@ -404,23 +415,30 @@ export function resolveAllowedTarget(
 ): DispatchAgentTarget | undefined {
   if (typeof rawAgentId !== 'string') return undefined
   const input = rawAgentId.trim()
-  if (!input || input.length > 512) return undefined
+  if (!input || input.length > DISPATCH_CANONICAL_TARGET_ID_MAX_CHARS) return undefined
   for (const target of allowlist) {
     if (canonicalDispatchTargetId(target) === input) {
       return { ...target }
     }
   }
-  const matches = allowlist.filter((target) =>
-    isDispatchRoomTarget(target)
-      ? target.roomId === input
-      : dispatchBotPlatform(target) === 'grok'
-        ? target.agentId === input
-        : target.accountId === input
-  )
+  const matches = allowlist.filter((target) => {
+    if (isDispatchSessionTarget(target)) return false
+    if (isDispatchRoomTarget(target)) return target.roomId === input
+    return dispatchBotPlatform(target) === 'grok' ? target.agentId === input : target.accountId === input
+  })
   if (matches.length === 1) {
     return { ...matches[0]! }
   }
   return undefined
+}
+
+/** Extract a whitelisted machine-readable failure code from a runner error (e.g. `session_busy`). */
+const KNOWN_TASK_ERROR_CODES: ReadonlySet<string> = new Set(['session_busy', 'session_not_found'])
+
+function taskErrorCode(error: unknown): string | undefined {
+  if (!(error instanceof Error) || error.name !== 'MuseDispatchError') return undefined
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' && KNOWN_TASK_ERROR_CODES.has(code) ? code : undefined
 }
 
 function normalizeClientAddress(raw: string | undefined): string {
@@ -620,6 +638,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
     const gateApproval = async (info: {
       summary: string
       target?: string
+      targetMode?: DispatchTargetMode
       agentName?: string
       accountLabel?: string
       legacyConfirm?: () => Promise<'approved' | 'denied'>
@@ -628,6 +647,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
       const withTarget = {
         ...auditBase,
         ...(auditTarget ? { target: auditTarget } : {}),
+        ...(info.targetMode ? { targetMode: info.targetMode } : {}),
         summary: info.summary
       }
       if (closed) {
@@ -735,7 +755,8 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
           name: agent.name,
           description: agent.description,
           kind: agent.kind ?? 'bot',
-          platform: agent.platformId ?? 'grok'
+          platform: agent.platformId ?? 'grok',
+          ...(agent.mode ? { mode: agent.mode } : {})
         }))
       })
     }
@@ -789,10 +810,14 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
       const task = rawTask ?? ''
       const targetId = canonicalDispatchTargetId(target)
       const isRoomTarget = isDispatchRoomTarget(target)
+      const isSessionTarget = isDispatchSessionTarget(target)
+      // Rooms omit `targetMode`; bot targets are always `fresh`, continuable conversations `continue`.
+      const targetMode: DispatchTargetMode | undefined = isRoomTarget ? undefined : isSessionTarget ? 'continue' : 'fresh'
+      const auditTarget = { target: targetId, ...(targetMode ? { targetMode } : {}) }
       if (!task || task.length > DISPATCH_MAX_TASK_CHARS) {
         emitAudit({
           ...auditBase,
-          target: targetId,
+          ...auditTarget,
           decision: 'allow',
           outcome: 'error',
           errorCategory: 'invalid_request'
@@ -807,7 +832,12 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
       }
 
       let decision: 'allow' | 'approved' = 'allow'
-      let agentName = isRoomTarget ? target.roomId : (target.agentId ?? target.accountId)
+      // Never fall back to the raw Muse `sessionId` for display: `ActiveRunView` exposes `botName`.
+      let agentName = isRoomTarget
+        ? target.roomId
+        : isSessionTarget
+          ? 'Meta Muse conversation'
+          : (target.agentId ?? target.accountId)
       if (policy === 'ask') {
         let accountLabel: string | undefined
         try {
@@ -818,7 +848,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
           /* fall back to the id for the approval prompt */
         }
         const gate = await gateApproval({
-          target: targetId,
+          ...auditTarget,
           agentName,
           ...(accountLabel ? { accountLabel } : {}),
           summary: task,
@@ -828,7 +858,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
         if (!resolveAllowedTarget(targetId, gate.scope)) {
           emitAudit({
             ...auditBase,
-            target: targetId,
+            ...auditTarget,
             summary: task,
             decision: 'out_of_scope',
             outcome: 'error',
@@ -849,7 +879,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
         onRevokedMidFlight()
         emitAudit({
           ...auditBase,
-          target: targetId,
+          ...auditTarget,
           summary: task,
           decision: 'revoked',
           outcome: 'error',
@@ -878,20 +908,35 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
               botName: agentName,
               platformId: 'room',
               roomId: target.roomId,
+              dispatchTargetId: targetId,
               phase: 'connecting',
               lastSummary: 'Delegated room task'
             }
-          : {
-              runId,
-              kind: 'bot',
-              botId: target.agentId ?? target.accountId,
-              botName: agentName,
-              platformId: dispatchBotPlatform(target),
-              accountId: target.accountId,
-              ...(target.agentId ? { agentId: target.agentId } : {}),
-              phase: 'connecting',
-              lastSummary: 'Delegated task'
-            },
+          : isSessionTarget
+            ? {
+                runId,
+                kind: 'bot',
+                botId: target.accountId,
+                botName: agentName,
+                platformId: 'meta-muse',
+                accountId: target.accountId,
+                sessionId: target.sessionId,
+                dispatchTargetId: targetId,
+                phase: 'connecting',
+                lastSummary: 'Delegated conversation task'
+              }
+            : {
+                runId,
+                kind: 'bot',
+                botId: target.agentId ?? target.accountId,
+                botName: agentName,
+                platformId: dispatchBotPlatform(target),
+                accountId: target.accountId,
+                ...(target.agentId ? { agentId: target.agentId } : {}),
+                dispatchTargetId: targetId,
+                phase: 'connecting',
+                lastSummary: 'Delegated task'
+              },
         { source: 'main' }
       )
       let tokenControllers = inFlightByCredential.get(callerCredKey)
@@ -913,6 +958,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
       const timeout = setTimeout(() => controller.abort(), maxWaitMs)
       timeout.unref?.()
 
+      let failedErrorCode: string | undefined
       const execution = deps
         .runTask(target, task, controller.signal)
         .then((result) => {
@@ -931,7 +977,10 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
           registry.complete(taskId, result)
         })
         .catch((error: unknown) => {
-          const message = isCallerRevoked(caller)
+          const revoked = isCallerRevoked(caller)
+          const code = !revoked && !localRun.stoppedByUser && !controller.signal.aborted ? taskErrorCode(error) : undefined
+          failedErrorCode = code
+          const message = revoked
             ? 'Access token was revoked.'
             : localRun.stoppedByUser
               ? 'Task was stopped.'
@@ -940,7 +989,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
                 : error instanceof Error
                   ? error.message
                   : String(error)
-          registry.fail(taskId, message)
+          registry.fail(taskId, message, code)
         })
         .finally(() => {
           clearTimeout(timeout)
@@ -970,7 +1019,7 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
         onRevokedMidFlight()
         emitAudit({
           ...auditBase,
-          target: targetId,
+          ...auditTarget,
           summary: task,
           decision: 'revoked',
           outcome: 'error',
@@ -984,12 +1033,18 @@ export async function startDispatchMcpServer(deps: DispatchServerDeps): Promise<
       const view = registry.view(taskId) ?? { task_id: taskId, status: 'running' as const }
       emitAudit({
         ...auditBase,
-        target: targetId,
+        ...auditTarget,
         summary: task,
         decision,
         outcome: view.status === 'failed' ? 'error' : view.status === 'running' ? 'pending' : 'ok',
         ...(view.status === 'failed'
-          ? { errorCategory: localRun.stoppedByUser ? 'stopped' : controller.signal.aborted ? 'timeout' : 'execution_failed' }
+          ? {
+              errorCategory: localRun.stoppedByUser
+                ? 'stopped'
+                : controller.signal.aborted
+                  ? 'timeout'
+                  : (failedErrorCode ?? 'execution_failed')
+            }
           : {})
       })
       return jsonResult(view)

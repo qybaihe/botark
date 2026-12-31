@@ -109,6 +109,11 @@ function validTimestamp(raw: unknown): number | undefined {
   return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : undefined
 }
 
+/** Sanitize an untrusted single-line label (room name, conversation title) for Settings and MCP listings. */
+export function cleanDispatchLabel(raw: unknown, fallback: string, maxChars = DISPATCH_ROOM_NAME_MAX_CHARS): string {
+  return cleanInline(raw, fallback, maxChars)
+}
+
 /** Sanitize an untrusted room name with the exact `toPublicRoomView(room).name` projection. */
 export function cleanDispatchRoomName(raw: unknown): string {
   return cleanInline(raw, 'Room', DISPATCH_ROOM_NAME_MAX_CHARS)

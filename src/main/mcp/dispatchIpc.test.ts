@@ -734,7 +734,7 @@ describe('dispatch MCP IPC controller', () => {
     expect(listed.status).toBe(200)
     expect(JSON.parse(listed.body.result!.content[0]!.text)).toEqual({
       agents: [
-        { id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources', kind: 'bot', platform: 'grok' }
+        { id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources', kind: 'bot', platform: 'grok', mode: 'fresh' }
       ]
     })
 
@@ -1038,8 +1038,8 @@ describe('dispatch MCP IPC controller', () => {
     expect(listed.status).toBe(200)
     expect(JSON.parse(listed.body.result!.content[0]!.text)).toEqual({
       agents: [
-        { id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources', kind: 'bot', platform: 'grok' },
-        { id: 'acc-1:agent-2', name: 'Writer Bot', description: 'Drafts docs', kind: 'bot', platform: 'grok' }
+        { id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources', kind: 'bot', platform: 'grok', mode: 'fresh' },
+        { id: 'acc-1:agent-2', name: 'Writer Bot', description: 'Drafts docs', kind: 'bot', platform: 'grok', mode: 'fresh' }
       ].slice(0, 1)
     })
 
@@ -1160,7 +1160,7 @@ describe('dispatch MCP IPC controller', () => {
     const listed = await callTool('list_agents', {})
     expect(JSON.parse(listed.result.content[0]!.text)).toEqual({
       agents: [
-        { id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources', kind: 'bot', platform: 'grok' }
+        { id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources', kind: 'bot', platform: 'grok', mode: 'fresh' }
       ]
     })
     const blocked = await callTool('delegate_task', { agent_id: 'acc-1:agent-2', task: 'Escalate scope' })

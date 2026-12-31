@@ -131,6 +131,14 @@ vi.hoisted(() => {
       this.attributes[name] = String(value)
     }
 
+    getAttributeNames() {
+      return Object.keys(this.attributes)
+    }
+
+    getAttribute(name: string) {
+      return Object.hasOwn(this.attributes, name) ? this.attributes[name]! : null
+    }
+
     removeAttribute(name: string) {
       delete this.attributes[name]
     }
@@ -600,6 +608,173 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
         { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' }
       ]
     })
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('renders the continuable Meta Muse conversation picker with title, updated time, and history warning, and persists/removes typed session targets (#376)', async () => {
+    const state = baseState()
+    const sessionOption = {
+      id: 'session:meta-muse:muse_1:sess_launch',
+      kind: 'session' as const,
+      platformId: 'meta-muse',
+      mode: 'continue' as const,
+      name: 'Launch plan',
+      description: 'Continues this existing Meta Muse conversation',
+      accountLabel: 'muse_alice',
+      sessionUpdatedAtMs: 1_800_000_002_000,
+      target: { kind: 'session' as const, platformId: 'meta-muse' as const, accountId: 'muse_1', sessionId: 'sess_launch' }
+    }
+    const request = vi.fn<DispatchMcpBridge['request']>(async (req) => {
+      if (req.op === 'listAgents') {
+        return {
+          ...state,
+          agents: [
+            {
+              id: 'bot:meta-muse:muse_1',
+              kind: 'bot' as const,
+              platformId: 'meta-muse',
+              mode: 'fresh' as const,
+              name: 'Meta Muse',
+              description: 'Fresh Meta Muse session per task',
+              accountLabel: 'muse_alice',
+              target: { kind: 'bot' as const, platformId: 'meta-muse' as const, accountId: 'muse_1' }
+            },
+            sessionOption
+          ]
+        }
+      }
+      if (req.op === 'listAuditLog') {
+        return {
+          ...state,
+          auditLog: [
+            {
+              id: 'a1',
+              timestampMs: 1_800_000_003_000,
+              tokenId: 'default',
+              tokenLabel: 'Default',
+              clientAddress: '127.0.0.1',
+              tool: 'delegate_task',
+              category: 'send',
+              target: 'session:meta-muse:muse_1:sess_launch',
+              targetMode: 'continue',
+              decision: 'allow',
+              outcome: 'ok'
+            },
+            {
+              id: 'a2',
+              timestampMs: 1_800_000_002_500,
+              tokenId: 'default',
+              tokenLabel: 'Default',
+              clientAddress: '127.0.0.1',
+              tool: 'delegate_task',
+              category: 'send',
+              target: 'bot:meta-muse:muse_1',
+              targetMode: 'fresh',
+              decision: 'allow',
+              outcome: 'ok'
+            }
+          ]
+        }
+      }
+      if (req.op === 'setAllowlist') {
+        return { ...state, config: { ...state.config, allowedTargets: req.targets } }
+      }
+      return state
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    useBotStore.setState({ bots: [], accounts: {}, settingsOpen: true, settingsTab: 'dispatch-mcp' })
+    useRooms.setState({ rooms: [] })
+
+    await act(async () => {
+      root.render(renderPanel())
+      for (let i = 0; i < 6; i++) await Promise.resolve()
+    })
+
+    const nodes = allNodes(container)
+    expect(container.textContent).toContain('可续接的 Meta Muse 会话')
+    expect(container.textContent).toContain('Launch plan')
+    expect(container.textContent).toContain('更新于')
+    expect(container.textContent).toContain('续接')
+    // The localized privacy warning is rendered right next to the conversation picker.
+    const warning = nodes.find((node) => node.attributes['data-dispatch-muse-continue-warning'] === 'true')
+    expect(warning).toBeDefined()
+    expect(warning!.textContent).toContain('查看你在下方勾选的每个会话的历史记录')
+    // No blanket "expose all conversations" switch exists: one checkbox per target (fresh muse + 1 conversation).
+    const checkboxes = nodes.filter((node) => node.nodeName === 'INPUT' && node.type === 'checkbox')
+    expect(checkboxes).toHaveLength(2)
+    // Audit log distinguishes fresh vs continue delegations.
+    expect(nodes.some((node) => node.attributes['data-audit-target-mode'] === 'continue')).toBe(true)
+    expect(nodes.some((node) => node.attributes['data-audit-target-mode'] === 'fresh')).toBe(true)
+
+    const sessionRow = nodes.find((node) => node.attributes['data-allowlist-target'] === sessionOption.id)
+    expect(sessionRow).toBeDefined()
+    const input = allNodes(sessionRow!).find((node) => node.nodeName === 'INPUT' && node.type === 'checkbox')
+    expect(input!.checked).toBe(false)
+    await act(async () => {
+      input!.dispatchEvent(new Event('click', { bubbles: true }))
+      await Promise.resolve()
+    })
+    expect(request).toHaveBeenCalledWith({
+      op: 'setAllowlist',
+      targets: [
+        { accountId: 'acc_grok_1', agentId: 'agent_cached' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_launch' }
+      ]
+    })
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('keeps an allowlisted continuable conversation that disappeared upstream visible and removable (#376)', async () => {
+    const state = baseState()
+    const orphanTarget = { kind: 'session' as const, platformId: 'meta-muse' as const, accountId: 'muse_1', sessionId: 'sess_deleted' }
+    const withOrphan: DispatchMcpStateView = {
+      ...state,
+      config: { ...state.config, allowedTargets: [orphanTarget] }
+    }
+    const request = vi.fn<DispatchMcpBridge['request']>(async (req) => {
+      if (req.op === 'listAgents') {
+        return {
+          ...withOrphan,
+          agents: [
+            {
+              id: 'bot:meta-muse:muse_1',
+              kind: 'bot' as const,
+              platformId: 'meta-muse',
+              mode: 'fresh' as const,
+              name: 'Meta Muse',
+              description: 'Fresh Meta Muse session per task',
+              accountLabel: 'muse_alice',
+              target: { kind: 'bot' as const, platformId: 'meta-muse' as const, accountId: 'muse_1' }
+            }
+          ]
+        }
+      }
+      if (req.op === 'setAllowlist') {
+        return { ...withOrphan, config: { ...withOrphan.config, allowedTargets: req.targets } }
+      }
+      return withOrphan
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    useBotStore.setState({ bots: [], accounts: {}, settingsOpen: true, settingsTab: 'dispatch-mcp' })
+    useRooms.setState({ rooms: [] })
+
+    await act(async () => {
+      root.render(renderPanel())
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain('无法找到该 Meta Muse 会话')
+    const orphanRow = allNodes(container).find(
+      (node) => node.attributes['data-allowlist-target'] === 'session:meta-muse:muse_1:sess_deleted'
+    )
+    expect(orphanRow).toBeDefined()
+    const input = allNodes(orphanRow!).find((node) => node.nodeName === 'INPUT' && node.type === 'checkbox')
+    expect(input!.checked).toBe(true)
+    await act(async () => {
+      input!.dispatchEvent(new Event('click', { bubbles: true }))
+      await Promise.resolve()
+    })
+    expect(request).toHaveBeenCalledWith({ op: 'setAllowlist', targets: [] })
     expect(consoleError).not.toHaveBeenCalled()
   })
 })

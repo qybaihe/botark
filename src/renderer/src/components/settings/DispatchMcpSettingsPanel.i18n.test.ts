@@ -26,14 +26,14 @@ const DISPATCH_TUNNEL_OPTIN_KEYS = [
   'This publishes a dedicated MCP connector at {0}/mcp through your own named Cloudflare Tunnel, reachable from the public internet, so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed BotArk targets (bots and rooms).\n\n',
   'This publishes a dedicated MCP connector through a temporary public HTTPS tunnel (trycloudflare.com) reachable from the public internet so you can delegate tasks from a ChatGPT / Dot private chat to your {0} allowed BotArk targets (bots and rooms).\n\n',
   'Enable the BotArk dispatch connector for ChatGPT / Dot?',
-  '• Only the bots and rooms you checked in Settings are reachable; each bot task runs in a fresh, isolated session.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n',
+  '• Only the targets you checked in Settings are reachable; bot tasks run in a fresh, isolated session unless you explicitly allowlisted a continuable Meta Muse conversation.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n',
   '• Closes automatically after {0} minutes of inactivity, when you click Stop, or when BotArk quits.'
 ] as const
 
 const DISPATCH_MULTI_TARGET_KEYS = [
   'Delegate a single task from ChatGPT / Dot, Claude, Cursor, or a local script to an authorized BotArk bot or collaboration room over a secure MCP connector.',
   'Allowed bots & rooms',
-  'Only checked bots and rooms are visible to external AI apps. Bot tasks run in a fresh, isolated session with only the task text; room tasks post only that text through the room’s normal orchestration.',
+  'Only checked targets are visible to external AI apps. Bot tasks run in a fresh, isolated session with only the task text unless you explicitly check a continuable Meta Muse conversation below; room tasks post only that text through the room’s normal orchestration.',
   'Local rooms and live runs follow the same scope: a room is visible when it is checked above or when every bot member is an allowed bot.',
   'No delegatable bots or rooms found yet. Connect a Grok Bot, Meta Muse, Gemini, Qwen, or Doubao account, or create a collaboration room, then refresh this list.',
   'Meta Muse tasks create a new session in your Muse account with only the task text (BotArk chat history is never shared). Your Muse account’s cloud settings and quota still apply, and any Muse approval request stops the task instead of auto-approving.',
@@ -49,6 +49,16 @@ const DISPATCH_MULTI_TARGET_KEYS = [
   'This publishes a dedicated MCP connector at {0}/mcp exclusively on your Tailscale tailnet (never the public internet) so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed BotArk targets (bots and rooms).\n\n',
   'This binds a dedicated MCP connector to your Tailscale interface ({0}) and 127.0.0.1 — reachable only from devices on your Tailscale tailnet, never from the public internet — so you can delegate tasks to your {1} allowed BotArk targets (bots and rooms).\n\n',
   'Select at least one bot or room below before enabling the connector.'
+] as const
+
+const DISPATCH_MUSE_CONTINUE_KEYS = [
+  'Continuable Meta Muse conversations',
+  'External AI agents you authorize can see and append to the history of each conversation you check below. Only check specific conversations you want to share — there is no switch to expose all conversations. Uncheck a conversation to revoke access.',
+  'Continue',
+  'Fresh',
+  'Updated {time}',
+  'Unavailable Meta Muse conversation (it may have been deleted); uncheck to remove it.',
+  'No Meta Muse conversations found yet. Open Meta Muse in BotArk, then refresh this list.'
 ] as const
 
 const DICTIONARIES: ReadonlyArray<[Locale, Record<string, string>]> = [
@@ -180,6 +190,54 @@ describe('Dispatch MCP multi-platform & room target i18n parity (#376, 6 locales
     for (const locale of ALL_LOCALES) {
       const dict = DICTIONARIES.find(([id]) => id === locale)?.[1]
       for (const key of DISPATCH_MULTI_TARGET_KEYS) {
+        expect(translate(locale, key), `${locale} translate ${key}`).toBe(dict ? dict[key] : key)
+      }
+    }
+  })
+})
+
+describe('Dispatch MCP continuable Meta Muse conversation i18n parity (#376, 6 locales)', () => {
+  it('translates every continuation picker and audit key across zh, ja, es, ko, and ca with clean Unicode', () => {
+    for (const [locale, dict] of DICTIONARIES) {
+      for (const key of DISPATCH_MUSE_CONTINUE_KEYS) {
+        const value = dict[key]
+        expect(value, `${locale} missing ${key}`).toEqual(expect.any(String))
+        expect(value!.trim().length, `${locale} empty ${key}`).toBeGreaterThan(0)
+        expect(value, `${locale} left English fallback for ${key}`).not.toBe(key)
+        expect(value!.normalize('NFC'), `${locale} not NFC-normalized for ${key}`).toBe(value)
+        expect(MOJIBAKE_RE.test(value!), `${locale} mojibake or U+FFFD in ${key}`).toBe(false)
+        expect(hasLoneSurrogate(value!), `${locale} lone surrogate in ${key}`).toBe(false)
+        expect(placeholders(value!), `${locale} placeholder mismatch for ${key}`).toEqual(placeholders(key))
+        for (const brand of [...VERBATIM_BRANDS, 'Meta Muse']) {
+          const pattern = new RegExp(`(?<![A-Za-z0-9_])${brand.replace(/\s+/g, '\\s+')}(?![A-Za-z0-9_])`)
+          if (pattern.test(key)) {
+            expect(value, `${locale} dropped ${brand} in ${key}`).toContain(brand)
+          }
+        }
+      }
+    }
+  })
+
+  it('keeps Korean in precomposed Hangul 해요체 and Japanese free of Hangul and half-width kana', () => {
+    for (const key of DISPATCH_MUSE_CONTINUE_KEYS) {
+      const ko = KO[key]!
+      expect(HANGUL_SYLLABLE_RE.test(ko), `ko lacks Hangul: ${ko}`).toBe(true)
+      expect(HAN_RE.test(ko), `ko contains Han: ${ko}`).toBe(false)
+      expect(KANA_RE.test(ko), `ko contains kana: ${ko}`).toBe(false)
+      expect(HANGUL_JAMO_RE.test(ko), `ko contains isolated jamo: ${ko}`).toBe(false)
+      expect(KO_FORMAL_RE.test(ko), `ko uses 합쇼체: ${ko}`).toBe(false)
+
+      const ja = JA[key]!
+      expect(KANA_RE.test(ja), `ja lacks kana: ${ja}`).toBe(true)
+      expect(HANGUL_SYLLABLE_RE.test(ja), `ja contains Hangul: ${ja}`).toBe(false)
+      expect(HALFWIDTH_KANA_RE.test(ja), `ja contains half-width kana: ${ja}`).toBe(false)
+    }
+  })
+
+  it('resolves every continuation key through translate() in all 6 locales', () => {
+    for (const locale of ALL_LOCALES) {
+      const dict = DICTIONARIES.find(([id]) => id === locale)?.[1]
+      for (const key of DISPATCH_MUSE_CONTINUE_KEYS) {
         expect(translate(locale, key), `${locale} translate ${key}`).toBe(dict ? dict[key] : key)
       }
     }

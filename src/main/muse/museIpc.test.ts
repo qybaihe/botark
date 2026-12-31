@@ -6,6 +6,11 @@ const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown
 const probeAccountPlatformConnectivityDeduped = vi.hoisted(() =>
   vi.fn<(accountId: string, platformId: string) => Promise<PlatformConnectivityResult>>()
 )
+const museManagerSpies = vi.hoisted(() => ({
+  signOut: vi.fn(async () => undefined),
+  cancelLogin: vi.fn(async () => undefined)
+}))
+const handleDispatchAccountPurged = vi.hoisted(() => vi.fn(async (_accountId: string) => undefined))
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -28,8 +33,11 @@ vi.mock('./museSessionManager', () => ({
     isLoginInFlight() {
       return false
     }
+    signOut = museManagerSpies.signOut
+    cancelLogin = museManagerSpies.cancelLogin
   }
 }))
+vi.mock('../mcp/dispatchIpc', () => ({ handleDispatchAccountPurged }))
 vi.mock('../webContentsViewManager', () => ({ WebContentsViewManager: class {} }))
 vi.mock('./accountProxy', () => ({
   assignProxyPoolToAccounts: vi.fn(),
@@ -87,6 +95,9 @@ describe('museIpc testPlatformConnectivity sender guard', () => {
     closedListeners = []
     probeAccountPlatformConnectivityDeduped.mockReset()
     probeAccountPlatformConnectivityDeduped.mockResolvedValue(okResult)
+    museManagerSpies.signOut.mockClear()
+    museManagerSpies.cancelLogin.mockClear()
+    handleDispatchAccountPurged.mockClear()
     attachMuseSessionManager(win, {} as never)
   })
 
@@ -177,5 +188,28 @@ describe('museIpc testPlatformConnectivity sender guard', () => {
       ok: true
     })
     expect(proxy.testAccountProxy).toHaveBeenCalledWith('acc-1', undefined)
+  })
+
+  it('purges Dispatch targets for the account on Muse signOut and cancelLogin, and never for rejected senders (#376 NIT 2)', async () => {
+    const valid = { sender: webContents, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent
+    await Promise.resolve().then(() => handlers.get(MUSE_CHANNELS.signOut)!(valid, 'muse_1'))
+    expect(museManagerSpies.signOut).toHaveBeenCalledWith('muse_1')
+    expect(handleDispatchAccountPurged).toHaveBeenCalledExactlyOnceWith('muse_1')
+
+    handleDispatchAccountPurged.mockClear()
+    await Promise.resolve().then(() => handlers.get(MUSE_CHANNELS.cancelLogin)!(valid, 'muse_2'))
+    expect(museManagerSpies.cancelLogin).toHaveBeenCalledWith('muse_2')
+    expect(handleDispatchAccountPurged).toHaveBeenCalledExactlyOnceWith('muse_2')
+
+    // Rejected senders and invalid account ids never sign out or purge.
+    museManagerSpies.signOut.mockClear()
+    handleDispatchAccountPurged.mockClear()
+    const foreign = { sender: { id: 999 }, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent
+    await expect(Promise.resolve().then(() => handlers.get(MUSE_CHANNELS.signOut)!(foreign, 'muse_1'))).rejects.toThrow(
+      'Desktop window required'
+    )
+    await expect(Promise.resolve().then(() => handlers.get(MUSE_CHANNELS.signOut)!(valid, 42))).rejects.toThrow(TypeError)
+    expect(museManagerSpies.signOut).not.toHaveBeenCalled()
+    expect(handleDispatchAccountPurged).not.toHaveBeenCalled()
   })
 })
