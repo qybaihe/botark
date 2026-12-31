@@ -180,7 +180,11 @@ interface ValidatedLatestYml {
   matchingEntries: LatestYmlFileEntry[]
 }
 
-function readLatestYmlForUpdate(latestYmlPath: string, installerFileName: string): ValidatedLatestYml {
+function readLatestYmlForUpdate(
+  latestYmlPath: string,
+  installerFileName: string,
+  expectedVersion: string
+): ValidatedLatestYml {
   let parsed: unknown
   try {
     parsed = parseYaml(readFileSync(latestYmlPath, 'utf8'))
@@ -190,6 +194,11 @@ function readLatestYmlForUpdate(latestYmlPath: string, installerFileName: string
   const doc = parsed as LatestYmlDocument | null
   if (!doc || typeof doc !== 'object' || Array.isArray(doc) || typeof doc.version !== 'string' || !Array.isArray(doc.files)) {
     throw new Error(`Unexpected latest.yml structure in ${latestYmlPath}`)
+  }
+  if (doc.version !== expectedVersion) {
+    throw new Error(
+      `latest.yml version '${doc.version}' does not match expected release version '${expectedVersion}'`
+    )
   }
   const matchingEntries = (doc.files as LatestYmlFileEntry[]).filter(
     (entry) => Boolean(entry) && typeof entry === 'object' && entry.url === installerFileName
@@ -207,21 +216,28 @@ function readLatestYmlForUpdate(latestYmlPath: string, installerFileName: string
 }
 
 /**
- * Parse `latest.yml` and verify it can be updated for `installerFileName`
- * without writing anything, so callers can fail closed before touching `release/`.
+ * Parse `latest.yml` and verify it can be updated for `installerFileName` at
+ * `expectedVersion` without writing anything, so callers can fail closed before
+ * touching `release/`.
  */
-export function validateLatestYml(latestYmlPath: string, installerFileName: string): void {
-  readLatestYmlForUpdate(latestYmlPath, installerFileName)
+export function validateLatestYml(
+  latestYmlPath: string,
+  installerFileName: string,
+  expectedVersion: string
+): void {
+  readLatestYmlForUpdate(latestYmlPath, installerFileName, expectedVersion)
 }
 
 /**
  * Rewrite `latest.yml` so `files[].sha512`, `files[].size`, the legacy
  * top-level `sha512`, and `releaseDate` match the signed NSIS installer.
+ * Fails closed if `latest.yml`'s `version` does not equal `expectedVersion`.
  * Serialized with `lineWidth: 0` so base64 SHA-512 digests are never folded.
  */
 export function updateLatestYml(
   latestYmlPath: string,
   installerFileName: string,
+  expectedVersion: string,
   sha512: string,
   size: number,
   releaseDate: string = new Date().toISOString()
@@ -229,7 +245,7 @@ export function updateLatestYml(
   if (typeof sha512 !== 'string' || sha512.length === 0 || !Number.isInteger(size) || size <= 0) {
     throw new Error(`Invalid sha512/size for ${installerFileName}`)
   }
-  const { doc, matchingEntries } = readLatestYmlForUpdate(latestYmlPath, installerFileName)
+  const { doc, matchingEntries } = readLatestYmlForUpdate(latestYmlPath, installerFileName, expectedVersion)
 
   for (const entry of matchingEntries) {
     entry.sha512 = sha512
@@ -265,12 +281,13 @@ export async function finalizeSignedWindowsRelease(
   options: FinalizeWindowsReleaseOptions
 ): Promise<FinalizeWindowsReleaseResult> {
   const names = expectedWindowsArtifactNames(options.version)
+  const version = options.version.trim()
   assertFilesPresent(options.releaseDir, [names.setupExe, names.portableExe, names.setupBlockmap, names.latestYml])
 
   const latestYmlPath = join(options.releaseDir, names.latestYml)
   // Validate latest.yml before replacing executables or rebuilding the blockmap
-  // so a malformed manifest never leaves releaseDir half-mutated.
-  validateLatestYml(latestYmlPath, names.setupExe)
+  // so a malformed or mismatched manifest never leaves releaseDir half-mutated.
+  validateLatestYml(latestYmlPath, names.setupExe, version)
 
   const signedExecutables = replaceWithSignedExecutables(options.signedDir, options.releaseDir, [
     names.setupExe,
@@ -284,6 +301,7 @@ export async function finalizeSignedWindowsRelease(
   const latestYml = updateLatestYml(
     latestYmlPath,
     names.setupExe,
+    version,
     sha512,
     statSync(setupPath).size,
     options.releaseDate

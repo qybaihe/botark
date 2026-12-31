@@ -408,7 +408,8 @@ export type GrokAttachmentUploadStage = 'single PUT' | 'multipart PUT' | 'agent 
 
 /**
  * Hop-by-hop / transport-managed request headers that Chromium `net.fetch` (Electron 45.7.0)
- * rejects with `net::ERR_INVALID_ARGUMENT` or undici rejects on the per-account proxy path.
+ * rejects (`net::ERR_INVALID_ARGUMENT`), blocks (`net::ERR_BLOCKED_BY_CLIENT`), or turns into
+ * a CORS preflight (`net::ERR_FAILED`), or undici rejects on the per-account proxy path.
  * `Content-Length` and `Host` are validated separately before being dropped.
  */
 const TRANSPORT_MANAGED_UPLOAD_HEADERS = new Set([
@@ -418,7 +419,10 @@ const TRANSPORT_MANAGED_UPLOAD_HEADERS = new Set([
   'upgrade',
   'te',
   'trailer',
-  'expect'
+  'expect',
+  'set-cookie',
+  'referer',
+  'origin'
 ])
 
 function defaultPortForProtocol(protocol: string): string {
@@ -457,9 +461,12 @@ function hostHeaderMatchesUrl(rawHost: string, uploadUrl: URL): boolean {
  *   (for multipart, THAT PART's byte length), then dropped so the transport generates it.
  * - `Host` (any casing): must match the upload URL's host and effective port, then dropped.
  * - Hop-by-hop / Chromium-forbidden headers (`Transfer-Encoding`, `Connection`, `Keep-Alive`,
- *   `Upgrade`, `TE`, `Trailer`, `Expect`, `Proxy-*`, `Sec-Fetch-*`) are dropped.
+ *   `Upgrade`, `TE`, `Trailer`, `Expect`, `Set-Cookie`, `Referer`, `Origin`, `Proxy-*`,
+ *   `Sec-Fetch-*`) are dropped.
  * - Every signature-relevant / end-to-end header (`x-amz-checksum-sha256`, `x-amz-*`, `x-goog-*`,
- *   `Content-Type`, etc.) is preserved verbatim with its original casing.
+ *   `Content-Type`, etc.) is preserved verbatim with its original casing. Case-variant
+ *   duplicates collapse when identical and fail closed when their values differ so Chromium
+ *   never comma-merges ambiguous signed headers on the wire.
  */
 export function normalizePresignedUploadHeaders(
   source: Record<string, string> | undefined,
@@ -472,6 +479,7 @@ export function normalizePresignedUploadHeaders(
   const stage = opts.stage ?? 'single PUT'
   const uploadUrl = parsePresignedUploadUrl(opts.url, stage)
   const normalized: Record<string, string> = {}
+  const seenEndToEnd = new Map<string, { name: string; value: string }>()
   for (const [name, rawValue] of Object.entries(source ?? {})) {
     const lower = name.toLowerCase()
     const value = String(rawValue)
@@ -501,15 +509,51 @@ export function normalizePresignedUploadHeaders(
     ) {
       continue
     }
+    const existing = seenEndToEnd.get(lower)
+    if (existing) {
+      if (existing.value !== value) {
+        throw new Error(`Attachment ${stage} has conflicting ${lower} header values`)
+      }
+      continue
+    }
+    seenEndToEnd.set(lower, { name, value })
     normalized[name] = value
   }
   return normalized
 }
 
-const SENSITIVE_UPLOAD_QUERY_RE =
-  /\b(x-amz-signature|x-amz-credential|x-amz-security-token|x-amz-session-token|x-goog-signature|x-goog-credential|awsaccesskeyid|signature|sig|token|access_token)=[^&\s"']*/gi
+const SENSITIVE_UPLOAD_QUERY_PARAM_NAMES =
+  'x-amz-signature|x-amz-credential|x-amz-security-token|x-amz-session-token|x-goog-signature|x-goog-credential|awsaccesskeyid|signature|sig|token|access_token|api_key|apikey|x-api-key|key'
 
-function redactUploadSecrets(text: string, url: string, headerValues: Iterable<string>): string {
+const SENSITIVE_UPLOAD_QUERY_NAME_RE = new RegExp(`^(?:${SENSITIVE_UPLOAD_QUERY_PARAM_NAMES})$`, 'i')
+const SENSITIVE_UPLOAD_QUERY_RE = new RegExp(`\\b(${SENSITIVE_UPLOAD_QUERY_PARAM_NAMES})=[^&\\s"']*`, 'gi')
+const SENSITIVE_UPLOAD_HEADER_NAME_RE =
+  /(?:auth|cookie|token|secret|signature|credential|checksum|api[-_]?key|^key$)/i
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Redact `value` from `text`. Values of 4+ chars are always stripped verbatim; shorter
+ * non-empty values are only stripped when `sensitive` is true and only as standalone tokens
+ * so short non-sensitive values (`Content-Length: 4`, `partNumber=1`) never mangle prose.
+ */
+function redactUploadValue(text: string, value: string, sensitive: boolean): string {
+  if (!value) return text
+  if (value.length >= 4) return text.split(value).join('[redacted]')
+  if (!sensitive) return text
+  return text.replace(
+    new RegExp(`(?<![A-Za-z0-9_+/-])${escapeRegExp(value)}(?![A-Za-z0-9_+/=-])`, 'g'),
+    '[redacted]'
+  )
+}
+
+function redactUploadSecrets(
+  text: string,
+  url: string,
+  headers: Record<string, string> | undefined
+): string {
   let safe = text
   if (url) {
     safe = safe.split(url).join('[redacted-url]')
@@ -518,8 +562,8 @@ function redactUploadSecrets(text: string, url: string, headerValues: Iterable<s
       if (parsed.search) safe = safe.split(parsed.search).join('[redacted-query]')
       const withoutQuery = `${parsed.origin}${parsed.pathname}`
       if (withoutQuery !== parsed.origin) safe = safe.split(withoutQuery).join('[redacted-url]')
-      for (const [, value] of parsed.searchParams) {
-        if (value.length >= 4) safe = safe.split(value).join('[redacted]')
+      for (const [name, value] of parsed.searchParams) {
+        safe = redactUploadValue(safe, value, SENSITIVE_UPLOAD_QUERY_NAME_RE.test(name))
       }
     } catch {
       /* validated before request dispatch */
@@ -528,9 +572,8 @@ function redactUploadSecrets(text: string, url: string, headerValues: Iterable<s
   safe = safe.replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted-url]')
   safe = safe.replace(SENSITIVE_UPLOAD_QUERY_RE, '$1=[redacted]')
   safe = safe.replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
-  for (const value of headerValues) {
-    const trimmed = value.trim()
-    if (trimmed.length >= 4) safe = safe.split(trimmed).join('[redacted]')
+  for (const [name, rawValue] of Object.entries(headers ?? {})) {
+    safe = redactUploadValue(safe, String(rawValue).trim(), SENSITIVE_UPLOAD_HEADER_NAME_RE.test(name))
   }
   return safe
 }
@@ -564,7 +607,7 @@ export function sanitizeUploadTransportError(
   const reason = redactUploadSecrets(
     parts.join(': ') || 'request failed',
     context.url,
-    Object.values(context.headers ?? {})
+    context.headers
   )
   return new Error(`Attachment ${stage} transport error: ${reason.slice(0, 240)}`)
 }
@@ -952,9 +995,12 @@ export class GrokConnectClient {
         headers: target.headers
       })
     }
-    if (!putRes.ok) {
-      void putRes.body?.cancel().catch(() => undefined)
-      throw new Error(`Attachment ${stage} failed (${putRes.status})`)
+    try {
+      if (!putRes.ok) {
+        throw new Error(`Attachment ${stage} failed (${putRes.status})`)
+      }
+    } finally {
+      await putRes.body?.cancel().catch(() => undefined)
     }
   }
 

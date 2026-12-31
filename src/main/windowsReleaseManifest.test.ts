@@ -54,6 +54,21 @@ function fakeSign(input: Buffer): Buffer {
   return Buffer.concat([input, Buffer.from('WIN_CERTIFICATE_SIGNPATH_FOUNDATION'), randomBytes(4096)])
 }
 
+function readDirSnapshot(dir: string): Record<string, Buffer> {
+  return Object.fromEntries(
+    readdirSync(dir)
+      .sort()
+      .map((name) => [name, readFileSync(join(dir, name))])
+  )
+}
+
+function expectDirUnchanged(dir: string, before: Record<string, Buffer>): void {
+  expect(readdirSync(dir).sort()).toEqual(Object.keys(before))
+  for (const [name, bytes] of Object.entries(before)) {
+    expect(readFileSync(join(dir, name))).toEqual(bytes)
+  }
+}
+
 let root: string
 
 beforeEach(() => {
@@ -88,7 +103,7 @@ describe('updateLatestYml', () => {
     writeFileSync(file, sampleLatestYml(), 'utf8')
     const sha512 = createHash('sha512').update('signed-installer').digest('base64')
 
-    const result = updateLatestYml(file, NAMES.setupExe, sha512, 130280001, '2026-12-29T00:00:00.000Z')
+    const result = updateLatestYml(file, NAMES.setupExe, VERSION, sha512, 130280001, '2026-12-29T00:00:00.000Z')
 
     expect(result.updatedEntries).toBe(1)
     const raw = readFileSync(file, 'utf8')
@@ -115,18 +130,29 @@ describe('updateLatestYml', () => {
     const file = join(root, 'latest.yml')
     writeFileSync(file, sampleLatestYml(), 'utf8')
     const sha512 = createHash('sha512').update('same').digest('base64')
-    updateLatestYml(file, NAMES.setupExe, sha512, 42, '2026-12-29T00:00:00.000Z')
+    updateLatestYml(file, NAMES.setupExe, VERSION, sha512, 42, '2026-12-29T00:00:00.000Z')
     const first = readFileSync(file, 'utf8')
-    updateLatestYml(file, NAMES.setupExe, sha512, 42, '2026-12-29T00:00:00.000Z')
+    updateLatestYml(file, NAMES.setupExe, VERSION, sha512, 42, '2026-12-29T00:00:00.000Z')
     expect(readFileSync(file, 'utf8')).toBe(first)
   })
 
   it('fails closed when latest.yml has no entry for the installer', () => {
     const file = join(root, 'latest.yml')
-    writeFileSync(file, sampleLatestYml('0.30.0'), 'utf8')
-    expect(() => updateLatestYml(file, NAMES.setupExe, 'abc', 10)).toThrow(/no files\[\] entry/)
+    const yml = sampleLatestYml('0.30.0').replace('version: 0.30.0', `version: ${VERSION}`)
+    writeFileSync(file, yml, 'utf8')
+    expect(() => updateLatestYml(file, NAMES.setupExe, VERSION, 'abc', 10)).toThrow(/no files\[\] entry/)
     // Original file untouched on failure.
-    expect(readFileSync(file, 'utf8')).toBe(sampleLatestYml('0.30.0'))
+    expect(readFileSync(file, 'utf8')).toBe(yml)
+  })
+
+  it('fails closed when latest.yml version does not match the target version', () => {
+    const file = join(root, 'latest.yml')
+    const yml = sampleLatestYml().replace(`version: ${VERSION}`, 'version: 0.30.0')
+    writeFileSync(file, yml, 'utf8')
+    expect(() => updateLatestYml(file, NAMES.setupExe, VERSION, 'abc', 10)).toThrow(
+      /latest\.yml version '0\.30\.0' does not match expected release version '0\.31\.0'/
+    )
+    expect(readFileSync(file, 'utf8')).toBe(yml)
   })
 
   it('fails closed when the top-level path points at a different installer', () => {
@@ -136,7 +162,7 @@ describe('updateLatestYml', () => {
       sampleLatestYml().replace(`path: ${NAMES.setupExe}`, 'path: Other-Setup.exe'),
       'utf8'
     )
-    expect(() => updateLatestYml(file, NAMES.setupExe, 'abc', 10)).toThrow(/top-level path/)
+    expect(() => updateLatestYml(file, NAMES.setupExe, VERSION, 'abc', 10)).toThrow(/top-level path/)
   })
 })
 
@@ -278,7 +304,16 @@ describe('finalizeSignedWindowsRelease', () => {
 
   it.each([
     ['malformed YAML', 'version: [unterminated\nfiles:\n  - url: BotArk-Setup-0.31.0-x64.exe\n', /Invalid latest\.yml YAML/],
-    ['missing files[] entry', sampleLatestYml('0.30.0'), /no files\[\] entry/],
+    [
+      'missing files[] entry',
+      sampleLatestYml('0.30.0').replace('version: 0.30.0', `version: ${VERSION}`),
+      /no files\[\] entry/
+    ],
+    [
+      'mismatched version',
+      sampleLatestYml().replace(`version: ${VERSION}`, 'version: 0.30.0'),
+      /latest\.yml version '0\.30\.0' does not match expected release version '0\.31\.0'/
+    ],
     [
       'mismatched top-level path',
       sampleLatestYml().replace(`path: ${NAMES.setupExe}`, 'path: Other-Setup.exe'),
@@ -295,20 +330,62 @@ describe('finalizeSignedWindowsRelease', () => {
     writeFileSync(join(signedDir, NAMES.setupExe), fakeSign(unsignedSetup))
     writeFileSync(join(signedDir, NAMES.portableExe), fakeSign(unsignedPortable))
 
-    const before = Object.fromEntries(
-      readdirSync(releaseDir)
-        .sort()
-        .map((name) => [name, readFileSync(join(releaseDir, name))])
-    )
+    const before = readDirSnapshot(releaseDir)
 
     await expect(finalizeSignedWindowsRelease({ releaseDir, signedDir, version: VERSION })).rejects.toThrow(expected)
 
-    expect(readdirSync(releaseDir).sort()).toEqual(Object.keys(before))
-    for (const [name, bytes] of Object.entries(before)) {
-      expect(readFileSync(join(releaseDir, name))).toEqual(bytes)
-    }
+    expectDirUnchanged(releaseDir, before)
     expect(readFileSync(join(releaseDir, NAMES.setupExe))).toEqual(unsignedSetup)
     expect(readFileSync(join(releaseDir, NAMES.portableExe))).toEqual(unsignedPortable)
+  })
+
+  it('rejects a stale latest.yml version even when files[] and path match the target installer, then succeeds when version matches', async () => {
+    const nextVersion = '0.32.0'
+    const nextNames = expectedWindowsArtifactNames(nextVersion)
+    const releaseDir = join(root, 'release')
+    const signedDir = join(root, 'signed')
+    mkdirSync(releaseDir, { recursive: true })
+    const unsignedSetup = Buffer.concat([Buffer.from('MZ-unsigned-setup'), randomBytes(96 * 1024)])
+    const unsignedPortable = Buffer.concat([Buffer.from('MZ-unsigned-portable'), randomBytes(64 * 1024)])
+    writeFileSync(join(releaseDir, nextNames.setupExe), unsignedSetup)
+    writeFileSync(join(releaseDir, nextNames.portableExe), unsignedPortable)
+    await rebuildBlockMap(join(releaseDir, nextNames.setupExe), join(releaseDir, nextNames.setupBlockmap))
+
+    // Stale `version: 0.31.0` whose files[] and path already point at BotArk-Setup-0.32.0-x64.exe.
+    writeFileSync(join(releaseDir, nextNames.latestYml), sampleLatestYml(nextVersion).replace(
+      `version: ${nextVersion}`,
+      `version: ${VERSION}`
+    ), 'utf8')
+
+    const signedSetup = fakeSign(unsignedSetup)
+    const signedPortable = fakeSign(unsignedPortable)
+    mkdirSync(signedDir)
+    writeFileSync(join(signedDir, nextNames.setupExe), signedSetup)
+    writeFileSync(join(signedDir, nextNames.portableExe), signedPortable)
+
+    const before = readDirSnapshot(releaseDir)
+    await expect(
+      finalizeSignedWindowsRelease({ releaseDir, signedDir, version: nextVersion })
+    ).rejects.toThrow(/latest\.yml version '0\.31\.0' does not match expected release version '0\.32\.0'/)
+    expectDirUnchanged(releaseDir, before)
+
+    // Matching version succeeds and keeps `version: 0.32.0`.
+    writeFileSync(join(releaseDir, nextNames.latestYml), sampleLatestYml(nextVersion), 'utf8')
+    const result = await finalizeSignedWindowsRelease({
+      releaseDir,
+      signedDir,
+      version: nextVersion,
+      releaseDate: '2026-12-30T00:00:00.000Z'
+    })
+    expect(result.latestYml.version).toBe(nextVersion)
+    const parsed = jsYaml.load(readFileSync(join(releaseDir, nextNames.latestYml), 'utf8')) as {
+      version: string
+      path: string
+      sha512: string
+    }
+    expect(parsed.version).toBe(nextVersion)
+    expect(parsed.path).toBe(nextNames.setupExe)
+    expect(parsed.sha512).toBe(createHash('sha512').update(signedSetup).digest('base64'))
   })
 })
 

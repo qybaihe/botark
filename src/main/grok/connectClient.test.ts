@@ -665,6 +665,9 @@ const FORBIDDEN_UPLOAD_HEADERS: Record<string, string> = {
   TE: 'trailers',
   Trailer: 'Expires',
   Expect: '100-continue',
+  'Set-Cookie': 'session=should-not-send',
+  Referer: 'https://app.cursor.sh/chat',
+  Origin: 'https://app.cursor.sh',
   'Proxy-Connection': 'keep-alive',
   'Proxy-Authorization': 'Basic dGVzdDp0ZXN0',
   'Proxy-Authenticate': 'Basic realm="proxy"',
@@ -672,7 +675,7 @@ const FORBIDDEN_UPLOAD_HEADERS: Record<string, string> = {
 }
 
 const TRANSPORT_MANAGED_HEADER_RE =
-  /^(?:content-length|host|transfer-encoding|connection|keep-alive|upgrade|te|trailer|expect|proxy-.+|sec-fetch-.+)$/i
+  /^(?:content-length|host|transfer-encoding|connection|keep-alive|upgrade|te|trailer|expect|set-cookie|referer|origin|proxy-.+|sec-fetch-.+)$/i
 
 function expectNormalizedPutHeaders(headers: Record<string, string>): void {
   for (const name of Object.keys(headers)) {
@@ -817,6 +820,23 @@ describe('normalizePresignedUploadHeaders (#374)', () => {
     expect(out).toEqual({})
   })
 
+  it('strips Set-Cookie, Referer, and Origin case-insensitively while keeping signed headers', () => {
+    const out = normalizePresignedUploadHeaders(
+      {
+        'Set-Cookie': 'sid=secret',
+        'set-cookie': 'sid=other',
+        REFERER: 'https://app.cursor.sh/',
+        referer: 'https://app.cursor.sh/chat',
+        Origin: 'https://app.cursor.sh',
+        origin: 'null',
+        'Content-Type': 'image/png',
+        'x-amz-acl': 'private'
+      },
+      { url, body }
+    )
+    expect(out).toEqual({ 'Content-Type': 'image/png', 'x-amz-acl': 'private' })
+  })
+
   it('preserves signature-relevant and end-to-end headers verbatim with original casing', () => {
     const preserved: Record<string, string> = {
       'x-amz-checksum-sha256': '47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=',
@@ -841,6 +861,70 @@ describe('normalizePresignedUploadHeaders (#374)', () => {
     )
     expect(out).toEqual(preserved)
     expect(Object.keys(out)).toEqual(Object.keys(preserved))
+  })
+
+  it('collapses case-variant duplicate end-to-end headers when their values are identical', () => {
+    const out = normalizePresignedUploadHeaders(
+      {
+        'Content-Type': 'image/png',
+        'content-type': 'image/png',
+        'CONTENT-TYPE': 'image/png',
+        'X-Amz-Acl': 'private',
+        'x-amz-acl': 'private'
+      },
+      { url, body }
+    )
+    expect(out).toEqual({ 'Content-Type': 'image/png', 'X-Amz-Acl': 'private' })
+    expect(Object.keys(out)).toEqual(['Content-Type', 'X-Amz-Acl'])
+  })
+
+  it('fails closed on case-variant duplicate end-to-end headers with conflicting values without echoing values', () => {
+    let caught: unknown
+    try {
+      normalizePresignedUploadHeaders(
+        {
+          'Content-Type': 'image/png',
+          'content-type': 'text/plain',
+          'X-Amz-Acl': 'private'
+        },
+        { url, body, stage: 'multipart PUT' }
+      )
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(Error)
+    const message = (caught as Error).message
+    expect(message).toBe('Attachment multipart PUT has conflicting content-type header values')
+    expect(message).not.toContain('image/png')
+    expect(message).not.toContain('text/plain')
+    expect(message).not.toContain('storage.cursor.sh')
+    expect(message).not.toContain('X-Amz-Signature')
+  })
+
+  it('still validates every Content-Length and Host entry when duplicated with different casing', () => {
+    expect(() =>
+      normalizePresignedUploadHeaders(
+        { 'Content-Length': '4', 'content-length': '5' },
+        { url, body }
+      )
+    ).toThrow(/Content-Length header does not match/)
+    expect(() =>
+      normalizePresignedUploadHeaders(
+        { Host: 'storage.cursor.sh', host: 'evil.example.com' },
+        { url, body }
+      )
+    ).toThrow(/Host header does not match/)
+    expect(
+      normalizePresignedUploadHeaders(
+        {
+          'Content-Length': '4',
+          'content-length': '4',
+          Host: 'storage.cursor.sh',
+          host: 'storage.cursor.sh:443'
+        },
+        { url, body }
+      )
+    ).toEqual({})
   })
 })
 
@@ -940,10 +1024,37 @@ describe('presigned attachment upload header normalization (#374)', () => {
     expect(seenInit!.headers).toEqual({ 'x-amz-acl': 'private', 'content-type': 'image/png' })
   })
 
+  it('SINGLE_PUT collapses identical case-variant duplicate end-to-end headers to a single header', async () => {
+    let seenInit: RequestInit | undefined
+    const { client } = singlePutClient(
+      {
+        'Content-Type': 'image/png',
+        'content-type': 'image/png',
+        'X-Amz-Acl': 'private',
+        'x-amz-acl': 'private'
+      },
+      { onPut: (init) => { seenInit = init } }
+    )
+
+    await client.uploadAttachment({
+      agentId: 'agent-1',
+      fileName: 'pic.png',
+      mimeType: 'image/png',
+      bytes: pngBytes
+    })
+
+    expect(seenInit!.headers).toEqual({ 'Content-Type': 'image/png', 'X-Amz-Acl': 'private' })
+  })
+
   it.each([
     ['mismatched Content-Length', { 'Content-Length': String(pngBytes.byteLength + 1) }, /single PUT Content-Length/],
     ['mismatched lowercase content-length', { 'content-length': '1' }, /single PUT Content-Length/],
-    ['mismatched Host', { Host: 'attacker.example.com' }, /single PUT Host/]
+    ['mismatched Host', { Host: 'attacker.example.com' }, /single PUT Host/],
+    [
+      'conflicting Content-Type case variants',
+      { 'Content-Type': 'image/png', 'content-type': 'text/plain' },
+      /single PUT has conflicting content-type header values/
+    ]
   ])('SINGLE_PUT fails closed on %s before sending any bytes and aborts the upload', async (_label, badHeaders, pattern) => {
     const onAbort = vi.fn()
     const { client, getPutCount } = singlePutClient(
@@ -1099,6 +1210,25 @@ describe('presigned attachment upload header normalization (#374)', () => {
     await vi.waitFor(() => expect(onAbort).toHaveBeenCalledOnce())
   })
 
+  it('MULTIPART rejects a part with conflicting case-variant duplicate headers before sending any bytes', async () => {
+    const bytes = Buffer.alloc(1024 * 1024 + 7, 3)
+    const onAbort = vi.fn()
+    const { client, puts } = multipartClient(
+      bytes,
+      () => ({
+        'Content-Type': 'application/octet-stream',
+        'content-type': 'text/plain'
+      }),
+      { onAbort }
+    )
+
+    await expect(
+      client.uploadAttachment({ agentId: 'agent-1', fileName: 'big.bin', bytes })
+    ).rejects.toThrow(/multipart PUT has conflicting content-type header values/)
+    expect(puts).toHaveLength(0)
+    await vi.waitFor(() => expect(onAbort).toHaveBeenCalledOnce())
+  })
+
   function agentFileClient(
     putHeaders: Record<string, string>,
     hooks: { onPut?: (init: RequestInit) => void; putStatus?: number } = {}
@@ -1175,7 +1305,12 @@ describe('presigned attachment upload header normalization (#374)', () => {
   it.each([
     ['mismatched Content-Length', { 'Content-Length': '999' }, /agent file PUT Content-Length/],
     ['mismatched lowercase content-length', { 'content-length': '0' }, /agent file PUT Content-Length/],
-    ['mismatched Host', { host: 'evil.example.com' }, /agent file PUT Host/]
+    ['mismatched Host', { host: 'evil.example.com' }, /agent file PUT Host/],
+    [
+      'conflicting Content-Type case variants',
+      { 'Content-Type': 'image/png', 'content-type': 'text/plain' },
+      /agent file PUT has conflicting content-type header values/
+    ]
   ])('agent file PUT fails closed on %s before sending any bytes', async (_label, badHeaders, pattern) => {
     const { client, getPutCount } = agentFileClient(badHeaders)
     await expect(
@@ -1194,6 +1329,149 @@ describe('presigned attachment upload header normalization (#374)', () => {
     await expect(
       client.uploadAgentFile({ agentId: 'agent-1', fileName: 'pic.png', bytes: pngBytes })
     ).rejects.toThrow('Attachment agent file PUT failed (502)')
+  })
+
+  it.each([
+    ['single PUT', GROK_BOT_ATTACHMENT_UPLOAD_MODE.SINGLE_PUT],
+    ['multipart PUT', GROK_BOT_ATTACHMENT_UPLOAD_MODE.MULTIPART],
+    ['agent file PUT', GROK_BOT_ATTACHMENT_UPLOAD_MODE.USE_BOX]
+  ] as const)(
+    '%s strips Set-Cookie/Referer/Origin and cancels the successful PUT response body even when cancel() rejects',
+    async (_stage, mode) => {
+      const seenPutHeaders: Array<Record<string, string>> = []
+      const cancelSpy = vi.fn(() => Promise.reject(new Error('socket teardown failed')))
+      const forbidden = {
+        'Set-Cookie': 'sid=secret',
+        REFERER: 'https://app.cursor.sh/chat',
+        origin: 'https://app.cursor.sh'
+      }
+      const targetUrl = 'https://storage.cursor.sh/put-target?X-Amz-Signature=sig_ok'
+      const client = new GrokConnectClient({
+        auth: { accessToken: 'tok_redacted_test', machineId: 'machine-1' },
+        fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input)
+          if (url.endsWith('/BeginGrokBotAttachmentUpload')) {
+            if (mode === GROK_BOT_ATTACHMENT_UPLOAD_MODE.USE_BOX) return Response.json({ mode })
+            if (mode === GROK_BOT_ATTACHMENT_UPLOAD_MODE.MULTIPART) {
+              return Response.json({ mode, uploadToken: 'tok_m', partSizeBytes: 1024 * 1024 })
+            }
+            return Response.json({
+              mode,
+              uploadToken: 'tok_s',
+              put: { url: targetUrl, headers: { ...forbidden, 'x-amz-acl': 'private' } }
+            })
+          }
+          if (url.endsWith('/PresignGrokBotAttachmentUploadParts')) {
+            return Response.json({
+              parts: [
+                {
+                  partNumber: 1,
+                  offsetBytes: 0,
+                  sizeBytes: pngBytes.byteLength,
+                  target: { url: targetUrl, headers: { ...forbidden, 'x-amz-acl': 'private' } }
+                }
+              ]
+            })
+          }
+          if (url.endsWith('/BeginGrokBotAgentFileUpload')) {
+            return Response.json({
+              uploadToken: 'tok_b',
+              url: targetUrl,
+              headers: { ...forbidden, 'x-amz-acl': 'private' }
+            })
+          }
+          if (url.endsWith('/CompleteGrokBotAttachmentUpload')) {
+            return Response.json({ alias: 'store://agent-1/pic.png', fileName: 'pic.png', sizeBytes: pngBytes.byteLength })
+          }
+          if (url.endsWith('/FinishGrokBotAgentFileUpload')) {
+            return Response.json({ file: { name: 'pic.png', path: 'files/pic.png' } })
+          }
+          if (init?.method === 'PUT') {
+            seenPutHeaders.push({ ...(init.headers as Record<string, string>) })
+            const res = new Response(new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new Uint8Array([0x6f, 0x6b]))
+              }
+            }), { status: 200 })
+            Object.defineProperty(res, 'body', { value: { cancel: cancelSpy } })
+            return res
+          }
+          throw new Error(`Unexpected URL ${url}`)
+        }) as typeof fetch
+      })
+
+      const out = await client.uploadAttachment({
+        agentId: 'agent-1',
+        fileName: 'pic.png',
+        mimeType: 'image/png',
+        bytes: pngBytes
+      })
+
+      expect(out.alias).toBeTruthy()
+      expect(seenPutHeaders).toHaveLength(1)
+      expectNormalizedPutHeaders(seenPutHeaders[0]!)
+      expect(seenPutHeaders[0]!['x-amz-acl']).toBe('private')
+      expect(cancelSpy).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('cancels a real ReadableStream body on a successful PUT and on a non-OK PUT whose cancel() rejects', async () => {
+    const okCancel = vi.fn()
+    const okStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]))
+      },
+      cancel: okCancel
+    })
+    const okClient = new GrokConnectClient({
+      auth: { accessToken: 'tok_redacted_test', machineId: 'machine-1' },
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url.endsWith('/BeginGrokBotAttachmentUpload')) {
+          return Response.json({
+            mode: GROK_BOT_ATTACHMENT_UPLOAD_MODE.SINGLE_PUT,
+            uploadToken: 'tok_s',
+            put: { url: putUrl, headers: {} }
+          })
+        }
+        if (url === putUrl) return new Response(okStream, { status: 200 })
+        if (url.endsWith('/CompleteGrokBotAttachmentUpload')) {
+          return Response.json({ alias: 'store://agent-1/pic.png', fileName: 'pic.png', sizeBytes: pngBytes.byteLength })
+        }
+        if (url.endsWith('/AbortGrokBotAttachmentUpload')) return Response.json({})
+        throw new Error(`Unexpected URL ${url}`)
+      }) as typeof fetch
+    })
+    await expect(
+      okClient.uploadAttachment({ agentId: 'agent-1', fileName: 'pic.png', bytes: pngBytes })
+    ).resolves.toMatchObject({ alias: 'store://agent-1/pic.png' })
+    expect(okCancel).toHaveBeenCalledOnce()
+
+    const failCancel = vi.fn(() => Promise.reject(new Error('cancel rejected')))
+    const failClient = new GrokConnectClient({
+      auth: { accessToken: 'tok_redacted_test', machineId: 'machine-1' },
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url.endsWith('/BeginGrokBotAttachmentUpload')) {
+          return Response.json({
+            mode: GROK_BOT_ATTACHMENT_UPLOAD_MODE.SINGLE_PUT,
+            uploadToken: 'tok_s',
+            put: { url: putUrl, headers: {} }
+          })
+        }
+        if (url === putUrl) {
+          const res = new Response('', { status: 403 })
+          Object.defineProperty(res, 'body', { value: { cancel: failCancel } })
+          return res
+        }
+        if (url.endsWith('/AbortGrokBotAttachmentUpload')) return Response.json({})
+        throw new Error(`Unexpected URL ${url}`)
+      }) as typeof fetch
+    })
+    await expect(
+      failClient.uploadAttachment({ agentId: 'agent-1', fileName: 'pic.png', bytes: pngBytes })
+    ).rejects.toThrow('Attachment single PUT failed (403)')
+    expect(failCancel).toHaveBeenCalledOnce()
   })
 })
 
@@ -1310,6 +1588,83 @@ describe('upload transport diagnostics & secret redaction (#374)', () => {
     expect((wrapped as Error).message).toBe(
       'Attachment multipart PUT transport error: fetch failed: connect ECONNREFUSED 10.0.0.1:8080'
     )
+  })
+
+  it('redacts short (1-3 char) sensitive query and header values without mangling ordinary prose', () => {
+    const shortUrl = 'https://storage.cursor.sh/put?partNumber=1&key=abc'
+    const wrapped = sanitizeUploadTransportError(
+      'single PUT',
+      new TypeError(
+        'fetch failed: HTTP 404 net::ERR_FAILED partNumber=1 key=abc api=a token=xy auth=abc'
+      ),
+      {
+        url: shortUrl,
+        headers: {
+          'Content-Length': '4',
+          'x-api-key': 'a',
+          'x-amz-security-token': 'xy',
+          Authorization: 'abc'
+        }
+      }
+    ) as Error
+
+    expect(wrapped.message).toBe(
+      'Attachment single PUT transport error: fetch failed: HTTP 404 net::ERR_FAILED ' +
+        'partNumber=1 key=[redacted] api=[redacted] token=[redacted] auth=[redacted]'
+    )
+
+    // `?key=abc` is redacted both when it matches the request query and when it only appears in error text.
+    const queryEcho = sanitizeUploadTransportError(
+      'multipart PUT',
+      new Error('upstream rejected ?key=abc and ?key=z9'),
+      { url: 'https://storage.cursor.sh/put?key=abc' }
+    ) as Error
+    expect(queryEcho.message).toBe(
+      'Attachment multipart PUT transport error: upstream rejected [redacted-query] and ?key=[redacted]'
+    )
+    expect(queryEcho.message).not.toContain('abc')
+    expect(queryEcho.message).not.toContain('z9')
+  })
+
+  it('SINGLE_PUT transport errors redact ?key=abc and 1-3 char sensitive header values', async () => {
+    const shortSecretUrl = 'https://storage.cursor.sh/put?partNumber=1&key=abc'
+    const client = new GrokConnectClient({
+      auth: { accessToken: 'tok_redacted_test', machineId: 'machine-1' },
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/BeginGrokBotAttachmentUpload')) {
+          return Response.json({
+            mode: GROK_BOT_ATTACHMENT_UPLOAD_MODE.SINGLE_PUT,
+            uploadToken: 'tok_short',
+            put: {
+              url: shortSecretUrl,
+              headers: {
+                'Content-Length': String(bytes.byteLength),
+                'x-api-key': 'q7',
+                Cookie: 'sid=x'
+              }
+            }
+          })
+        }
+        if (url.endsWith('/AbortGrokBotAttachmentUpload')) return Response.json({})
+        if (init?.method === 'PUT') {
+          throw new TypeError(`fetch failed for ${shortSecretUrl} (key=abc api=q7 cookie sid=x) on HTTP 403`)
+        }
+        throw new Error(`Unexpected URL ${url}`)
+      }) as typeof fetch
+    })
+
+    const err = await client
+      .uploadAttachment({ agentId: 'agent-1', fileName: 'pic.png', bytes })
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(Error)
+    const message = (err as Error).message
+    expect(message).toContain('Attachment single PUT transport error: fetch failed')
+    expect(message).toContain('HTTP 403')
+    expect(message).not.toContain('abc')
+    expect(message).not.toContain('q7')
+    expect(message).not.toContain('sid=x')
+    expect(message).not.toContain('storage.cursor.sh')
   })
 
   it('preserves AbortError, TimeoutError, and GrokConnectError classification untouched', async () => {
@@ -1439,6 +1794,9 @@ describe('presigned upload over real loopback HTTP transports (#374)', () => {
       'te',
       'trailer',
       'expect',
+      'set-cookie',
+      'referer',
+      'origin',
       'proxy-connection',
       'proxy-authorization',
       'proxy-authenticate'
