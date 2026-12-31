@@ -68,6 +68,7 @@ function AccountGoalsSection({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [unavailable, setUnavailable] = useState(false)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const request = useRef(0)
   const mounted = useRef(false)
   const composing = useRef(false)
@@ -192,14 +193,30 @@ function AccountGoalsSection({
                   <p className="truncate text-[12.5px] font-medium text-ink">{g.title}</p>
                   {g.description && <p className="mt-0.5 text-[11.5px] text-ink-secondary">{g.description}</p>}
                 </div>
-                <IconButton
-                  tone="danger"
-                  label={t('Delete')}
-                  disabled={busy}
-                  onClick={() => void removeGoal(g.id)}
-                >
-                  <Trash2 />
-                </IconButton>
+                {confirmDeleteId === g.id ? (
+                  <Button
+                    size="sm"
+                    variant="danger-confirm"
+                    disabled={busy}
+                    onBlur={() => setConfirmDeleteId(null)}
+                    onClick={() => {
+                      setConfirmDeleteId(null)
+                      void removeGoal(g.id)
+                    }}
+                  >
+                    <Trash2 className="size-3.5" aria-hidden />
+                    {t('Confirm delete')}
+                  </Button>
+                ) : (
+                  <IconButton
+                    tone="danger"
+                    label={t('Delete')}
+                    disabled={busy}
+                    onClick={() => setConfirmDeleteId(g.id)}
+                  >
+                    <Trash2 />
+                  </IconButton>
+                )}
               </li>
             ))}
           </ul>

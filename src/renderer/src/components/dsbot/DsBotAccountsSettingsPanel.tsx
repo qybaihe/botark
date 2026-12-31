@@ -198,7 +198,7 @@ export function DsBotAccountsSettingsPanel() {
                       <LogOut className="size-3.5" />{desktopCopy("断开", "Disconnect")}</Button>
                     <IconButton
                       tone="danger"
-                      label={t('Delete')}
+                      label={t('Remove this account and its bots')}
                       onClick={() => void handleRemoveAccount(acc.id)}
                     >
                       <Trash2 />

@@ -37,6 +37,7 @@ export function MobileSyncSettingsPanel() {
   } | null>(null)
   const [error, setError] = useState<string>()
   const [bindModeNotice, setBindModeNotice] = useState<string>()
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null)
 
   const loadState = useCallback(async () => {
     const sync = getBridge()?.mobileSync
@@ -485,14 +486,28 @@ export function MobileSyncSettingsPanel() {
                       </p>
                     </div>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void handleRevoke(dev.deviceId)}
-                    title={desktopCopy("移除授权", "Revoke access")}
-                  >
-                    <Trash2 className="size-3.5 text-status-error" />
-                  </Button>
+                  {confirmRevokeId === dev.deviceId ? (
+                    <Button
+                      size="sm"
+                      variant="danger-confirm"
+                      onBlur={() => setConfirmRevokeId(null)}
+                      onClick={() => {
+                        setConfirmRevokeId(null)
+                        void handleRevoke(dev.deviceId)
+                      }}
+                    >
+                      <Trash2 className="size-3.5" aria-hidden />
+                      {t('Confirm delete')}
+                    </Button>
+                  ) : (
+                    <IconButton
+                      tone="danger"
+                      label={t('Revoke access')}
+                      onClick={() => setConfirmRevokeId(dev.deviceId)}
+                    >
+                      <Trash2 />
+                    </IconButton>
+                  )}
                 </li>
               ))}
             </ul>

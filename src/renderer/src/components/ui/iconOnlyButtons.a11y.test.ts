@@ -82,7 +82,7 @@ const SURFACES: ReadonlyArray<{
           parts: [{ kind: 'file', path: 'workspace/report.pdf', name: 'report.pdf', mimeType: 'application/pdf' }]
         })
       ),
-    expectedEnLabels: ['Preview', 'Download'],
+    expectedEnLabels: ['Preview File', 'Download'],
     ssrLocaleReactive: true
   },
   {
@@ -130,6 +130,7 @@ const ICON_ONLY_LABEL_KEYS = [
   'Close Preview',
   'Collapse queue',
   'Collapse to Sidebar',
+  'Confirm delete',
   'Copied',
   'Copy',
   'Copy Code',
@@ -158,13 +159,16 @@ const ICON_ONLY_LABEL_KEYS = [
   'Pause queue',
   'Pin',
   'Preview',
+  'Preview File',
   'Refresh',
   'Refresh QR code',
   'Remove',
+  'Remove this account and its bots',
   'Rename',
   'Reset zoom',
   'Restart',
   'Resume queue',
+  'Revoke access',
   'Save Picture',
   'Save download',
   'Send message',
@@ -229,6 +233,21 @@ describe('IconButton primitive accessibility', () => {
     )[0]!
     expect(inactive.attrs['aria-pressed']).toBeUndefined()
   })
+
+  it('keeps size="sm" accessible while default md provides the >= 32x32 hit target used by converted controls', () => {
+    const [sm] = parseButtons(
+      renderToStaticMarkup(createElement(IconButton, { size: 'sm', label: 'Close', onClick: () => {} }, createElement(Copy)))
+    )
+    expect(sm!.attrs['type']).toBe('button')
+    expect(sm!.attrs['aria-label']).toBe('Close')
+    expect(sm!.attrs['title']).toBe('Close')
+    expect(sm!.attrs['class']).toMatch(/\bsize-7\b/)
+
+    const [md] = parseButtons(
+      renderToStaticMarkup(createElement(IconButton, { label: 'Close', onClick: () => {} }, createElement(Copy)))
+    )
+    expect(md!.attrs['class']).toMatch(/\bsize-8\b/)
+  })
 })
 
 describe('converted icon-only controls accessibility guard', () => {
@@ -248,6 +267,8 @@ describe('converted icon-only controls accessibility guard', () => {
         expect(button.attrs['type']).toBe('button')
         expect(button.attrs['aria-label']?.trim().length ?? 0).toBeGreaterThan(0)
         expect(button.attrs['title']?.trim().length ?? 0).toBeGreaterThan(0)
+        // Converted icon-only controls must keep a >= 32x32 CSS px hit target.
+        expect(button.attrs['class'] ?? '', `${surface.name} hit target`).not.toMatch(/\bsize-[1-7]\b/)
       }
       const labels = new Set(buttons.map((button) => button.attrs['aria-label']))
       for (const enLabel of surface.expectedEnLabels) {

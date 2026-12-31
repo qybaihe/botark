@@ -136,6 +136,7 @@ export function CredentialVaultSettingsPanel() {
   const [autofillBotId, setAutofillBotId] = useState('')
   const [autofillUrl, setAutofillUrl] = useState('')
   const [autofillSubmit, setAutofillSubmit] = useState(false)
+  const [confirmDeleteEntryId, setConfirmDeleteEntryId] = useState<string | null>(null)
 
   useLayoutEffect(() => {
     mounted.current = true
@@ -959,14 +960,30 @@ export function CredentialVaultSettingsPanel() {
                           <Pencil />
                         </IconButton>
                         {!entry.readOnly && (
-                          <IconButton
-                            tone="danger"
-                            label={tr('Delete')}
-                            disabled={busy}
-                            onClick={() => void runAction({ op: 'deleteLocalEntry', entryId: entry.id })}
-                          >
-                            <Trash2 />
-                          </IconButton>
+                          confirmDeleteEntryId === entry.id ? (
+                            <Button
+                              size="sm"
+                              variant="danger-confirm"
+                              disabled={busy}
+                              onBlur={() => setConfirmDeleteEntryId(null)}
+                              onClick={() => {
+                                setConfirmDeleteEntryId(null)
+                                void runAction({ op: 'deleteLocalEntry', entryId: entry.id })
+                              }}
+                            >
+                              <Trash2 className="size-3.5" aria-hidden />
+                              {tr('Confirm delete')}
+                            </Button>
+                          ) : (
+                            <IconButton
+                              tone="danger"
+                              label={tr('Delete')}
+                              disabled={busy}
+                              onClick={() => setConfirmDeleteEntryId(entry.id)}
+                            >
+                              <Trash2 />
+                            </IconButton>
+                          )
                         )}
                       </div>
                     </div>

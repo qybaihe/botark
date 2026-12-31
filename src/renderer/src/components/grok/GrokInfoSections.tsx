@@ -246,6 +246,7 @@ function GrokAgentsAndRoomsInspector({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [hint, setHint] = useState<string>()
+  const [confirmDeleteAgentId, setConfirmDeleteAgentId] = useState<string | null>(null)
   const recipeInputRef = useRef<HTMLInputElement>(null)
 
   const refresh = useCallback(async () => {
@@ -523,15 +524,30 @@ function GrokAgentsAndRoomsInspector({
                       className="rounded px-1.5 py-0.5 text-[10.5px] text-ink-secondary hover:bg-hover hover:text-ink"
                     >{desktopCopy("独立栏", "Separate sidebar entry")}</button>
                     {agents.length > 1 && (
-                      <IconButton
-                        size="sm"
-                        tone="danger"
-                        label={t('Delete')}
-                        disabled={busy}
-                        onClick={() => void deleteAgent(a.id)}
-                      >
-                        <Trash2 />
-                      </IconButton>
+                      confirmDeleteAgentId === a.id ? (
+                        <Button
+                          size="sm"
+                          variant="danger-confirm"
+                          disabled={busy}
+                          onBlur={() => setConfirmDeleteAgentId(null)}
+                          onClick={() => {
+                            setConfirmDeleteAgentId(null)
+                            void deleteAgent(a.id)
+                          }}
+                          className="h-7 px-2 text-[11px]"
+                        >
+                          {t('Confirm delete')}
+                        </Button>
+                      ) : (
+                        <IconButton
+                          tone="danger"
+                          label={t('Delete')}
+                          disabled={busy}
+                          onClick={() => setConfirmDeleteAgentId(a.id)}
+                        >
+                          <Trash2 />
+                        </IconButton>
+                      )
                     )}
                   </div>
                 </li>
@@ -990,6 +1006,7 @@ function GrokAutomationsInspector({
   const [loading, setLoading] = useState(false)
   const [busyId, setBusyId] = useState<string>()
   const [error, setError] = useState<string>()
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     if (!agentId) return
@@ -1134,14 +1151,30 @@ function GrokAutomationsInspector({
                     {a.isEnabled ? desktopCopy("暂停", "Pause") : desktopCopy("启用", "Enable")}
                   </Button>
                   {!a.isRoutine && (
-                    <IconButton
-                      tone="danger"
-                      label={t('Delete')}
-                      disabled={busyId === a.id}
-                      onClick={() => void removeAutomation(a.id)}
-                    >
-                      <Trash2 />
-                    </IconButton>
+                    confirmDeleteId === a.id ? (
+                      <Button
+                        size="sm"
+                        variant="danger-confirm"
+                        disabled={busyId === a.id}
+                        onBlur={() => setConfirmDeleteId(null)}
+                        onClick={() => {
+                          setConfirmDeleteId(null)
+                          void removeAutomation(a.id)
+                        }}
+                      >
+                        <Trash2 className="size-3.5" aria-hidden />
+                        {t('Confirm delete')}
+                      </Button>
+                    ) : (
+                      <IconButton
+                        tone="danger"
+                        label={t('Delete')}
+                        disabled={busyId === a.id}
+                        onClick={() => setConfirmDeleteId(a.id)}
+                      >
+                        <Trash2 />
+                      </IconButton>
+                    )
                   )}
                 </div>
               </li>
@@ -1174,6 +1207,7 @@ function GrokMemoriesAndSkillsInspector({
   const [newSkillName, setNewSkillName] = useState('')
   const [newSkillContent, setNewSkillContent] = useState('')
   const [editingSkill, setEditingSkill] = useState<string | null>(null)
+  const [confirmDeleteSkill, setConfirmDeleteSkill] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -1365,14 +1399,30 @@ function GrokMemoriesAndSkillsInspector({
                     >
                       <Pencil />
                     </IconButton>
-                    <IconButton
-                      tone="danger"
-                      label={t('Delete')}
-                      disabled={busy}
-                      onClick={() => void removeSkill(s.name)}
-                    >
-                      <Trash2 />
-                    </IconButton>
+                    {confirmDeleteSkill === s.name ? (
+                      <Button
+                        size="sm"
+                        variant="danger-confirm"
+                        disabled={busy}
+                        onBlur={() => setConfirmDeleteSkill(null)}
+                        onClick={() => {
+                          setConfirmDeleteSkill(null)
+                          void removeSkill(s.name)
+                        }}
+                      >
+                        <Trash2 className="size-3.5" aria-hidden />
+                        {t('Confirm delete')}
+                      </Button>
+                    ) : (
+                      <IconButton
+                        tone="danger"
+                        label={t('Delete')}
+                        disabled={busy}
+                        onClick={() => setConfirmDeleteSkill(s.name)}
+                      >
+                        <Trash2 />
+                      </IconButton>
+                    )}
                   </div>
                 </li>
               ))}
@@ -1827,6 +1877,7 @@ function GrokFilesInspector({
   const [loading, setLoading] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string>()
+  const [confirmDeleteFile, setConfirmDeleteFile] = useState<string | null>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
 
   const refresh = useCallback(async () => {
@@ -1984,13 +2035,28 @@ function GrokFilesInspector({
                   {f.name}
                 </button>
                 {!f.storeRef && (
-                  <IconButton
-                    tone="danger"
-                    label={t('Delete')}
-                    onClick={() => void removeFile(f.name)}
-                  >
-                    <Trash2 />
-                  </IconButton>
+                  confirmDeleteFile === f.name ? (
+                    <Button
+                      size="sm"
+                      variant="danger-confirm"
+                      onBlur={() => setConfirmDeleteFile(null)}
+                      onClick={() => {
+                        setConfirmDeleteFile(null)
+                        void removeFile(f.name)
+                      }}
+                    >
+                      <Trash2 className="size-3.5" aria-hidden />
+                      {t('Confirm delete')}
+                    </Button>
+                  ) : (
+                    <IconButton
+                      tone="danger"
+                      label={t('Delete')}
+                      onClick={() => setConfirmDeleteFile(f.name)}
+                    >
+                      <Trash2 />
+                    </IconButton>
+                  )
                 )}
               </li>
             ))}

@@ -88,11 +88,11 @@ export function GeminiInfoSections({ bot }: { bot: Bot }) {
           <button className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left hover:bg-hover aria-current:font-semibold"
             aria-current={session.id === bot.activeSessionId} disabled={busy || typing} title={session.title}
             onClick={() => void run(() => useBotStore.getState().switchGeminiSession(bot.id, session.id))}>{session.title}</button>
-          <IconButton size="sm" label={t('Rename')} disabled={busy} onClick={() => setEditingTitle({ id: session.id, title: session.title })}>
+          <IconButton label={t('Rename')} disabled={busy} onClick={() => setEditingTitle({ id: session.id, title: session.title })}>
             <Pencil />
           </IconButton>
           </>}
-          <IconButton size="sm" tone="danger" label={t('Delete')} disabled={busy || typing} onClick={() => {
+          <IconButton tone="danger" label={t('Delete')} disabled={busy || typing} onClick={() => {
             if (!api || !window.confirm(t('Delete this conversation?'))) return
             void run(() => useBotStore.getState().deleteGeminiSession(bot.id, session.id))
           }}>

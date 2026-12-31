@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from 'react'
-import { Archive, MessagesSquare, Plus, UsersRound } from 'lucide-react'
+import { Archive, UsersRound } from 'lucide-react'
 import { BotAvatar } from '@/components/ui/Avatar'
+import { ArkRelayOrbSvg } from '@/components/ui/ArkGlyphs'
 import { IconButton } from '@/components/ui/IconButton'
 import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
 import { useT } from '@/lib/i18n'
@@ -266,10 +267,10 @@ export function WorkspaceRoomsCard() {
         </span>
         <div className="ml-auto flex items-center gap-0.5">
           <IconButton label={t('New group chat')} onClick={openNewGroupChat}>
-            <MessagesSquare />
+            <ArkRelayOrbSvg />
           </IconButton>
           <IconButton label={t('New room')} onClick={openNewPeerRoom}>
-            <Plus />
+            <UsersRound />
           </IconButton>
         </div>
       </div>

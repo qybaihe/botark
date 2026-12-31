@@ -197,7 +197,7 @@ export function OrcaAccountsSettingsPanel() {
                     </Button>
                     <IconButton
                       tone="danger"
-                      label={t('Delete')}
+                      label={t('Remove this account and its bots')}
                       onClick={() => void handleRemoveAccount(acc.id)}
                     >
                       <Trash2 />

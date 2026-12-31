@@ -373,7 +373,6 @@ function ZoomableImagePreview({ src, alt, maxHeightClass }: { src: string; alt: 
     <div className="flex flex-col gap-2 rounded-2xl border border-line bg-surface p-4 shadow-soft">
       <div className="flex items-center justify-end gap-1 text-[11px] text-ink-secondary">
         <IconButton
-          size="sm"
           label={t('Zoom out')}
           onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
         >
@@ -383,13 +382,12 @@ function ZoomableImagePreview({ src, alt, maxHeightClass }: { src: string; alt: 
           type="button"
           onClick={() => setZoom(1)}
           aria-label={t('Reset zoom')}
-          className="h-7 rounded-md bg-hover px-2 tabular-nums hover:bg-active hover:text-ink"
+          className="h-8 rounded-md bg-hover px-2 tabular-nums hover:bg-active hover:text-ink"
           title={t('Reset zoom')}
         >
           {Math.round(zoom * 100)}%
         </button>
         <IconButton
-          size="sm"
           label={t('Zoom In')}
           onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
         >
@@ -496,12 +494,11 @@ export function DocumentCanvasPane({
             </div>
           )}
           {target.path && (
-            <IconButton size="sm" label={t('Refresh')} disabled={loading} onClick={() => void reload()}>
+            <IconButton label={t('Refresh')} disabled={loading} onClick={() => void reload()}>
               <RefreshCw className={cn(loading && 'animate-spin')} />
             </IconButton>
           )}
           <IconButton
-            size="sm"
             label={copied ? t('Copied') : t('Copy')}
             disabled={!ready || !content}
             onClick={copyContent}
@@ -509,7 +506,6 @@ export function DocumentCanvasPane({
             {copied ? <Check className="text-status-online" /> : <Copy />}
           </IconButton>
           <IconButton
-            size="sm"
             label={t('Download')}
             disabled={!ready}
             onClick={() => ready && triggerTargetDownload(target, content, rawBase64, mime, isHtml, isMarkdown)}
@@ -517,13 +513,12 @@ export function DocumentCanvasPane({
             <Download />
           </IconButton>
           <IconButton
-            size="sm"
             label={t('Open in a larger window')}
             onClick={() => setExpandedModal(true)}
           >
             <Maximize2 />
           </IconButton>
-          <IconButton size="sm" label={t('Close Document Sidebar')} onClick={onClose}>
+          <IconButton label={t('Close Document Sidebar')} onClick={onClose}>
             <X />
           </IconButton>
         </div>

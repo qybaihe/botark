@@ -638,14 +638,15 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
 
               <Section title={desktopCopy("操作", "Actions")}>
                 <div className="flex items-center gap-1.5">
-                  <IconButton
-                    label={t('Export')}
+                  <Button
+                    size="sm"
+                    variant="secondary"
                     disabled={room.messages.length === 0}
                     onClick={() => exportRoomMarkdownFile(room)}
-                    className="border border-line bg-hover"
                   >
-                    <ArkExportDocSvg />
-                  </IconButton>
+                    <ArkExportDocSvg className="size-3.5" aria-hidden />
+                    {t('Export')}
+                  </Button>
                   <Button
                     size="sm"
                     variant="ghost"

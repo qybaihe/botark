@@ -81,6 +81,7 @@ function AccountPeersSection({ accountId }: { accountId: string }) {
   const { st: peersStatus, contacts = [], invites = [], inbox = [], requests = [], activities = [], grants = [] } = snapshot ?? {}
   const [selectedPeerForRules, setSelectedPeerForRules] = useState<string | null>(null)
   const [peerRules, setPeerRules] = useState<PeerRule[]>([])
+  const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null)
   const [newRuleText, setNewRuleText] = useState('')
   const [fragment, setFragment] = useState('')
   const [targetAccountId, setTargetAccountId] = useState('')
@@ -470,14 +471,28 @@ function AccountPeersSection({ accountId }: { accountId: string }) {
                             {peerRules.map((r) => (
                               <li key={r.id} className="flex items-center justify-between gap-2 rounded bg-hover px-2 py-1">
                                 <span className="truncate text-ink">{r.ruleText}</span>
-                                <IconButton
-                                  size="sm"
-                                  tone="danger"
-                                  label={t('Delete')}
-                                  onClick={() => deletePeerRule(p.museId, r.id)}
-                                >
-                                  <Trash2 />
-                                </IconButton>
+                                {confirmDeleteRuleId === r.id ? (
+                                  <Button
+                                    size="sm"
+                                    variant="danger-confirm"
+                                    onBlur={() => setConfirmDeleteRuleId(null)}
+                                    onClick={() => {
+                                      setConfirmDeleteRuleId(null)
+                                      deletePeerRule(p.museId, r.id)
+                                    }}
+                                    className="h-7 px-2 text-[11px]"
+                                  >
+                                    {t('Confirm delete')}
+                                  </Button>
+                                ) : (
+                                  <IconButton
+                                    tone="danger"
+                                    label={t('Delete')}
+                                    onClick={() => setConfirmDeleteRuleId(r.id)}
+                                  >
+                                    <Trash2 />
+                                  </IconButton>
+                                )}
                               </li>
                             ))}
                           </ul>

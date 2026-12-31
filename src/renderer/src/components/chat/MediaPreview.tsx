@@ -1,6 +1,6 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Copy, Download, FileText, Film, Image as ImageIcon, Maximize2, Music, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { Check, Copy, Download, Eye, FileText, Film, Image as ImageIcon, Music, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { isSameMediaPart, mediaPartIdentity, preferredMediaPath } from '@shared/mediaIdentity'
 import { IconButton } from '@/components/ui/IconButton'
 import { getBridge } from '@/lib/bridge'
@@ -1118,8 +1118,8 @@ function WorkspaceFileCard({
           </span>
         </button>
         <div className="flex shrink-0 items-center gap-1">
-          <IconButton label={t('Preview')} onClick={onOpen} className="text-accent-600">
-            <Maximize2 />
+          <IconButton label={t('Preview File')} onClick={onOpen} className="text-accent-600">
+            <Eye />
           </IconButton>
           <IconButton
             tone="primary"

@@ -19,6 +19,8 @@ export const ZH: Record<string, string> = {
   "Close Document Sidebar": "关闭文档侧栏",
   "Refresh native page": "刷新原生页面",
   "Open in a separate secure window": "在应用内独立安全窗口打开",
+  "Revoke access": "移除授权",
+  "Preview File": "预览文件",
   "Exported a workspace file without tokens, cookies, or passwords": "已导出不含任何 Token、Cookie 或密码的脱敏工作区结构文件",
   "Sidebar groups ({count})": "侧边栏分组管理 ({count})",
   "New group name…": "新建分组名称…",

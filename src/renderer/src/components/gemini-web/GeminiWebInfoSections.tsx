@@ -89,7 +89,6 @@ export function GeminiWebAccountSection({ accountId }: { accountId: string }) {
       title={desktopCopy("Gemini 网页版账号", "Gemini Web Account")}
       action={
         <IconButton
-          size="sm"
           label={t('Refresh')}
           onClick={() => void refresh()}
           disabled={loading}
@@ -238,15 +237,13 @@ export function GeminiWebConversationsSection({
           >
             <ArkComposeNewSvg className="size-3" />{desktopCopy("新建", "New")}
           </button>
-          <button
-            type="button"
+          <IconButton
+            label={t('Refresh')}
             onClick={() => void refresh()}
             disabled={loading}
-            className="press-icon inline-flex items-center rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink"
-            aria-label={t('Refresh')}
-          >
-            <RefreshCw className={cn('size-3', loading && 'animate-spin')} />
-          </button>
+            >
+              <RefreshCw className={cn(loading && 'animate-spin')} />
+            </IconButton>
         </div>
       }
     >

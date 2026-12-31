@@ -217,7 +217,6 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
           <div className="mb-1 flex items-center justify-between">
             <span className="font-medium text-ink-secondary">{desktopCopy("搜索结果 (", "Search results (")}{searchHits.length})</span>
             <IconButton
-              size="sm"
               label={t('Close')}
               onClick={() => setSearchHits(null)}
             >
