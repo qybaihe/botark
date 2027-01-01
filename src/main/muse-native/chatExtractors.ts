@@ -1643,7 +1643,7 @@ export function historyAssistants(raw: unknown): HistoryRow[] {
       continue
     }
     if (!isAssistantHistoryEvent(name, mergedPayload)) {
-      if (/message\.user/i.test(name) || role === 'user') {
+      if (/message\.user/i.test(name) || role === 'user' || isUserHistoryEvent(e)) {
         pendingToolMedia = []
         turnMediaById.clear()
       }
@@ -1717,8 +1717,7 @@ export function historyAssistantsAfterTurn(
   if (ackId) {
     for (let i = 0; i < list.length; i += 1) {
       const e = list[i]!
-      const p = asObj(e['payload']) ?? {}
-      if (isUserHistoryEvent(e) && (museString(e['message_id']) || museString(p['message_id']) || museString(e['id'])) === ackId) {
+      if (isUserHistoryEvent(e) && historyUserMessageId(e) === ackId) {
         userEventIndex = i
         break
       }
@@ -1760,7 +1759,21 @@ export function historyAssistantsAfterTurn(
 
 function isUserHistoryEvent(event: Record<string, unknown>): boolean {
   const payload = asObj(event['payload']) ?? {}
-  return (event['event_name'] ?? event['event']) === 'message.user' || (event['role'] ?? payload['role']) === 'user'
+  const message = asObj(payload['message']) ?? asObj(event['message']) ?? {}
+  return (event['event_name'] ?? event['event'] ?? event['type']) === 'message.user' ||
+    (event['role'] ?? payload['role'] ?? message['role']) === 'user'
+}
+
+/** Match an explicit stored user-message identifier, never text or a timestamp. */
+function historyUserMessageId(event: Record<string, unknown>): string {
+  const payload = asObj(event['payload']) ?? {}
+  const message = asObj(payload['message']) ?? asObj(event['message']) ?? {}
+  // Preserve the existing message_id precedence; some history rows instead wrap the user
+  // identifier in user_message_id or a nested message. Only call this for a user event.
+  return museString(event['message_id']) || museString(payload['message_id']) ||
+    museString(message['message_id']) || museString(event['user_message_id']) ||
+    museString(payload['user_message_id']) || museString(message['user_message_id']) ||
+    museString(message['id']) || museString(event['id'])
 }
 
 export interface MuseHistoryMessage {

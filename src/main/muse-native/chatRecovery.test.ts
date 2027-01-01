@@ -1514,6 +1514,80 @@ describe('Muse short-reply truncation and session lifecycle (#255)', () => {
     expect(legacy.map((r) => r.id)).toContain('old_future')
   })
 
+  it.each([
+    { type: 'message.user', payload: { user_message_id: 'usr_now', display_text: 'same prompt' } },
+    { payload: { message: { role: 'user', id: 'usr_now', text: 'same prompt' } } },
+    { message: { role: 'user', message_id: 'usr_now', text: 'same prompt' } }
+  ])('recovers only the ACKed turn when history stores a differently shaped user row (%j)', (userRow) => {
+    const raw = {
+      events: [
+        { event: 'message.user', message_id: 'prior_user', content: 'same prompt' },
+        { event: 'message.assistant', message_id: 'prior_reply', content: 'prior response' },
+        userRow,
+        { event: 'message.assistant', message_id: 'current_reply', content: 'current response' },
+        { type: 'message.user', payload: { user_message_id: 'later_user' } },
+        { event: 'message.assistant', message_id: 'later_reply', content: 'later response' }
+      ]
+    }
+    expect(historyAssistantsAfterTurn(raw, {
+      ackUserMessageId: 'usr_now',
+      turnStartedAtMs: 1_800_000_100_000,
+      strictPostTurn: true
+    }).map((row) => row.id)).toEqual(['current_reply'])
+  })
+
+  it('recovers a missed assistant bubble during final reconciliation of a continued session', async () => {
+    const fake = new FakeGateway()
+    const channel = new MuseChatChannel(fake as unknown as MuseNativeGateway)
+    const accepted = deferred<void>()
+    fake.historyPayload = {
+      events: [
+        { event: 'message.user', message_id: 'prior_user', content: 'prior question' },
+        { event: 'message.assistant', message_id: 'prior_reply', content: 'prior response' },
+        { payload: { message: { role: 'user', id: 'usr_1', text: 'continue' } } },
+        { event: 'message.assistant', message_id: 'live_reply', content: 'live response' },
+        { event: 'message.assistant', message_id: 'missed_reply', content: 'missed response' },
+        { type: 'message.user', payload: { user_message_id: 'later_user' } },
+        { event: 'message.assistant', message_id: 'later_reply', content: 'later response' }
+      ]
+    }
+    try {
+      const turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+        text: 'continue', nodeId: 'dev', sessionId: 'sess_1', strictTurnHistory: true,
+        onAck: () => accepted.resolve()
+      }, vi.fn(), { settleMs: 5, postReplyGraceMs: 20, timeoutMs: 2_000 })
+      await accepted.promise
+      fake.pushChatEvent('delta.message_done', {
+        session_id: 'sess_1', message_id: 'live_reply', user_message_id: 'usr_1',
+        status: 'completed', display_text: 'live response'
+      }, 1)
+      fake.pushChatEvent('agent.status', { session_id: 'sess_1', activity_code: 'online' }, 2)
+      await expect(turn).resolves.toMatchObject({
+        text: 'live response\n\nmissed response',
+        assistantMessageIds: ['live_reply', 'missed_reply']
+      })
+      expect(fake.historyCalls).toBeGreaterThan(0)
+    } finally {
+      channel.stop()
+    }
+  })
+
+  it('does not treat an assistant parent id as a user boundary or match a conflicting user id', () => {
+    const raw = {
+      events: [
+        { event: 'message.assistant', message_id: 'parented', user_message_id: 'usr_now', content: 'current response' },
+        { event: 'message.assistant', message_id: 'unrelated', content: 'unrelated response' },
+        { event: 'message.user', message_id: 'different_user', payload: { user_message_id: 'usr_now' } },
+        { event: 'message.assistant', message_id: 'different_reply', content: 'different response' }
+      ]
+    }
+    expect(historyAssistantsAfterTurn(raw, {
+      ackUserMessageId: 'usr_now',
+      turnStartedAtMs: 1_800_000_100_000,
+      strictPostTurn: true
+    }).map((row) => row.id)).toEqual(['parented'])
+  })
+
   it('historyAssistantsAfterTurn strictPostTurn NEVER falls back to timestamps when ackUserMessageId is absent (BLOCKER 1)', () => {
     const raw = {
       events: [
