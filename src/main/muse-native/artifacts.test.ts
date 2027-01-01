@@ -46,6 +46,27 @@ describe('Muse artifact reference & filename helpers (#166)', () => {
     expect(long.endsWith('.txt')).toBe(true)
   })
 
+  it.each([
+    ['video/mp4', '.mp4'],
+    ['video/quicktime', '.mov'],
+    ['video/webm', '.webm'],
+    ['audio/mpeg', '.mp3'],
+    ['audio/mp4', '.m4a'],
+    ['audio/wav', '.wav'],
+    ['audio/ogg', '.ogg'],
+    ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.docx'],
+    ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xlsx'],
+    ['application/vnd.openxmlformats-officedocument.presentationml.presentation', '.pptx']
+  ])('restores a missing extension from the artifact MIME type %s', (mimeType, extension) => {
+    expect(sanitizeDownloadFilename('artifact', undefined, mimeType)).toBe(`artifact${extension}`)
+    expect(sanitizeDownloadFilename('artifact', undefined, mimeType.toUpperCase() + '; charset=binary'))
+      .toBe(`artifact${extension}`)
+    expect(sanitizeDownloadFilename('explicit.bin', undefined, mimeType)).toBe('explicit.bin')
+    const long = sanitizeDownloadFilename('x'.repeat(200), undefined, mimeType)
+    expect(long.length).toBeLessThanOrEqual(120)
+    expect(long.endsWith(extension)).toBe(true)
+  })
+
   it('accepts only credential-free HTTPS download URLs and blocks loopback/private hosts', () => {
     expect(isSafeMuseDownloadUrl('https://muse.ai/api/artifacts/download?id=1')).toBe(true)
     expect(isSafeMuseDownloadUrl('https://cdn.example.com/exports/nodes.txt?sig=abc')).toBe(true)
@@ -162,6 +183,26 @@ describe('resolveMuseArtifactFile (#166)', () => {
     })
     expect(selectArtifactCandidate(candidates, { name: '节点列表', sessionId: 'sess_1' })?.path)
       .toBe('workspace/curr/节点列表.txt')
+  })
+
+  it('tries the MIME-specific extension for a name-only media artifact', async () => {
+    const placeholderBytes = Buffer.from('fixture')
+    const requestBinary = vi.fn(async (_method, params) => {
+      if (params['path'] !== 'workspace/outputs/clip.mp4') {
+        throw Object.assign(new Error('HTTP 404'), { status: 404 })
+      }
+      return { status: 200, contentType: 'video/mp4', body: placeholderBytes, truncated: false }
+    })
+    const deps = makeDeps({ requestBinary })
+    const file = await resolveMuseArtifactFile({ name: 'clip', mimeType: 'video/mp4' }, deps)
+    expect(file).toMatchObject({
+      path: 'workspace/outputs/clip.mp4',
+      mimeType: 'video/mp4',
+      dataBase64: placeholderBytes.toString('base64')
+    })
+    expect(requestBinary).toHaveBeenCalledWith(
+      'fs.raw', expect.objectContaining({ path: 'workspace/outputs/clip.mp4' }), expect.any(Number), expect.any(Number)
+    )
   })
 
   it('rejects path traversal before any network call and surfaces a clear error when bytes are unavailable', async () => {
