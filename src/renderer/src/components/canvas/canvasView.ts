@@ -202,6 +202,13 @@ export function greetingPeriodForHour(hour: number): GreetingPeriod {
 export function formatRelativeTime(at: number, now: number, locale: DisplayLocale): string {
   if (!Number.isFinite(at) || at <= 0) return ''
   const diff = Math.max(0, now - at)
+  if (locale === 'zh-TW') {
+    if (diff < 45_000) return '剛剛'
+    if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分鐘前`
+    if (diff < DAY_MS) return `${Math.floor(diff / 3_600_000)} 小時前`
+    if (diff < 7 * DAY_MS) return `${Math.floor(diff / DAY_MS)} 天前`
+    return new Date(at).toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })
+  }
   if (locale === 'ca') {
     if (diff < 45_000) return 'Ara mateix'
     if (diff < HOUR_MS) return `Fa ${Math.floor(diff / MINUTE_MS)} min`
@@ -354,10 +361,12 @@ export function isPrimaryApprovalOption(option: MuseApprovalOption, index: numbe
 
 export function needsYouDisplayTitle(item: NeedsYouItem, locale: DisplayLocale): string {
   if (item.kind === 'failed') {
+    if (locale === 'zh-TW') return '訊息未送出'
     if (locale === 'ca') return 'No s’ha enviat el missatge'
     return locale === 'zh' ? '消息未发送' : locale === 'ja' ? 'メッセージが送信されませんでした' : locale === 'es' ? 'Mensaje no enviado' : locale === 'ko' ? '메시지를 보내지 못했어요' : 'Message not sent'
   }
   if (item.kind === 'no-reply') {
+    if (locale === 'zh-TW') return '已送達，但未收到回覆'
     if (locale === 'ca') return 'S’ha lliurat, però no hi ha hagut resposta'
     return locale === 'zh' ? '已送达，但没有收到回复' : locale === 'ja' ? '送信済みですが返信がありません' : locale === 'es' ? 'Entregado, pero sin respuesta' : locale === 'ko' ? '전달됐지만 답장이 없어요' : 'Delivered, but no reply'
   }
@@ -365,6 +374,9 @@ export function needsYouDisplayTitle(item: NeedsYouItem, locale: DisplayLocale):
 }
 
 export function formatCanvasSummaryLine(summary: CanvasSummary, locale: DisplayLocale): string {
+  if (locale === 'zh-TW') {
+    return `${summary.needsYouCount} 項待處理 · ${summary.workingCount} 項進行中 · ${summary.artifactCount} 個成果`
+  }
   if (locale === 'zh') {
     return `${summary.needsYouCount} 项待你处理 · ${summary.workingCount} 个进行中 · ${summary.artifactCount} 个产物`
   }

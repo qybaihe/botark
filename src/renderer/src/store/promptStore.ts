@@ -59,7 +59,16 @@ const STARTER_DEFAULTS_ZH: Record<string, { title: string; category: string; bod
   starters.map((s) => [STARTER_ID_PREFIX + s.trigger, { title: s.title, category: s.category, body: s.body }])
 )
 
-/** Japanese starter templates for the built-in prompt library (same triggers). */
+/** Built-in translations use the same triggers as the saved defaults. */
+const STARTER_TEMPLATES_TW: typeof STARTER_TEMPLATES_JA = {
+  review: { title: '程式碼審查', category: '開發', body: '請審查以下程式碼，按嚴重程度列出問題、觸發條件和修改建議，並指出缺少的測試。\n\n{{cursor}}' },
+  summarize: { title: '結構化總結', category: '閱讀', body: '請總結以下材料，分別列出核心結論、支援證據和待確認的問題。\n\n{{cursor}}' },
+  translate: { title: '中英精準互譯', category: '寫作', body: '請將下文譯為另一種語言（中文或英文），保留專業術語、語氣和段落格式。\n\n{{cursor}}' },
+  explain: { title: '原理解析', category: '學習', body: '請用一個具體例子解釋以下概念，再說明它的工作原理和適用邊界。\n\n{{cursor}}' },
+  plan: { title: '實施計劃', category: '規劃', body: '今天是 {{date}}。請把以下目標拆成實施步驟，為每步列出依賴、交付物和驗收條件。\n\n{{cursor}}' },
+  polish: { title: '潤色改寫', category: '寫作', body: '請潤色以下文字，保留原意和事實，使表達簡潔自然。直接給出改寫稿。\n\n{{cursor}}' }
+}
+
 export const STARTER_TEMPLATES_JA: Record<string, { title: string; category: string; body: string }> = {
   review: {
     title: 'コードレビュー',
@@ -93,16 +102,17 @@ export const STARTER_TEMPLATES_JA: Record<string, { title: string; category: str
   }
 }
 
-/** Localize untouched built-in starter templates for the given UI locale (currently ja only). */
+/** Localize untouched built-in starter templates for the given UI locale. */
 export function localizePromptTemplate(template: PromptTemplate, locale: Locale): PromptTemplate {
-  if (locale !== 'ja' || !template.builtIn || !template.id.startsWith(STARTER_ID_PREFIX)) return template
+  if ((locale !== 'ja' && locale !== 'zh-TW') || !template.builtIn || !template.id.startsWith(STARTER_ID_PREFIX)) return template
   const starterKey = template.id.slice(STARTER_ID_PREFIX.length)
   const zh = Object.hasOwn(STARTER_DEFAULTS_ZH, template.id) ? STARTER_DEFAULTS_ZH[template.id] : undefined
-  const ja = Object.hasOwn(STARTER_TEMPLATES_JA, starterKey) ? STARTER_TEMPLATES_JA[starterKey] : undefined
-  if (!zh || !ja) return template
-  const title = template.title === zh.title ? ja.title : template.title
-  const category = template.category === zh.category ? ja.category : template.category
-  const body = template.body === zh.body ? ja.body : template.body
+  const templates = locale === 'zh-TW' ? STARTER_TEMPLATES_TW : STARTER_TEMPLATES_JA
+  const localized = Object.hasOwn(templates, starterKey) ? templates[starterKey] : undefined
+  if (!zh || !localized) return template
+  const title = template.title === zh.title ? localized.title : template.title
+  const category = template.category === zh.category ? localized.category : template.category
+  const body = template.body === zh.body ? localized.body : template.body
   return title === template.title && category === template.category && body === template.body
     ? template
     : { ...template, title, category, body }

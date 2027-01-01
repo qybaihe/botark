@@ -474,6 +474,7 @@ export function GeneralSettingsSection({
             onValueChange={setLocale}
             options={[
               { value: 'zh', label: '简体中文' },
+              { value: 'zh-TW', label: '繁體中文（台灣）' },
               { value: 'en', label: 'English' },
               { value: 'ja', label: '日本語' },
               { value: 'es', label: 'Español' },

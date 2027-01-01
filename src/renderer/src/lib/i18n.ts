@@ -4,6 +4,7 @@ import { ZH } from './i18n.zh'
 import { JA } from '@shared/i18n.ja'
 import { ES } from '@shared/i18n.es'
 import { KO } from '@shared/i18n.ko'
+import { ZH_TW } from '@shared/i18n.zh-TW'
 import { CA } from '@shared/i18n.ca'
 
 /** English fallbacks for namespaced Mission Control keys (`liveRuns.*`, `quotaOverview.*`). */
@@ -116,11 +117,11 @@ export const SCOPED_EN: Record<string, string> = {
   'connectivity.reason.network': 'Network error'
 }
 
-/** Lightweight i18n: English source strings are keys; zh-CN/ja/es/ko/ca dictionaries override. `{name}` placeholders. */
+/** Lightweight i18n: English source strings are keys; zh-CN/zh-TW/ja/es/ko/ca dictionaries override. `{name}` placeholders. */
 export function translate(locale: Locale, text: string, vars?: Record<string, string | number>): string {
   const source = Object.hasOwn(SCOPED_EN, text) ? SCOPED_EN[text]! : text
   const out =
-    locale === 'zh'
+    locale === 'zh-TW' ? (ZH_TW[text] ?? ZH_TW[source] ?? source) : locale === 'zh'
       ? (ZH[text] ?? ZH[source] ?? source)
       : locale === 'ja'
         ? (JA[text] ?? JA[source] ?? source)

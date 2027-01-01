@@ -60,7 +60,7 @@ export function buildStandaloneShareHtml(
   items: ChatMessage[],
   locale: Locale = 'zh'
 ): string {
-  const language = locale === 'zh' ? 'zh-CN' : locale === 'ja' ? 'ja-JP' : locale === 'es' ? 'es-ES' : locale === 'ko' ? 'ko-KR' : locale === 'ca' ? 'ca' : 'en'
+  const language = locale === 'zh' ? 'zh-CN' : locale === 'ja' ? 'ja-JP' : locale === 'es' ? 'es-ES' : locale === 'ko' ? 'ko-KR' : locale === 'ca' || locale === 'zh-TW' ? locale : 'en'
   const dateLabel = new Date().toLocaleString(language)
   const turnsHtml = items
     .map((m) => {

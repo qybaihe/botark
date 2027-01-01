@@ -9,7 +9,10 @@ describe('initial display language', () => {
 
   it('matches supported system languages in preference order', () => {
     expect(resolveInitialLocale(['en-GB', 'zh-CN'])).toBe('en')
-    expect(resolveInitialLocale(['zh-Hant-TW', 'en-US'])).toBe('zh')
+    expect(resolveInitialLocale(['zh-Hant-TW', 'en-US'])).toBe('zh-TW')
+    expect(resolveInitialLocale(['fr', 'ZH_tw'])).toBe('zh-TW')
+    expect(resolveInitialLocale(['zh-HK'])).toBe('zh-TW')
+    expect(resolveInitialLocale(['zh-Hans-TW'])).toBe('zh')
     expect(resolveInitialLocale(['fr-CA', 'ZH_cn', 'en-US'])).toBe('zh')
     expect(resolveInitialLocale(['ja-JP', 'en-US'])).toBe('ja')
     expect(resolveInitialLocale(['fr-FR', 'JA_ja'])).toBe('ja')
@@ -33,9 +36,31 @@ describe('native locale synchronization', () => {
     const sync = createLocaleSync(send)
     sync('zh')
     sync('zh')
-    sync('en')
+    sync('zh-TW')
+    sync('zh-TW')
     sync('en')
     sync('zh')
-    expect(send.mock.calls).toEqual([['zh'], ['en'], ['zh']])
+    expect(send.mock.calls).toEqual([['zh'], ['zh-TW'], ['en'], ['zh']])
   })
+})
+
+it('restores either Chinese selection from isolated storage after a reload', async () => {
+  const storage = new Map<string, string>()
+  vi.stubGlobal('window', { localStorage: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value)
+  } })
+  try {
+    for (const locale of ['zh-TW', 'zh'] as const) {
+      vi.resetModules()
+      const { usePrefsStore: store } = await import('./prefsStore')
+      store.getState().setLocale(locale)
+      vi.resetModules()
+      const { usePrefsStore: restored } = await import('./prefsStore')
+      expect(restored.getState().locale).toBe(locale)
+    }
+  } finally {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  }
 })

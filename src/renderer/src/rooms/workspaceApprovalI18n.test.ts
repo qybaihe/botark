@@ -1,3 +1,4 @@
+import { ZH_TW } from '@shared/i18n.zh-TW'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CA } from '@shared/i18n.ca'
 import { ES } from '@shared/i18n.es'
@@ -46,7 +47,7 @@ function slots(text: string): string[] {
 }
 
 describe('workspace approval rule copy', () => {
-  it('translates every string into all six locales (en, zh, ja, es, ko, ca)', () => {
+  it('translates every string into all seven locales (en, zh, ja, es, ko, ca)', () => {
     expect(WORKSPACE_APPROVAL_STRINGS.length).toBeGreaterThan(30)
     for (const key of WORKSPACE_APPROVAL_STRINGS) {
       expect(key.trim().length, key).toBeGreaterThan(0)
@@ -90,6 +91,7 @@ describe('workspace approval rule copy', () => {
   it('renders the relabeled remember option and rule entry in each display locale', () => {
     const expected: Record<Locale, string> = {
       en: 'Always allow reading this file',
+      'zh-TW': ZH_TW['Always allow reading this file']!,
       zh: WORKSPACE_APPROVAL_ZH['Always allow reading this file']!,
       ja: JA['Always allow reading this file']!,
       es: ES['Always allow reading this file']!,
@@ -117,10 +119,10 @@ describe('workspace approval rule copy', () => {
     expect(typoEntries).toEqual([])
   })
 
-  it('localizes every main-process rule validation notice across all six locales', () => {
+  it('localizes every main-process rule validation notice across all seven locales', () => {
     for (const [zh, en] of RULE_VALIDATION_NOTICES) {
       expect(desktopNotices[zh], `desktopNotices missing ${zh}`).toBe(en)
-      const byLocale: Record<Locale, string> = { en, zh, ja: JA[en]!, es: ES[en]!, ko: KO[en]!, ca: CA[en]! }
+      const byLocale: Record<Locale, string> = { en, zh, 'zh-TW': ZH_TW[en]!, ja: JA[en]!, es: ES[en]!, ko: KO[en]!, ca: CA[en]! }
       for (const [locale, expected] of Object.entries(byLocale) as Array<[Locale, string]>) {
         expect(typeof expected, `${locale}:${en}`).toBe('string')
         expect(expected.trim().length, `${locale}:${en}`).toBeGreaterThan(0)

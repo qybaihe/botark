@@ -21,6 +21,12 @@ describe('native display copy', () => {
     expect(display.nativeDisplayCopy('允许一次', 'Allow once')).toBe('允许一次')
   })
 
+  it('uses Taiwan copy for the system script and preserves numeric slots', () => {
+    getLocale.mockReturnValue('zh-Hant')
+    expect(display.nativeDisplayCopy('允许一次', 'Allow once')).toBe('允許一次')
+    expect(display.nativeDisplayCopy('决策收件箱 ({0})', 'Decision Inbox ({0})', [42])).toBe('決策收件匣 (42)')
+  })
+
   it('preserves dynamic values when the native locale is not ready', () => {
     getLocale.mockImplementation(() => { throw new Error('app not ready') })
     expect(display.nativeDisplayCopy('目录：{0}', 'Folder: {0}', ['/tmp/test & notes'])).toBe('Folder: /tmp/test & notes')
@@ -28,6 +34,7 @@ describe('native display copy', () => {
   it.each([
     ['zh-CN', 'en', 'Cancel'],
     ['en-US', 'zh', '取消'],
+    ['zh-CN', 'zh-TW', '取消'],
     ['en-US', 'ja', 'キャンセル'],
     ['ja-JP', 'en', 'Cancel'],
     ['en-US', 'es', 'Cancelar'],

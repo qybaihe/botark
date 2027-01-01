@@ -611,6 +611,7 @@ describe('LiveRunsOverviewPanel', () => {
   it('renders the localized empty state across all 6 locales', async () => {
     const expected: Record<Locale, string> = {
       en: 'No active runs',
+      'zh-TW': '目前沒有正在執行的工作',
       zh: '当前没有正在运行的任务',
       ja: '実行中のものはありません',
       es: 'No hay ejecuciones activas',

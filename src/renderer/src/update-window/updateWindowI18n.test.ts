@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ZH_TW } from '@shared/i18n.zh-TW'
 import { CA } from '@shared/i18n.ca'
 import { ES } from '@shared/i18n.es'
 import { JA } from '@shared/i18n.ja'
@@ -19,9 +20,10 @@ function placeholders(text: string): string[] {
   return (text.match(/\{[^{}]+\}/g) ?? []).sort()
 }
 
-describe('update window 6-locale copy parity', () => {
+describe('update window 7-locale copy parity', () => {
   const dictionaries: Array<[string, Record<string, string>]> = [
     ['zh', ZH],
+    ['zh-TW', ZH_TW],
     ['ja', JA],
     ['es', ES],
     ['ko', KO],
