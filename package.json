@@ -80,5 +80,8 @@
   "homepage": "https://botark.space",
   "bugs": {
     "url": "https://github.com/qybaihe/botark/issues"
+  },
+  "optionalDependencies": {
+    "longmemory": "^2.1.6"
   }
 }
