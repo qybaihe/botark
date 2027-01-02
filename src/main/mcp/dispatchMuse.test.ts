@@ -190,6 +190,81 @@ async function finishTurn(gateway: FakeMuseGateway, sessionId: string, text: str
   await vi.advanceTimersByTimeAsync(1_600)
 }
 
+describe('shared Muse gateway leases', () => {
+  it.each(['fresh', 'continue'] as const)('holds the lease throughout a %s delegation', async (mode) => {
+    const entered = deferred<void>()
+    const gate = deferred<string>()
+    const { client, deps } = makeHarness({
+      streamTask: async () => {
+        entered.resolve()
+        return gate.promise
+      }
+    })
+    client.release = vi.fn()
+    const signal = new AbortController().signal
+    const task = mode === 'fresh'
+      ? runDelegatedMuseTask('muse_acc_1', 'task', signal, deps)
+      : runDelegatedMuseSessionTask('muse_acc_1', 'session_1', 'task', signal, deps)
+    await entered.promise
+    expect(client.release).not.toHaveBeenCalled()
+    gate.resolve('done')
+    await expect(task).resolves.toBe('done')
+    expect(client.release).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases after the listing RPC settles', async () => {
+    const { client, deps, gateway } = makeHarness()
+    const entered = deferred<void>()
+    const gate = deferred<unknown>()
+    vi.spyOn(gateway, 'request').mockImplementation(async () => {
+      entered.resolve()
+      return gate.promise
+    })
+    client.release = vi.fn()
+    const result = listDispatchMuseSessions('muse_acc_1', deps)
+    await entered.promise
+    expect(client.release).not.toHaveBeenCalled()
+    gate.resolve({ sessions: [] })
+    await expect(result).resolves.toEqual([])
+    expect(client.release).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases when connect fails', async () => {
+    const { client, deps, gateway } = makeHarness()
+    client.release = vi.fn()
+    gateway.connectError = new Error('offline')
+    await expect(listDispatchMuseSessions('muse_acc_1', deps)).rejects.toThrow('offline')
+    expect(client.release).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases when fresh session allocation fails', async () => {
+    const { client, deps, gateway } = makeHarness()
+    client.release = vi.fn()
+    gateway.startSessionError = new Error('allocation failed')
+    await expect(runDelegatedMuseTask('muse_acc_1', 'task', new AbortController().signal, deps))
+      .rejects.toThrow('allocation failed')
+    expect(client.release).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases if the caller cancels while connecting', async () => {
+    const { client, deps, gateway } = makeHarness()
+    const entered = deferred<void>()
+    const gate = deferred<void>()
+    vi.spyOn(gateway, 'connect').mockImplementation(async () => {
+      entered.resolve()
+      await gate.promise
+    })
+    client.release = vi.fn()
+    const controller = new AbortController()
+    const result = listDispatchMuseSessions('muse_acc_1', deps, controller.signal)
+    await entered.promise
+    controller.abort(new Error('cancelled'))
+    await expect(result).rejects.toThrow('cancelled')
+    expect(client.release).toHaveBeenCalledTimes(1)
+    gate.resolve()
+  })
+})
+
 describe('runDelegatedMuseTask isolation & safety (#376)', () => {
   afterEach(() => {
     vi.useRealTimers()

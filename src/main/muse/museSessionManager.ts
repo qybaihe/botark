@@ -383,14 +383,27 @@ export class MuseSessionManager {
     return (this.generations.get(accountId)?.gatewayOps ?? 0) > 0
   }
 
-  /** Count an open non-turn gateway operation so goIdle() cannot close the socket underneath it. */
-  private async withGatewayOp<T>(accountId: string, run: () => Promise<T>): Promise<T> {
+  /** Count an open gateway operation so goIdle() cannot close the socket underneath it. */
+  private acquireGatewayOp(accountId: string): () => void {
     const generation = this.generationFor(accountId)
     generation.gatewayOps = (generation.gatewayOps ?? 0) + 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      generation.gatewayOps = Math.max(0, (generation.gatewayOps ?? 1) - 1)
+      if (this.generations.get(accountId) === generation && !generation.controller.signal.aborted) {
+        this.touch(accountId)
+      }
+    }
+  }
+
+  private async withGatewayOp<T>(accountId: string, run: () => Promise<T>): Promise<T> {
+    const release = this.acquireGatewayOp(accountId)
     try {
       return await run()
     } finally {
-      generation.gatewayOps = Math.max(0, (generation.gatewayOps ?? 1) - 1)
+      release()
     }
   }
 
@@ -1231,8 +1244,15 @@ export class MuseSessionManager {
    * callers that run isolated turns outside `activeStreams` (Dispatch MCP Muse delegation, #376).
    * Reusing this registry keeps one gateway per account instead of opening a second socket.
    */
-  nativeClient(accountId: string): MuseNativeClient {
-    return this.native.get(accountId)
+  acquireNativeClient(accountId: string): MuseNativeClient & { release: () => void } {
+    const release = this.acquireGatewayOp(accountId)
+    try {
+      this.touch(accountId)
+      return { ...this.native.get(accountId), release }
+    } catch (error) {
+      release()
+      throw error
+    }
   }
 
   /**

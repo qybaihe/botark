@@ -36,6 +36,7 @@ const museHarness = vi.hoisted(() => ({
   streams: [] as Array<{ sessionId?: string; items: unknown }>,
   cancels: [] as string[],
   approvalDecides: 0,
+  activeLeases: 0,
   client: undefined as unknown
 }))
 vi.mock('@main/muse/accountProxy', () => ({
@@ -44,7 +45,14 @@ vi.mock('@main/muse/accountProxy', () => ({
   createProxyAgent: vi.fn(async () => undefined)
 }))
 vi.mock('@main/muse/museIpc', () => ({
-  getSharedMuseNativeClient: () => museHarness.client,
+  acquireSharedMuseNativeClient: () => {
+    if (!museHarness.client) return undefined
+    museHarness.activeLeases += 1
+    return {
+      ...museHarness.client as Record<string, unknown>,
+      release: () => { museHarness.activeLeases -= 1 }
+    }
+  },
   isSharedMuseSessionBusy: (_accountId: string, sessionId: string) => museHarness.busySessions.has(sessionId)
 }))
 
@@ -451,6 +459,7 @@ describe('E2E: Dispatch MCP delegation to collaboration rooms and stateless API 
     museHarness.streams = []
     museHarness.cancels = []
     museHarness.approvalDecides = 0
+    museHarness.activeLeases = 0
     electronHarness.getSession('persist:bothub-account-muse_1').cookies.items = [
       { name: 'hatch_sess', value: 'signed-in', domain: 'muse.ai' } as never
     ]
@@ -531,6 +540,7 @@ describe('E2E: Dispatch MCP delegation to collaboration rooms and stateless API 
         { sessionId: 'sess_launch', items: [{ type: 'text', text: 'When do we ship?' }] }
       ])
       expect(museHarness.approvalDecides).toBe(0)
+      expect(museHarness.activeLeases).toBe(0)
 
       // Audit log distinguishes continue vs fresh and records session_busy.
       const audit = (await ipc({ op: 'listAuditLog' })).auditLog ?? []

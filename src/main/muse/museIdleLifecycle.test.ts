@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import type { BrowserWindow } from 'electron'
 import type { WebContentsViewManager } from '../webContentsViewManager'
 import { MUSE_HOOK_SCRIPT } from './hookScript'
+import { MUSE_IDLE_MS } from './museBackgroundOnline'
 import { MuseSessionManager, museReconnectDelayMs } from './museSessionManager'
 import { MUSE_WORKSPACE_DOWNLOAD } from '../muse-native/fs'
 
@@ -76,7 +77,7 @@ interface ManagerInternals {
     dispose: ReturnType<typeof vi.fn>
   }
   sessions: Map<string, SessionInternals>
-  generations: Map<string, { gatewayOps?: number }>
+  generations: Map<string, { gatewayOps?: number; controller: AbortController }>
   pendingTouch: Set<string>
   ensureSubscription: (accountId: string, method: string, onEvent: () => Promise<unknown>) => void
 }
@@ -215,6 +216,128 @@ describe('MuseSessionManager connect-on-demand lifecycle', () => {
     expect(manager.getStatus('acc')).toMatchObject({ ready: false, phase: 'idle' })
   })
 
+  it('keeps a shared native client alive for all overlapping external operations and refreshes idle grace on release', async () => {
+    vi.useFakeTimers()
+    const gw = fakeGateway(true)
+    const client = installFakeNative(gw)
+    await manager.ensure('bot', 'acc', { show: true })
+    const timersAfterEnsure = vi.getTimerCount()
+    const session = internals.sessions.get('acc')!
+    const first = manager.acquireNativeClient('acc')
+    const second = manager.acquireNativeClient('acc')
+    expect(first.gateway).toBe(second.gateway)
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(2)
+
+    // A long delegated operation outlives MUSE_IDLE_MS while both leases are open.
+    await vi.advanceTimersByTimeAsync(MUSE_IDLE_MS + 12_000)
+    await manager.refreshSession('acc')
+    expect(gw.close).not.toHaveBeenCalled()
+
+    const firstReleasedAt = Date.now()
+    first.release()
+    first.release()
+    expect(session.lastUseAt).toBe(firstReleasedAt)
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(1)
+    await manager.refreshSession('acc')
+    expect(gw.close).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(12_000)
+    const secondReleasedAt = Date.now()
+    second.release()
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(0)
+    expect(session.lastUseAt).toBe(secondReleasedAt)
+
+    // Post-release grace: the immediate 12s poll tick must not idle a just-released account.
+    await manager.refreshSession('acc')
+    expect(gw.close).not.toHaveBeenCalled()
+    expect(manager.getStatus('acc')).toMatchObject({ ready: true, phase: 'ready' })
+
+    await vi.advanceTimersByTimeAsync(MUSE_IDLE_MS - 12_000)
+    await manager.refreshSession('acc')
+    expect(gw.close).not.toHaveBeenCalled()
+
+    // Once MUSE_IDLE_MS elapses after release with no further activity, idle disconnect runs normally.
+    await vi.advanceTimersByTimeAsync(12_000)
+    await manager.refreshSession('acc')
+    expect(gw.close).toHaveBeenCalledTimes(1)
+    expect(manager.getStatus('acc')).toMatchObject({ ready: false, phase: 'idle' })
+    expect(client.chat.off).toHaveBeenCalledWith('event', expect.any(Function))
+    expect(client.chat.off).toHaveBeenCalledWith('resumed', expect.any(Function))
+    expect(vi.getTimerCount()).toBe(timersAfterEnsure)
+
+    manager.destroyAccount('acc')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('releases the shared native client lease if acquisition fails', () => {
+    internals.native.get.mockImplementation(() => { throw new Error('setup failed') })
+    expect(() => manager.acquireNativeClient('acc')).toThrow('setup failed')
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(0)
+  })
+
+  it('keeps release idempotent and ignores stale-generation releases without pinning or breaking close', async () => {
+    vi.useFakeTimers()
+    const gw = fakeGateway(true)
+    installFakeNative(gw)
+    await manager.ensure('bot', 'acc', { show: true })
+    const session = internals.sessions.get('acc')!
+
+    // Double release does not decrement twice or extend lastUseAt a second time.
+    const lease = manager.acquireNativeClient('acc')
+    await vi.advanceTimersByTimeAsync(60_000)
+    const firstReleasedAt = Date.now()
+    lease.release()
+    expect(session.lastUseAt).toBe(firstReleasedAt)
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(MUSE_IDLE_MS - 60_000)
+    lease.release()
+    expect(session.lastUseAt).toBe(firstReleasedAt)
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(gw.close).toHaveBeenCalledTimes(1)
+    expect(manager.getStatus('acc')).toMatchObject({ ready: false, phase: 'idle' })
+
+    // Releasing a lease from an invalidated generation (proxy rebind) must not touch lastUseAt
+    // or keep the replacement generation pinned.
+    const gw2 = fakeGateway(true)
+    installFakeNative(gw2)
+    const staleLease = manager.acquireNativeClient('acc')
+    const oldGeneration = internals.generations.get('acc')!
+    expect(oldGeneration.gatewayOps).toBe(1)
+
+    const resume = manager.pauseAccountProxy('acc')
+    expect(internals.generations.get('acc')).not.toBe(oldGeneration)
+    expect(oldGeneration.controller.signal.aborted).toBe(true)
+    session.lastUseAt = undefined
+
+    staleLease.release()
+    expect(oldGeneration.gatewayOps).toBe(0)
+    expect(session.lastUseAt).toBeUndefined()
+    expect(internals.generations.get('acc')?.gatewayOps ?? 0).toBe(0)
+
+    const gw3 = fakeGateway(true)
+    installFakeNative(gw3)
+    resume()
+    await manager.refreshSession('acc')
+    expect(gw3.close).toHaveBeenCalledTimes(1)
+    expect(manager.getStatus('acc')).toMatchObject({ ready: false, phase: 'idle' })
+
+    // Releasing after destroyAccount must not re-add pendingTouch or leak timers.
+    const gw4 = fakeGateway(true)
+    installFakeNative(gw4)
+    await manager.ensure('bot', 'acc', { show: true })
+    const destroyedLease = manager.acquireNativeClient('acc')
+    manager.destroyAccount('acc')
+    expect(internals.pendingTouch.has('acc')).toBe(false)
+    destroyedLease.release()
+    expect(internals.pendingTouch.has('acc')).toBe(false)
+    expect(internals.sessions.has('acc')).toBe(false)
+    expect(internals.generations.has('acc')).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('B2: touches the session and blocks idle disconnect while listSchedules (rpcNative) is in flight', async () => {
     const gw = fakeGateway(true)
     installFakeNative(gw)
@@ -252,6 +375,66 @@ describe('MuseSessionManager connect-on-demand lifecycle', () => {
     await manager.refreshSession('acc')
     expect(internals.native.dispose).toHaveBeenCalledTimes(1)
     expect(manager.getStatus('acc')).toMatchObject({ ready: false, phase: 'idle' })
+  })
+
+  it('refreshes last-use when an rpcNative gateway op settles and cleans up timers/subscriptions on idle', async () => {
+    vi.useFakeTimers()
+    const gw = fakeGateway(true)
+    installFakeNative(gw)
+    await manager.ensure('bot', 'acc', { show: true })
+    const timersAfterEnsure = vi.getTimerCount()
+    const session = internals.sessions.get('acc')!
+
+    const requestEntered = deferred()
+    const requestGate = deferred<unknown>()
+    gw.request.mockImplementation(async (method: string) => {
+      if (method === 'tasks.list') {
+        requestEntered.resolve()
+        return requestGate.promise
+      }
+      return { pending: [] }
+    })
+
+    const op = manager.rpc('acc', 'tasks.list', {})
+    await requestEntered.promise
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(1)
+
+    // The RPC stays open past MUSE_IDLE_MS; 12s poll ticks must not tear down the gateway.
+    await vi.advanceTimersByTimeAsync(MUSE_IDLE_MS + 12_000)
+    expect(gw.close).not.toHaveBeenCalled()
+    expect(manager.getStatus('acc')).toMatchObject({ ready: true, phase: 'ready' })
+
+    const settledAt = Date.now()
+    requestGate.resolve({ jobs: [] })
+    await expect(op).resolves.toEqual({ jobs: [] })
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(0)
+    expect(session.lastUseAt).toBe(settledAt)
+
+    // Immediate post-settle tick keeps the account online for a fresh MUSE_IDLE_MS grace window.
+    await manager.refreshSession('acc')
+    expect(gw.close).not.toHaveBeenCalled()
+    expect(manager.getStatus('acc')).toMatchObject({ ready: true, phase: 'ready' })
+
+    // A subscription push during the grace window arms a coalesced refetch timer; goIdle must cancel it.
+    const onEvent = vi.fn().mockResolvedValue(undefined)
+    internals.ensureSubscription('acc', 'tasks.subscribe', onEvent)
+    const subscribeIndex = gw.subscribe.mock.calls.findIndex((call) => call[0] === 'tasks.subscribe')
+    const subscriptionHandle = await gw.subscribe.mock.results[subscribeIndex]!.value
+    const onPush = gw.subscribe.mock.calls[subscribeIndex]![2] as () => void
+    onPush()
+    onPush()
+    expect(onEvent).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(timersAfterEnsure + 1)
+
+    // Once MUSE_IDLE_MS elapses after settle, the account idles and closes with no leaked timers.
+    await vi.advanceTimersByTimeAsync(MUSE_IDLE_MS)
+    expect(gw.close).toHaveBeenCalledTimes(1)
+    expect(manager.getStatus('acc')).toMatchObject({ ready: false, phase: 'idle' })
+    expect(subscriptionHandle.cancel).toHaveBeenCalledWith('disposed')
+    expect(vi.getTimerCount()).toBe(timersAfterEnsure)
+
+    manager.destroyAccount('acc')
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it.each([
