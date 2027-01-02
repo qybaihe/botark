@@ -1247,13 +1247,23 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
     const fileRefPath = fileRefObj
       ? museString(fileRefObj['path'] || fileRefObj['file_path'] || fileRefObj['url'])
       : ''
+    const artifactPath = museString(artifactObj?.['path'] || artifactObj?.['file_path'] || artifactObj?.['download_url'] || artifactObj?.['url'])
     const directPath =
       field('path', 'file_path', 'filePath', 'image_path', 'imagePath', 'output_path', 'outputPath', 'artifact_path') ||
       fileRefPath ||
       field('image_url', 'imageUrl', 'download_url', 'downloadUrl', 'signed_url', 'signedUrl', 'url', 'uri', 'src') ||
-      museString(artifactObj?.['path'] || artifactObj?.['file_path'] || artifactObj?.['download_url'] || artifactObj?.['url']) ||
+      artifactPath ||
       sourcePath ||
       extractInlineImageUri(c, mime)
+    // If a nested reference supplied the selected path, use its file metadata too.
+    // Do not borrow metadata from another path in the same envelope.
+    const matchingRef = directPath && directPath === fileRefPath ? fileRefObj
+      : directPath && directPath === artifactPath ? artifactObj
+      : undefined
+    const refName = museString(matchingRef?.['filename'] || matchingRef?.['file_name'] || matchingRef?.['name'])
+    const refMime = museString(matchingRef?.['mime_type'] || matchingRef?.['mimeType'] || matchingRef?.['media_type'] || matchingRef?.['content_type'] || matchingRef?.['mime'])
+    const mediaName = name || refName || undefined
+    const mediaMime = sourceMime || refMime || undefined
 
     if (
       typ === 'image' ||
@@ -1265,14 +1275,14 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
       const nestedImgUrl = asObj(c['image_url'])
       const nestedUrl = nestedImgUrl ? museString(nestedImgUrl['url']) : ''
       const p = directPath || nestedUrl
-      if (p) push('image', p, { imageId, mimeType: sourceMime, name })
+      if (p) push('image', p, { imageId, mimeType: mediaMime, name: mediaName })
     } else if (
       fileArtifactType ||
       ((typ === 'document' || typ === 'text_document') && !inlineDocText)
     ) {
       const effMime =
-        sourceMime || (typ === 'audio' ? 'audio/*' : typ === 'video' ? 'video/*' : undefined)
-      const fallbackName = name || museString(c['filename']) || artifactId
+        mediaMime || (typ === 'audio' ? 'audio/*' : typ === 'video' ? 'video/*' : undefined)
+      const fallbackName = mediaName || museString(c['filename']) || artifactId
       // Muse video/audio widgets list their real files under data.videos[] / data.audios[]
       // (each with a sandbox://workspace/... path). Those entries are pushed when we recurse
       // below, so skip the title-only placeholder that would otherwise shadow them.

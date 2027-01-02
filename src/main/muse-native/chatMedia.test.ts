@@ -51,6 +51,61 @@ describe('parseMediaParts', () => {
     })).toMatchObject([{ path: 'workspace/report.txt', name: 'report.txt' }])
   })
 
+  it.each(['file_ref', 'artifact'] as const)('keeps filename and MIME from the nested %s that supplies the file path', (key) => {
+    const parts = parseMediaParts({
+      attachments: [{
+        type: 'artifact',
+        artifact_id: 'artifact-report',
+        data: {
+          [key]: { path: 'workspace/generated/report-opaque', filename: 'report.md', mime_type: 'text/markdown' }
+        }
+      }]
+    })
+    expect(parts).toEqual([{
+      kind: 'file', path: 'workspace/generated/report-opaque', name: 'report.md',
+      mimeType: 'text/markdown', imageId: 'artifact-report'
+    }])
+  })
+
+  it('does not borrow a nested file reference name or MIME for a different explicit path', () => {
+    const parts = parseMediaParts({
+      attachments: [{
+        type: 'artifact', path: 'workspace/generated/outer.bin',
+        file_ref: { path: 'workspace/generated/other', filename: 'other.png', mime_type: 'image/png' }
+      }]
+    })
+    expect(parts.find((part) => part.path === 'workspace/generated/outer.bin')).toMatchObject({
+      kind: 'file', name: 'outer.bin', mimeType: undefined
+    })
+  })
+
+  it('keeps explicitly supplied parent metadata ahead of nested metadata', () => {
+    const parts = parseMediaParts({
+      attachments: [{
+        type: 'artifact', filename: 'outer.md', mime_type: 'text/markdown',
+        file_ref: { path: 'workspace/generated/report-opaque', filename: 'other.md', mime_type: 'text/plain' }
+      }]
+    })
+    expect(parts).toMatchObject([{
+      kind: 'file', path: 'workspace/generated/report-opaque', name: 'outer.md', mimeType: 'text/markdown'
+    }])
+  })
+
+  it('preserves a nested image filename and MIME on the restored assistant message', () => {
+    const [row] = parseHistoryTranscript({
+      messages: [{
+        id: 'reply-1', role: 'assistant', content: [{
+          type: 'artifact', artifact_id: 'artifact-image',
+          file_ref: { path: 'workspace/generated/opaque-image', filename: 'preview.png', mime_type: 'image/png' }
+        }]
+      }]
+    })
+    expect(row?.media).toMatchObject([{
+      kind: 'image', path: 'workspace/generated/opaque-image', name: 'preview.png',
+      mimeType: 'image/png', imageId: 'artifact-image'
+    }])
+  })
+
   it('extracts images from transcript content, attachments, tool results, and inline markdown', () => {
     const fakePngB64 = 'iVBORw0KGgo' + 'A'.repeat(64)
     const parts = parseMediaParts({
