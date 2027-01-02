@@ -1514,6 +1514,80 @@ describe('Muse short-reply truncation and session lifecycle (#255)', () => {
     expect(legacy.map((r) => r.id)).toContain('old_future')
   })
 
+  it.each([
+    { type: 'message.user', payload: { user_message_id: 'usr_now', display_text: 'same prompt' } },
+    { payload: { message: { role: 'user', id: 'usr_now', text: 'same prompt' } } },
+    { message: { role: 'user', message_id: 'usr_now', text: 'same prompt' } }
+  ])('recovers only the ACKed turn when history stores a differently shaped user row (%j)', (userRow) => {
+    const raw = {
+      events: [
+        { event: 'message.user', message_id: 'prior_user', content: 'same prompt' },
+        { event: 'message.assistant', message_id: 'prior_reply', content: 'prior response' },
+        userRow,
+        { event: 'message.assistant', message_id: 'current_reply', content: 'current response' },
+        { type: 'message.user', payload: { user_message_id: 'later_user' } },
+        { event: 'message.assistant', message_id: 'later_reply', content: 'later response' }
+      ]
+    }
+    expect(historyAssistantsAfterTurn(raw, {
+      ackUserMessageId: 'usr_now',
+      turnStartedAtMs: 1_800_000_100_000,
+      strictPostTurn: true
+    }).map((row) => row.id)).toEqual(['current_reply'])
+  })
+
+  it('recovers a missed assistant bubble during final reconciliation of a continued session', async () => {
+    const fake = new FakeGateway()
+    const channel = new MuseChatChannel(fake as unknown as MuseNativeGateway)
+    const accepted = deferred<void>()
+    fake.historyPayload = {
+      events: [
+        { event: 'message.user', message_id: 'prior_user', content: 'prior question' },
+        { event: 'message.assistant', message_id: 'prior_reply', content: 'prior response' },
+        { payload: { message: { role: 'user', id: 'usr_1', text: 'continue' } } },
+        { event: 'message.assistant', message_id: 'live_reply', content: 'live response' },
+        { event: 'message.assistant', message_id: 'missed_reply', content: 'missed response' },
+        { type: 'message.user', payload: { user_message_id: 'later_user' } },
+        { event: 'message.assistant', message_id: 'later_reply', content: 'later response' }
+      ]
+    }
+    try {
+      const turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+        text: 'continue', nodeId: 'dev', sessionId: 'sess_1', strictTurnHistory: true,
+        onAck: () => accepted.resolve()
+      }, vi.fn(), { settleMs: 5, postReplyGraceMs: 20, timeoutMs: 2_000 })
+      await accepted.promise
+      fake.pushChatEvent('delta.message_done', {
+        session_id: 'sess_1', message_id: 'live_reply', user_message_id: 'usr_1',
+        status: 'completed', display_text: 'live response'
+      }, 1)
+      fake.pushChatEvent('agent.status', { session_id: 'sess_1', activity_code: 'online' }, 2)
+      await expect(turn).resolves.toMatchObject({
+        text: 'live response\n\nmissed response',
+        assistantMessageIds: ['live_reply', 'missed_reply']
+      })
+      expect(fake.historyCalls).toBeGreaterThan(0)
+    } finally {
+      channel.stop()
+    }
+  })
+
+  it('does not treat an assistant parent id as a user boundary or match a conflicting user id', () => {
+    const raw = {
+      events: [
+        { event: 'message.assistant', message_id: 'parented', user_message_id: 'usr_now', content: 'current response' },
+        { event: 'message.assistant', message_id: 'unrelated', content: 'unrelated response' },
+        { event: 'message.user', message_id: 'different_user', payload: { user_message_id: 'usr_now' } },
+        { event: 'message.assistant', message_id: 'different_reply', content: 'different response' }
+      ]
+    }
+    expect(historyAssistantsAfterTurn(raw, {
+      ackUserMessageId: 'usr_now',
+      turnStartedAtMs: 1_800_000_100_000,
+      strictPostTurn: true
+    }).map((row) => row.id)).toEqual(['parented'])
+  })
+
   it('historyAssistantsAfterTurn strictPostTurn NEVER falls back to timestamps when ackUserMessageId is absent (BLOCKER 1)', () => {
     const raw = {
       events: [
@@ -1562,5 +1636,281 @@ describe('Muse short-reply truncation and session lifecycle (#255)', () => {
     } finally {
       channel.stop()
     }
+  })
+})
+
+describe('Muse history user-boundary hardening (#390 maintainer follow-up)', () => {
+  it('keeps post-ACK assistant rows that quote the user message instead of treating them as the next user boundary (A)', () => {
+    const raw = {
+      events: [
+        { event: 'message.user', message_id: 'prior_user', occurred_at_ms: 1_800_000_000_000, content: 'prior question' },
+        { event: 'message.assistant', message_id: 'prior_reply', occurred_at_ms: 1_800_000_001_000, content: 'CANARY prior response' },
+        { type: 'message.user', occurred_at_ms: 1_800_000_002_000, payload: { user_message_id: 'usr_now', display_text: 'same prompt' } },
+        {
+          event: 'message.assistant', message_id: 'reply_1', occurred_at_ms: 1_800_000_003_000,
+          payload: {
+            status: 'completed', display_text: 'first reply',
+            message: { role: 'user', id: 'usr_now', text: 'same prompt' }
+          }
+        },
+        {
+          event: 'message.assistant', message_id: 'reply_2', occurred_at_ms: 1_800_000_004_000,
+          message: { role: 'user', id: 'usr_now', text: 'same prompt' },
+          payload: { status: 'completed', display_text: 'second reply' }
+        },
+        {
+          role: 'assistant', message_id: 'reply_3', occurred_at_ms: 1_800_000_005_000,
+          payload: { status: 'completed', display_text: 'third reply', message: { role: 'user', id: 'usr_now', text: 'same prompt' } }
+        },
+        { type: 'message.user', occurred_at_ms: 1_800_000_006_000, payload: { user_message_id: 'later_user' } },
+        { event: 'message.assistant', message_id: 'later_reply', occurred_at_ms: 1_800_000_007_000, content: 'CANARY later response' }
+      ]
+    }
+    for (const strictPostTurn of [false, true]) {
+      const rows = historyAssistantsAfterTurn(raw, {
+        ackUserMessageId: 'usr_now',
+        turnStartedAtMs: 1_800_000_002_500,
+        strictPostTurn
+      })
+      expect(rows.map((row) => row.id)).toEqual(['reply_1', 'reply_2', 'reply_3'])
+      expect(rows.map((row) => row.text).join('\n')).not.toContain('CANARY')
+    }
+  })
+
+  it('recovers a missed quoted assistant bubble during interactive (non-strict) streamChat reconciliation (A)', async () => {
+    const fake = new FakeGateway()
+    const channel = new MuseChatChannel(fake as unknown as MuseNativeGateway)
+    const accepted = deferred<void>()
+    fake.historyPayload = {
+      events: [
+        { event: 'message.user', message_id: 'prior_user', occurred_at_ms: 1_800_000_000_000, content: 'prior question' },
+        { event: 'message.assistant', message_id: 'prior_reply', occurred_at_ms: 1_800_000_001_000, content: 'prior response' },
+        { occurred_at_ms: 1_800_000_002_000, payload: { message: { role: 'user', id: 'usr_1', text: 'continue' } } },
+        {
+          event: 'message.assistant', message_id: 'live_reply', occurred_at_ms: 1_800_000_003_000,
+          payload: {
+            status: 'completed', display_text: 'live response',
+            message: { role: 'user', id: 'usr_1', text: 'continue' }
+          }
+        },
+        {
+          event: 'message.assistant', message_id: 'missed_reply', occurred_at_ms: 1_800_000_004_000,
+          payload: {
+            status: 'completed', display_text: 'missed quoted response',
+            message: { role: 'user', id: 'usr_1', text: 'continue' }
+          }
+        },
+        { type: 'message.user', occurred_at_ms: 1_800_000_005_000, payload: { user_message_id: 'later_user' } },
+        { event: 'message.assistant', message_id: 'later_reply', occurred_at_ms: 1_800_000_006_000, content: 'later response' }
+      ]
+    }
+    try {
+      // No strictTurnHistory: exercises the interactive recovery path (same helper as museSessionManager.waitForAssistantReply).
+      const turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+        text: 'continue', nodeId: 'dev', sessionId: 'sess_1',
+        onAck: () => accepted.resolve()
+      }, vi.fn(), { settleMs: 5, postReplyGraceMs: 20, timeoutMs: 2_000 })
+      await accepted.promise
+      fake.pushChatEvent('delta.message_done', {
+        session_id: 'sess_1', message_id: 'live_reply', user_message_id: 'usr_1',
+        status: 'completed', display_text: 'live response'
+      }, 1)
+      fake.pushChatEvent('agent.status', { session_id: 'sess_1', activity_code: 'online' }, 2)
+      await expect(turn).resolves.toMatchObject({
+        text: 'live response\n\nmissed quoted response',
+        assistantMessageIds: ['live_reply', 'missed_reply']
+      })
+      expect(fake.historyCalls).toBeGreaterThan(0)
+    } finally {
+      channel.stop()
+    }
+  })
+
+  it.each([
+    ['event: message.assistant', { event: 'message.assistant' }],
+    ['role: assistant', { role: 'assistant' }],
+    ['event.id colliding with ackId', { event: 'message.assistant', id: 'usr_now' }]
+  ])('strictPostTurn never anchors on a pre-ACK id-less assistant row quoting usr_now (%s) (B)', (_label, marker) => {
+    const raw = {
+      events: [
+        { event: 'message.user', message_id: 'prior_user', occurred_at_ms: 1_800_000_000_000, content: 'prior question' },
+        {
+          ...marker,
+          occurred_at_ms: 1_800_000_001_000,
+          payload: {
+            status: 'completed',
+            display_text: 'CANARY pre-ACK quoted assistant row',
+            message: { role: 'user', id: 'usr_now', text: 'same prompt' }
+          }
+        },
+        { event: 'message.assistant', message_id: 'prior_canary', occurred_at_ms: 1_800_000_001_500, content: 'CANARY prior response' },
+        { type: 'message.user', occurred_at_ms: 1_800_000_002_000, payload: { user_message_id: 'usr_now', display_text: 'same prompt' } },
+        { event: 'message.assistant', message_id: 'genuine_reply', occurred_at_ms: 1_800_000_003_000, payload: { status: 'completed', display_text: 'genuine answer' } }
+      ]
+    }
+    const rows = historyAssistantsAfterTurn(raw, {
+      ackUserMessageId: 'usr_now',
+      turnStartedAtMs: 1_800_000_002_500,
+      strictPostTurn: true
+    })
+    expect(rows.map((row) => row.id)).toEqual(['genuine_reply'])
+    expect(rows.map((row) => row.text).join('\n')).not.toContain('CANARY')
+  })
+
+  it('strictPostTurn does not leak a pre-ACK quoted assistant row when the ACK user row is absent from history (B)', () => {
+    const raw = {
+      events: [
+        { event: 'message.user', message_id: 'prior_user', occurred_at_ms: 1_800_000_000_000, content: 'prior question' },
+        {
+          event: 'message.assistant', occurred_at_ms: 1_800_000_001_000,
+          payload: {
+            status: 'completed', display_text: 'CANARY pre-ACK quoted assistant row',
+            message: { role: 'user', id: 'usr_now', text: 'same prompt' }
+          }
+        },
+        { event: 'message.assistant', message_id: 'prior_canary', occurred_at_ms: 1_800_000_001_500, content: 'CANARY prior response' },
+        { event: 'message.assistant', message_id: 'genuine_reply', occurred_at_ms: 1_800_000_003_000, user_message_id: 'usr_now', payload: { status: 'completed', display_text: 'genuine answer' } }
+      ]
+    }
+    const rows = historyAssistantsAfterTurn(raw, {
+      ackUserMessageId: 'usr_now',
+      turnStartedAtMs: 1_800_000_002_500,
+      strictPostTurn: true
+    })
+    expect(rows.map((row) => row.id)).toEqual(['genuine_reply'])
+    expect(rows.map((row) => row.text).join('\n')).not.toContain('CANARY')
+  })
+
+  it('never matches an assistant row whose event.id equals ackId, nor a nested assistant message id (B)', () => {
+    const raw = {
+      events: [
+        { event: 'message.assistant', id: 'usr_now', occurred_at_ms: 1_800_000_000_000, payload: { status: 'completed', display_text: 'CANARY assistant with colliding event.id' } },
+        { event: 'message.user', occurred_at_ms: 1_800_000_001_000, payload: { display_text: 'user turn', message: { role: 'assistant', id: 'usr_now' } } },
+        { event: 'message.assistant', message_id: 'prior_reply', occurred_at_ms: 1_800_000_001_500, content: 'CANARY prior reply' },
+        { event: 'message.assistant', message_id: 'live_reply', occurred_at_ms: 1_800_000_002_000, user_message_id: 'usr_now', payload: { status: 'completed', display_text: 'live reply' } }
+      ]
+    }
+    const rows = historyAssistantsAfterTurn(raw, {
+      ackUserMessageId: 'usr_now',
+      knownAssistantIds: new Set(['live_reply']),
+      turnStartedAtMs: 1_800_000_001_800,
+      strictPostTurn: true
+    })
+    expect(rows.map((row) => row.id)).toEqual(['live_reply'])
+    expect(rows.map((row) => row.text).join('\n')).not.toContain('CANARY')
+  })
+
+  it('keeps rich widgets on an assistant row that quotes the user message (C)', () => {
+    const raw = {
+      events: [
+        { event: 'message.user', message_id: 'usr_now', occurred_at_ms: 1_800_000_000_000, content: 'Open Google' },
+        {
+          event: 'message.assistant', message_id: 'quoted_reply', occurred_at_ms: 1_800_000_001_000,
+          payload: {
+            status: 'completed',
+            display_text: 'Google is open.',
+            message: { role: 'user', id: 'usr_now', text: 'Open Google' },
+            content: [
+              { type: 'text', text: 'Google is open.' },
+              { type: 'ui_widget', widget: { kind: 'browser_task', data: { title: 'Google', task_id: 'web-1', preview_sha256: 'frame-1' } } }
+            ]
+          }
+        },
+        {
+          event: 'ui_widget', occurred_at_ms: 1_800_000_001_500,
+          payload: { widget: { kind: 'browser_task', data: { task_id: 'web-1', preview_sha256: 'frame-2' } } }
+        }
+      ]
+    }
+    const expected = [{ kind: 'session_card', cardType: 'browser', title: 'Google', taskId: 'web-1', previewSha256: 'frame-2' }]
+    expect(historyAssistants(raw)).toMatchObject([{ id: 'quoted_reply', richWidgets: expected }])
+    expect(historyAssistantsAfterTurn(raw, {
+      ackUserMessageId: 'usr_now',
+      turnStartedAtMs: 1_800_000_000_500,
+      strictPostTurn: true
+    })).toMatchObject([{ id: 'quoted_reply', richWidgets: expected }])
+    expect(parseHistoryTranscript(raw).filter((row) => row.role === 'bot')).toMatchObject([
+      { id: 'muse_native_quoted_reply', richWidgets: expected }
+    ])
+  })
+
+  it('retains grouped tool media across a mid-turn status row quoting the user message while isolating later turns (D)', () => {
+    const raw = {
+      events: [
+        { event: 'message.user', message_id: 'u1', occurred_at_ms: 1_800_000_000_000, payload: { display_text: 'draw a cat' } },
+        {
+          event: 'tool_call.completed', occurred_at_ms: 1_800_000_001_000,
+          payload: { name: 'generate_image', result: { output_path: '/home/muse/workspace/generated/cat.png' } }
+        },
+        {
+          event: 'agent.status', occurred_at_ms: 1_800_000_001_500,
+          payload: { activity_code: 'working', message: { role: 'user', id: 'u1', text: 'draw a cat' } }
+        },
+        {
+          event: 'message.assistant', message_id: 'a1', occurred_at_ms: 1_800_000_002_000,
+          payload: { status: 'completed', display_text: 'Here is your cat.' }
+        },
+        {
+          event: 'message.assistant', message_id: 'a1_dup', occurred_at_ms: 1_800_000_002_500,
+          payload: {
+            status: 'completed', display_text: 'Same cat again.',
+            attachments: [{ type: 'image', path: 'https://muse.ai/fs/raw/workspace/generated/cat.png?sig=1&se=1' }]
+          }
+        },
+        { type: 'message.user', occurred_at_ms: 1_800_000_003_000, payload: { user_message_id: 'u2', display_text: 'send it again' } },
+        {
+          event: 'message.assistant', message_id: 'a2', occurred_at_ms: 1_800_000_004_000,
+          payload: {
+            status: 'completed', display_text: 'Here you go.',
+            attachments: [{ type: 'image', path: 'workspace/generated/cat.png' }]
+          }
+        },
+        { occurred_at_ms: 1_800_000_005_000, payload: { message: { role: 'user', id: 'u3', text: 'no image please' } } },
+        {
+          event: 'message.assistant', message_id: 'a3', occurred_at_ms: 1_800_000_006_000,
+          payload: { status: 'completed', display_text: 'Plain text reply.' }
+        }
+      ]
+    }
+    expect(historyAssistants(raw).map((row) => [row.id, row.media?.map((m) => m.path) ?? []])).toEqual([
+      ['a1', ['workspace/generated/cat.png']],
+      ['a1_dup', []],
+      ['a2', ['workspace/generated/cat.png']],
+      ['a3', []]
+    ])
+  })
+
+  it.each([
+    ['payload.message has role without id while event.message carries id', {
+      payload: { message: { role: 'user', text: 'same prompt' } },
+      message: { id: 'usr_now' }
+    }],
+    ['payload.message has role without id while event.message carries message_id', {
+      payload: { message: { role: 'user', text: 'same prompt' } },
+      message: { message_id: 'usr_now' }
+    }],
+    ['payload.message carries id while event.message has role', {
+      payload: { message: { id: 'usr_now' } },
+      message: { role: 'user', text: 'same prompt' }
+    }],
+    ['bare payload.user_message_id without event name or role', {
+      payload: { user_message_id: 'usr_now', display_text: 'same prompt' }
+    }]
+  ])('recovers the ACKed turn when user fields are split or wrapped (%s) (E)', (_label, userRow) => {
+    const raw = {
+      events: [
+        { event: 'message.user', message_id: 'prior_user', occurred_at_ms: 1_800_000_000_000, content: 'same prompt' },
+        { event: 'message.assistant', message_id: 'prior_reply', occurred_at_ms: 1_800_000_001_000, content: 'CANARY prior response' },
+        { ...userRow, occurred_at_ms: 1_800_000_002_000 },
+        { event: 'message.assistant', message_id: 'current_reply', occurred_at_ms: 1_800_000_003_000, content: 'current response' },
+        { type: 'message.user', occurred_at_ms: 1_800_000_004_000, payload: { user_message_id: 'later_user' } },
+        { event: 'message.assistant', message_id: 'later_reply', occurred_at_ms: 1_800_000_005_000, content: 'CANARY later response' }
+      ]
+    }
+    expect(historyAssistantsAfterTurn(raw, {
+      ackUserMessageId: 'usr_now',
+      turnStartedAtMs: 1_800_000_002_500,
+      strictPostTurn: true
+    }).map((row) => row.id)).toEqual(['current_reply'])
   })
 })

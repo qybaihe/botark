@@ -664,6 +664,74 @@ describe('runDelegatedMuseSessionTask continuable-session isolation & safety (#3
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('recovers missed quoted assistant bubbles in a continued session without leaking prior or later history (#390 A)', async () => {
+    vi.useFakeTimers()
+    const { gateway, channel, deps } = makeHarness()
+    const CANARY = 'CANARY_PR390_QUOTED_4d2b'
+    gateway.chatHistoryPayload = {
+      ok: true,
+      result: {
+        events: [
+          { event: 'message.user', message_id: 'old_u1', occurred_at_ms: 1_800_000_000_000, payload: { display_text: 'old question' } },
+          { event: 'message.assistant', message_id: 'old_a1', occurred_at_ms: 1_800_000_001_000, payload: { status: 'completed', display_text: `${CANARY} prior reply` } },
+          // Pre-ACK id-less assistant row quoting the upcoming user message must not anchor the turn (#390 B).
+          {
+            event: 'message.assistant', occurred_at_ms: 1_800_000_002_000,
+            payload: {
+              status: 'completed', display_text: `${CANARY} quoted prior`,
+              message: { role: 'user', id: 'usr_1', text: 'Continue the migration plan' }
+            }
+          },
+          // ACKed user row stored in a wrapped shape (alternate-ACK recovery must still work).
+          { type: 'message.user', occurred_at_ms: 1_800_000_003_000, payload: { user_message_id: 'usr_1', display_text: 'Continue the migration plan' } },
+          // Post-ACK assistant rows quoting the user message must not become a next-user boundary (#390 A).
+          {
+            event: 'message.assistant', message_id: 'bot_sess_existing_42', occurred_at_ms: 1_800_000_004_000, user_message_id: 'usr_1',
+            payload: {
+              status: 'completed', display_text: 'Next step: add the index.',
+              message: { role: 'user', id: 'usr_1', text: 'Continue the migration plan' }
+            }
+          },
+          {
+            event: 'message.assistant', message_id: 'missed_quoted_reply', occurred_at_ms: 1_800_000_005_000,
+            payload: {
+              status: 'completed', display_text: 'Then backfill concurrently.',
+              message: { role: 'user', id: 'usr_1', text: 'Continue the migration plan' }
+            }
+          },
+          { type: 'message.user', occurred_at_ms: 1_800_000_006_000, payload: { user_message_id: 'usr_later', display_text: 'later question' } },
+          { event: 'message.assistant', message_id: 'later_reply', occurred_at_ms: 1_800_000_007_000, payload: { status: 'completed', display_text: `${CANARY} later reply` } }
+        ]
+      }
+    }
+    try {
+      const pending = runDelegatedMuseSessionTask(
+        'muse_acc_1',
+        'sess_existing_42',
+        'Continue the migration plan',
+        new AbortController().signal,
+        deps
+      )
+      await gateway.waitForStreams(1)
+      await vi.advanceTimersByTimeAsync(0)
+      await finishTurn(gateway, 'sess_existing_42', 'Next step: add the index.')
+
+      const reply = await pending
+      expect(reply).toBe('Next step: add the index.\n\nThen backfill concurrently.')
+      expect(reply).not.toContain(CANARY)
+      expect(gateway.callsTo('session.start')).toHaveLength(0)
+      expect(gateway.callsTo('chat.history').length).toBeGreaterThan(0)
+      for (const history of gateway.callsTo('chat.history')) {
+        expect(history.params['session_id']).toBe('sess_existing_42')
+      }
+      expect(gateway.callsTo('egress.approval.decide')).toHaveLength(0)
+    } finally {
+      channel.stop()
+      gateway.dispose()
+    }
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   const CONTINUED_APPROVAL_EVENTS: ReadonlyArray<[string, string, Record<string, unknown>]> = [
     ['session-scoped agent.status needs_approval', 'agent.status', { session_id: 'sess_cont_1', activity_code: 'needs_approval' }],
     ['account-wide agent.status needs_approval', 'agent.status', { activity_code: 'needs_approval' }],
