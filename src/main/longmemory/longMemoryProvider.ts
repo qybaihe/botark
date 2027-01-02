@@ -7,7 +7,7 @@
  *
  * Runtime requirements:
  * - Node.js >= 20 (BotArk targets Node.js >= 22.19)
- * - npm package `longmemory@2.1.6` (declared under `optionalDependencies`)
+ * - npm package `longmemory@2.1.6` (declared under `devDependencies`)
  *
  * Actual setup:
  *   npm install longmemory@2.1.6
