@@ -171,7 +171,9 @@ async function loadDocument(target: NativeDocumentTarget): Promise<DocumentConte
       accountId: target.accountId,
       op: 'downloadFile',
       url: isHttpUrl ? rawPath : undefined,
-      fileId: !isHttpUrl ? rawPath.replace(/^(sediment|dotfile|dotatt):\/\//i, '') : undefined,
+      fileId: isHttpUrl
+        ? (target.platformId === 'dot' ? target.artifactId : undefined)
+        : rawPath.replace(/^(sediment|dotfile|dotatt):\/\//i, ''),
       name: target.title
     })
     if (dotRes.ok && dotRes.data && typeof dotRes.data === 'object') {

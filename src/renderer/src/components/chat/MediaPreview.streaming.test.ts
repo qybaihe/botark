@@ -397,6 +397,28 @@ describe('MediaPreview streaming stability & document preview routing', () => {
     expect(allNodes(container).find((n) => n.nodeName === 'AUDIO')?.attributes.src).toBe('blob:audio-1')
   })
 
+  it.each(['dot', undefined])('retains the file ID for signed Dot documents only (%s)', async (platformId) => {
+    const rpc = vi.fn(async () => ({
+      ok: true as const, status: 200, data: { text: 'Document body', mimeType: 'text/plain' }
+    }))
+    bridge.dot = { rpc }
+    await act(async () => {
+      root.render(createElement(DocumentCanvasPane, {
+        target: {
+          accountId: 'acc_dot', platformId, title: 'report.txt',
+          path: 'https://files.example.test/report.txt', artifactId: 'file-1',
+          mimeType: 'text/plain'
+        },
+        onClose: () => {}
+      }))
+    })
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({
+      op: 'downloadFile', url: 'https://files.example.test/report.txt',
+      fileId: platformId === 'dot' ? 'file-1' : undefined
+    }))
+    expect(container.textContent).toContain('Document body')
+  })
+
   it('previews Gemini Web and Cue remote documents through their authenticated media bridges', async () => {
     const geminiRpc = vi.fn(async () => ({
       ok: true as const,

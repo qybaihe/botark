@@ -90,6 +90,46 @@ describe('Dot target ownership and credentials', () => {
     expect(new Headers(redirected?.[2]?.headers).get('Authorization')).toBeNull()
   })
 
+  it.each([
+    { label: 'exact id ahead of a newer same-name file', fileId: 'file-target', target: true, other: true, hasMore: true, expected: 'target' },
+    { label: 'exact attachment id compatibility', fileId: 'att-target', target: true, other: true, hasMore: true, expected: 'target' },
+    { label: 'missing exact id never falls back by name', fileId: 'file-target', target: false, other: true, hasMore: false },
+    { label: 'name-only unique complete room', fileId: '', target: true, other: false, hasMore: false, expected: 'target' },
+    { label: 'name-only ambiguous room', fileId: '', target: true, other: true, hasMore: false },
+    { label: 'same-name file without download URL is still ambiguous', fileId: '', target: true, other: true, omitOtherUrl: true, hasMore: false },
+    { label: 'name-only truncated room', fileId: '', target: true, other: false, hasMore: true },
+    { label: 'name-only stale room', fileId: '', target: true, other: false, hasMore: false, roomId: 'room-stale' }
+  ])('refreshes attachment URLs only with unambiguous room identity: $label', async (fixture) => {
+    const attachmentRow = (key: string) => ({
+      id: `message-${key}`, room_id: 'room-1', role: 'assistant', content: {
+        files: [{
+          file_id: `file-${key}`, attachment_id: `att-${key}`, name: 'report.txt',
+          ...(fixture.omitOtherUrl && key === 'other' ? {} : { url: `https://files.example.test/${key}` })
+        }]
+      }
+    })
+    transport.mockImplementation(async (_proxy, url) => {
+      const parsed = new URL(url)
+      if (parsed.pathname === '/expired' || parsed.pathname.endsWith('/files/download/file-target')) return new Response('', { status: 404 })
+      if (parsed.pathname.endsWith('/room-1/messages')) return Response.json({
+        items: [...(fixture.target ? [attachmentRow('target')] : []), ...(fixture.other ? [attachmentRow('other')] : [])],
+        has_more: fixture.hasMore
+      })
+      if (parsed.hostname === 'files.example.test') return new Response(parsed.pathname.slice(1))
+      throw new Error(`Unexpected fixture request: ${parsed.pathname}`)
+    })
+    const result = dot.downloadDotFile(id, {
+      url: 'https://files.example.test/expired', name: 'report.txt', fileId: fixture.fileId, roomId: fixture.roomId ?? 'room-1'
+    })
+    if (fixture.expected) {
+      await expect(result).resolves.toMatchObject({ text: fixture.expected })
+    } else {
+      await expect(result).rejects.toThrow()
+    }
+    const fetched = transport.mock.calls.map(([, url]) => url).filter((url) => /files\.example\.test\/(target|other)$/.test(url))
+    expect(fetched).toEqual(fixture.expected ? [`https://files.example.test/${fixture.expected}`] : [])
+  })
+
   it('shares one token refresh and rejects stale credential commits after sign-out', async () => {
     let finish!: (response: Response) => void
     transport.mockReturnValue(new Promise((resolve) => { finish = resolve }))
