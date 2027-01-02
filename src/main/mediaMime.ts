@@ -4,6 +4,15 @@
  * preview and play natively across Muse, Hark, Dot, Grok, and Hermes.
  */
 
+/**
+ * Magic-byte sniffing for self-describing media containers.
+ *
+ * ZIP-based containers (OOXML `.docx`/`.xlsx`/`.pptx`, plain `.zip`, `.jar`, `.epub`, …) all
+ * begin with the same `PK\x03\x04` local-file header and cannot be told apart reliably without
+ * walking the ZIP central directory. They are intentionally NOT sniffed here: returning
+ * `application/zip` for an OOXML upload would shadow the `.docx`/`.xlsx`/`.pptx` extension
+ * lookup in {@link inferMediaMime}, so those formats are resolved from the filename instead.
+ */
 export function sniffMediaMimeFromBytes(bytes: Uint8Array): string | undefined {
   if (bytes.byteLength >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
     return 'image/png'
@@ -137,8 +146,13 @@ export function guessMediaMimeFromName(nameOrPath?: string): string | undefined 
   if (clean.endsWith('.aac')) return 'audio/aac'
   if (clean.endsWith('.wav')) return 'audio/wav'
   if (clean.endsWith('.ogg') || clean.endsWith('.oga')) return 'audio/ogg'
+  if (clean.endsWith('.opus')) return 'audio/opus'
   if (clean.endsWith('.flac')) return 'audio/flac'
   if (clean.endsWith('.pdf')) return 'application/pdf'
+  if (clean.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  if (clean.endsWith('.xlsx')) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  if (clean.endsWith('.pptx')) return 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+  if (clean.endsWith('.zip')) return 'application/zip'
   if (clean.endsWith('.html') || clean.endsWith('.htm')) return 'text/html'
   if (clean.endsWith('.md') || clean.endsWith('.markdown')) return 'text/markdown'
   if (clean.endsWith('.json')) return 'application/json'

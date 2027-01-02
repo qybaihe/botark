@@ -47,6 +47,28 @@ describe('mediaMime sniffing', () => {
       })
     ).toBe('video/mp4')
   })
+
+  it('resolves OOXML and ZIP containers by extension instead of sniffing the shared PK header', () => {
+    const zipMagic = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00])
+    expect(sniffMediaMimeFromBytes(zipMagic)).toBeUndefined()
+    expect(guessMediaMimeFromName('report.DOCX?sig=1')).toBe(
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    )
+    expect(guessMediaMimeFromName('budget.xlsx')).toBe(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+    expect(guessMediaMimeFromName('deck.pptx')).toBe(
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    )
+    expect(guessMediaMimeFromName('voice.opus')).toBe('audio/opus')
+    expect(guessMediaMimeFromName('bundle.zip')).toBe('application/zip')
+    // An OOXML file served as octet-stream must keep its Office MIME, not degrade to application/zip.
+    expect(
+      inferMediaMime({ headerMime: 'application/octet-stream', nameOrPath: 'workspace/deck.pptx', bytes: zipMagic })
+    ).toBe('application/vnd.openxmlformats-officedocument.presentationml.presentation')
+    expect(inferMediaMime({ headerMime: 'application/octet-stream', nameOrPath: 'workspace/bundle.zip', bytes: zipMagic }))
+      .toBe('application/zip')
+  })
 })
 
 describe('Hark cross-media sync extraction', () => {

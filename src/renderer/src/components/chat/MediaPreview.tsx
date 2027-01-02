@@ -1,6 +1,7 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Download, Eye, FileText, Film, Image as ImageIcon, Music, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { sanitizeFilenameForSave } from '@shared/downloadFilename'
 import { isSameMediaPart, mediaPartIdentity, preferredMediaPath } from '@shared/mediaIdentity'
 import { IconButton } from '@/components/ui/IconButton'
 import { getBridge } from '@/lib/bridge'
@@ -126,57 +127,8 @@ function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
-const MIME_EXTENSIONS: Record<string, string> = {
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/webp': '.webp',
-  'image/gif': '.gif',
-  'image/svg+xml': '.svg',
-  'image/avif': '.avif',
-  'image/bmp': '.bmp',
-  'audio/mpeg': '.mp3',
-  'audio/mp4': '.m4a',
-  'audio/aac': '.aac',
-  'audio/wav': '.wav',
-  'audio/ogg': '.ogg',
-  'audio/flac': '.flac',
-  'video/mp4': '.mp4',
-  'video/webm': '.webm',
-  'video/quicktime': '.mov',
-  'text/plain': '.txt',
-  'text/markdown': '.md',
-  'text/csv': '.csv',
-  'text/html': '.html',
-  'application/json': '.json',
-  'application/pdf': '.pdf',
-  'application/zip': '.zip'
-}
-
-const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 const MAX_STEM_UTF8_BYTES = 200
 const MAX_FILENAME_UTF8_BYTES = 255
-
-function utf8ByteLength(value: string): number {
-  let bytes = 0
-  for (const char of value) {
-    const cp = char.codePointAt(0)!
-    bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
-  }
-  return bytes
-}
-
-function truncateUtf8Bytes(value: string, maxBytes: number): string {
-  let bytes = 0
-  let out = ''
-  for (const char of value) {
-    const cp = char.codePointAt(0)!
-    const next = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
-    if (bytes + next > maxBytes) break
-    out += char
-    bytes += next
-  }
-  return out
-}
 
 function mediaPathBasename(path: string): string | undefined {
   if (!path || isHttp(path) || /^data:/i.test(path)) return undefined
@@ -184,33 +136,12 @@ function mediaPathBasename(path: string): string | undefined {
 }
 
 export function sanitizeMediaFilename(filename?: string, mimeType?: string, fallback = 'media'): string {
-  const raw = (filename || '').trim()
-  const baseOnly = raw.split(/[/\\]/).pop() || fallback
-  let candidate = baseOnly
-    .replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, '_')
-    .replace(/\.\.+/g, '_')
-    .replace(/^[.\s]+|[.\s]+$/g, '')
-  if (!candidate) candidate = fallback
-  if (WINDOWS_RESERVED_NAME.test(candidate)) candidate = `_${candidate}`
-  let dotIdx = candidate.lastIndexOf('.')
-  let hasExt = dotIdx > 0 && dotIdx < candidate.length - 1 && candidate.length - dotIdx <= 11
-  if (!hasExt) {
-    const mime = (mimeType || '').split(';', 1)[0]!.trim().toLowerCase()
-    const ext = MIME_EXTENSIONS[mime]
-    if (ext) {
-      candidate = `${candidate}${ext}`
-      dotIdx = candidate.lastIndexOf('.')
-      hasExt = true
-    }
-  }
-  if (utf8ByteLength(candidate) > MAX_FILENAME_UTF8_BYTES || utf8ByteLength(hasExt ? candidate.slice(0, dotIdx) : candidate) > MAX_STEM_UTF8_BYTES) {
-    const ext = hasExt ? candidate.slice(dotIdx) : ''
-    const stem = hasExt ? candidate.slice(0, dotIdx) : candidate
-    const stemBudget = Math.max(1, Math.min(MAX_STEM_UTF8_BYTES, MAX_FILENAME_UTF8_BYTES - utf8ByteLength(ext)))
-    const trimmedStem = truncateUtf8Bytes(stem, stemBudget).replace(/[.\s]+$/g, '') || fallback
-    candidate = `${trimmedStem}${ext}`
-  }
-  return candidate
+  return sanitizeFilenameForSave(filename, {
+    fallback,
+    mimeType,
+    maxBytes: MAX_FILENAME_UTF8_BYTES,
+    maxStemBytes: MAX_STEM_UTF8_BYTES
+  })
 }
 
 const textEncoder = new TextEncoder()
