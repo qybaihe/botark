@@ -142,17 +142,37 @@ class UiTextTest {
         assertEquals(AppLanguage.JA, detectAppLanguage(java.util.Locale.forLanguageTag("ja-JP")))
         assertEquals(AppLanguage.KO, detectAppLanguage(java.util.Locale.KOREA))
         assertEquals(AppLanguage.KO, detectAppLanguage(java.util.Locale.forLanguageTag("ko-KR")))
-        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.SIMPLIFIED_CHINESE))
-        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-CN")))
-        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-TW")))
-        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant-TW")))
-        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hans-TW")))
-        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant-HK")))
-        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hans-CN")))
-        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh")))
         assertEquals(AppLanguage.EN, detectAppLanguage(java.util.Locale.US))
         assertEquals(AppLanguage.EN, detectAppLanguage(java.util.Locale.forLanguageTag("en-GB")))
         assertEquals(AppLanguage.EN, detectAppLanguage(java.util.Locale.FRANCE))
+        assertEquals(AppLanguage.EN, detectAppLanguage(java.util.Locale.forLanguageTag("de-DE")))
+    }
+
+    @Test
+    fun detectAppLanguageResolvesTraditionalChineseByScriptThenRegion() {
+        // Explicit Hant script wins even with no region or a non-TW/HK/MO region.
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant-TW")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant-HK")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant-MO")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant-US")))
+        // TW/HK/MO without a script subtag (Android reports empty getScript()).
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.TRADITIONAL_CHINESE))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-TW")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-HK")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-MO")))
+        // Explicit Hans script beats a Traditional-script region.
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hans")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hans-CN")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hans-TW")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hans-HK")))
+        // Other Chinese regions and bare zh stay Simplified.
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.SIMPLIFIED_CHINESE))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-CN")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-SG")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-MY")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-US")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh")))
     }
 
     @Test
@@ -175,9 +195,41 @@ class UiTextTest {
         assertEquals("第 2/5 輪 · 3 位成員", tw("第 2/5 轮 · 3 位成员"))
         assertEquals("傳送訊息給 Orca...", tw("给 Orca 发消息..."))
         assertEquals(
-            "@Orca：已送達，但沒有回覆（逾时），待回覆：Qwen",
-            tw("@Orca：已送达，但没有回复（逾时），待回复：Qwen")
+            "@Orca：已送達，但沒有回覆（連線逾時），待回覆：@Qwen",
+            tw("@Orca：已送达，但没有回复（連線逾時），待回复：@Qwen")
         )
+    }
+
+    @Test
+    fun traditionalChinesePolishedCopyUsesConsistentTaiwanWording() {
+        // RoomsScreen.kt:780 — empty-room subtitle in coordinator mode
+        assertEquals(
+            "傳送任務目標，開始多個 AI Agent 的協作。",
+            tw("发送任务目标，开始多智能体协作。")
+        )
+        // RoomsScreen.kt:1001 — member strip header
+        assertEquals("成員（點按以 @ 提及）", tw("成员（点击 @ 提及）"))
+        // RoomsScreen.kt:222 / :312 / :1623 — matches 创建协作群 (:1045)
+        assertEquals("建立協作群組", tw("新建协作群"))
+        assertEquals(tw("创建协作群"), tw("新建协作群"))
+        // RoomsScreen.kt:1682 — empty eligible-member notice
+        assertEquals(
+            "目前沒有可用成員，請先在電腦端 BotArk 連線至至少兩個 AI Agent（Today Bot 尚不支援協作群組聊天）。",
+            tw("暂无可用成员，请先在电脑端 BotArk 连接至少两个智能体（Today Bot 暂不支持协作群聊）。")
+        )
+        // SyncSettingsScreen.kt:438 / :485 / :490 — wipe local sync cache & keys flow
+        assertEquals("清除本機快取與金鑰", tw("清空本机缓存与密钥"))
+        assertEquals("要清除本機的同步快取與金鑰嗎？", tw("清空本机同步缓存与密钥？"))
+        assertEquals("清除", tw("清空"))
+        // BotListScreen.kt:480 — standalone mode footer
+        assertEquals("獨立直接連線 · 隔離工作階段 · 零伺服器", tw("独立直连 · 隔离会话 · 零服务器"))
+        // StandaloneWebScreen.kt:321 — WebView main-frame load failure fallback
+        assertEquals("網路連線異常，請檢查網路或代理伺服器設定", tw("网络连接异常，请检查网络或代理设置"))
+        // ChatScreen.kt:1050 / :1055 — oversize video attachment error
+        assertEquals("影片超過 8MB 上限，請修剪後再傳送", tw("视频超过 8MB 限制，请裁剪后再发"))
+        // BotArkViewModel.kt:868 / :874 and LiveRunsSection.kt:153 — Live Runs stop flow
+        assertEquals("這次執行已結束", tw("该运行已结束"))
+        assertEquals("要停止這次執行嗎？", tw("停止此运行？"))
     }
 
     @Test

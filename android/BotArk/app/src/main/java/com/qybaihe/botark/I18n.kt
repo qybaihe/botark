@@ -3,8 +3,9 @@ package com.qybaihe.botark
 import java.util.Locale
 
 /**
- * Runtime localization: Simplified Chinese UI copy is translated to Taiwan Traditional Chinese,
- * English (default), Japanese, and Korean based on device locale.
+ * Runtime localization: Simplified Chinese UI copy is translated to Traditional Chinese
+ * (explicit Hant script or TW/HK/MO region), English (default), Japanese, and Korean
+ * based on device locale.
  */
 enum class AppLanguage { ZH, ZH_TW, EN, JA, KO }
 
@@ -12,7 +13,8 @@ internal fun detectAppLanguage(locale: Locale = Locale.getDefault()): AppLanguag
     when (locale.language.lowercase()) {
         "zh" -> when {
             locale.script.equals("Hans", ignoreCase = true) -> AppLanguage.ZH
-            locale.country.equals("TW", ignoreCase = true) -> AppLanguage.ZH_TW
+            locale.script.equals("Hant", ignoreCase = true) -> AppLanguage.ZH_TW
+            locale.country.uppercase() in setOf("TW", "HK", "MO") -> AppLanguage.ZH_TW
             else -> AppLanguage.ZH
         }
         "ja" -> AppLanguage.JA
@@ -1051,7 +1053,7 @@ object UiText {
         "原生直连" to "原生直接連線",
         "发送" to "傳送",
         "发送中" to "傳送中",
-        "发送任务目标，开始多智能体协作。" to "傳送任務目標，開始多個 AI Agent 協作。",
+        "发送任务目标，开始多智能体协作。" to "傳送任務目標，開始多個 AI Agent 的協作。",
         "发送图片或视频请先连接电脑端" to "傳送圖片或影片前，請先連線至電腦端",
         "发送图片或视频需要连接电脑端" to "傳送圖片或影片需要連線至電腦端",
         "发送失败" to "傳送失敗",
@@ -1087,7 +1089,7 @@ object UiText {
         "待命" to "待命",
         "待审批" to "待核准",
         "成员与任务" to "成員與任務",
-        "成员（点击 @ 提及）" to "成員（點按即可 @ 提及）",
+        "成员（点击 @ 提及）" to "成員（點按以 @ 提及）",
         "或扫码同步电脑端全部 Bot" to "或掃描 QR Code，同步電腦端的全部 Bot",
         "手动 @" to "手動 @",
         "手机独立运行，无需电脑端在线。" to "手機獨立執行，無需電腦端保持線上。",
@@ -1104,12 +1106,12 @@ object UiText {
         "文件附件" to "檔案附件",
         "新对话" to "新對話",
         "新建会话失败" to "建立新工作階段失敗",
-        "新建协作群" to "新增協作群組",
+        "新建协作群" to "建立協作群組",
         "无法读取图片文件" to "無法讀取圖片檔案",
         "无法读取视频文件" to "無法讀取影片檔案",
         "无法读取附件" to "無法讀取附件",
         "智能体已移除" to "AI Agent 已移除",
-        "暂无可用成员，请先在电脑端 BotArk 连接至少两个智能体（Today Bot 暂不支持协作群聊）。" to "目前沒有可用成員，請先在電腦端 BotArk 連線至少兩個 AI Agent（Today Bot 尚不支援協作群組聊天）。",
+        "暂无可用成员，请先在电脑端 BotArk 连接至少两个智能体（Today Bot 暂不支持协作群聊）。" to "目前沒有可用成員，請先在電腦端 BotArk 連線至至少兩個 AI Agent（Today Bot 尚不支援協作群組聊天）。",
         "暂无待审批" to "目前沒有待核准事項",
         "更多" to "更多",
         "最终结论" to "最終結論",
@@ -1133,14 +1135,14 @@ object UiText {
         "文件超过 8MB 限制" to "檔案超過 8MB 上限",
         "添加独立 Hermes 服务器" to "新增獨立的 Hermes 伺服器",
         "添加独立智能体" to "新增獨立 AI Agent",
-        "清空" to "清空",
-        "清空本机同步缓存与密钥？" to "要清空本機的同步快取與金鑰嗎？",
-        "清空本机缓存与密钥" to "清空本機快取與金鑰",
+        "清空" to "清除",
+        "清空本机同步缓存与密钥？" to "要清除本機的同步快取與金鑰嗎？",
+        "清空本机缓存与密钥" to "清除本機快取與金鑰",
         "点击播放视频" to "點按即可播放影片",
         "独立" to "獨立",
         "独立登录" to "獨立登入",
         "独立直连" to "獨立直接連線",
-        "独立直连 · 隔离会话 · 零服务器" to "獨立直接連線 · 隔離的工作階段 · 零伺服器",
+        "独立直连 · 隔离会话 · 零服务器" to "獨立直接連線 · 隔離工作階段 · 零伺服器",
         "独立运行" to "獨立執行",
         "电脑端未连接" to "電腦端未連線",
         "电脑端返回数据无效：缺少协作群 ID" to "電腦端傳回的資料無效：缺少協作群組 ID",
@@ -1158,12 +1160,12 @@ object UiText {
         "粘贴" to "貼上",
         "粘贴电脑端显示的密钥" to "貼上電腦端顯示的金鑰",
         "粘贴配对链接" to "貼上配對連結",
-        "网络连接异常，请检查网络或代理设置" to "網路連線異常，請檢查網路或 Proxy 設定",
+        "网络连接异常，请检查网络或代理设置" to "網路連線異常，請檢查網路或代理伺服器設定",
         "置顶" to "已置頂",
         "群聊名称（选填）" to "群組聊天名稱（選填）",
         "自动接力" to "自動接力",
         "视频正在同步，请稍候重试" to "影片正在同步，請稍後再試",
-        "视频超过 8MB 限制，请裁剪后再发" to "影片超過 8MB 上限，請裁剪後再傳送",
+        "视频超过 8MB 限制，请裁剪后再发" to "影片超過 8MB 上限，請修剪後再傳送",
         "解密导入" to "解密並匯入",
         "解绑" to "解除配對",
         "设备授权已失效，请重新扫码" to "裝置授權已失效，請重新掃描 QR Code",
@@ -1270,7 +1272,7 @@ object UiText {
         "自定义" to "自訂",
         "消息与审批" to "訊息與核准",
         "只读" to "唯讀",
-        "该运行已结束" to "此次執行已結束",
+        "该运行已结束" to "這次執行已結束",
         "停止运行失败" to "停止執行失敗",
         "导出对话" to "匯出對話",
         "导出对话失败" to "匯出對話失敗",
@@ -1283,7 +1285,7 @@ object UiText {
         "已复制 Markdown（内容已截断）" to "已複製 Markdown（內容已截斷）",
         "内容较长，已截断导出" to "內容較長，匯出內容已截斷",
         "实时运行" to "即時執行",
-        "停止此运行？" to "要停止此次執行嗎？",
+        "停止此运行？" to "要停止這次執行嗎？",
         "已卡住" to "已卡住",
         "目标已移除" to "目標已移除",
         "回复中" to "回覆中",
