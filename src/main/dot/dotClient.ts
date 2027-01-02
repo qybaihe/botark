@@ -737,6 +737,8 @@ export async function downloadDotFile(
 
   let res = await fetchUrl(targetUrl)
   if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 404)) {
+    // Release the discarded response before looking up or fetching a fresh URL.
+    void res.body?.cancel().catch(() => undefined)
     const refreshedUrl =
       (fileId && (fileId.startsWith('file_') || fileId.startsWith('file-'))
         ? await resolveFreshUrlFromLibrary(fileId)
@@ -748,6 +750,7 @@ export async function downloadDotFile(
   }
 
   if (!res.ok) {
+    if (!res.bodyUsed) void res.body?.cancel().catch(() => undefined)
     throw new DotApiError(res.status, `下载 Dot 文件失败 (${res.status})`)
   }
 
