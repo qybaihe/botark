@@ -1831,7 +1831,7 @@ export interface MuseHistoryMessage {
 function userTextFromPayload(p: Record<string, unknown>, e: Record<string, unknown>): string {
   const direct = museString(e['display_text'] || p['display_text'] || p['text'] || e['text'] || p['content'] || e['content'])
   if (direct) return direct
-  const items = p['items'] ?? e['items']
+  const items = p['items'] ?? e['items'] ?? p['content'] ?? e['content']
   if (Array.isArray(items)) {
     const parts: string[] = []
     for (const it of items) {
@@ -1880,6 +1880,17 @@ function userAttachmentSummary(p: Record<string, unknown>, e: Record<string, unk
     labels.push(name ? `[${name}]` : isImage ? '[Image]' : '[File]')
   }
   return labels.join(' ')
+}
+
+// Use nested data only for a row already classified as a user message; quoted
+// assistant content is never a fallback source. Preserve top-level text precedence.
+function userHistoryText(p: Record<string, unknown>, e: Record<string, unknown>): string {
+  const nested = historyNestedMessages(e, p).filter((message) => message['role'] !== 'assistant')
+  return userTextFromPayload(p, e) ||
+    nested.map((message) => userTextFromPayload(message, {})).find(Boolean) ||
+    userAttachmentSummary(p, e) ||
+    nested.map((message) => userAttachmentSummary(message, {})).find(Boolean) ||
+    ''
 }
 
 export function mergeMediaPartsDedup(
@@ -1937,8 +1948,7 @@ export function parseHistoryTranscript(raw: unknown): MuseHistoryMessage[] {
     idx += 1
     const p = asObj(e['payload']) ?? {}
     const name = museString(e['event_name']) || museString(e['event']) || museString(e['type'])
-    const roleRaw = museString(e['role']) || museString(p['role'])
-    const isUser = /message\.user/i.test(name) || roleRaw === 'user'
+    const isUser = isUserHistoryEvent(e)
     const mergedPayload = { ...e, ...p }
     const isAssistant = isAssistantHistoryEvent(name, mergedPayload)
     if (!isUser && !isAssistant) {
@@ -1955,7 +1965,8 @@ export function parseHistoryTranscript(raw: unknown): MuseHistoryMessage[] {
       }
       continue
     }
-    const rawId = assistantMessageId(mergedPayload) || museString(e['id']) || `hist_${idx}`
+    const rawId = (isUser ? historyUserMessageId(e) : assistantMessageId(mergedPayload)) ||
+      museString(e['id']) || `hist_${idx}`
     const id = isUser ? `muse_user_${rawId}` : `muse_native_${rawId}`
     const parsedTs = parseMuseTimestampMs(e, p)
     const hasRealTs = parsedTs > 0
@@ -1974,7 +1985,7 @@ export function parseHistoryTranscript(raw: unknown): MuseHistoryMessage[] {
       }
       pendingToolMedia = []
       turnMediaById.clear()
-      const text = userTextFromPayload(p, e) || userAttachmentSummary(p, e)
+      const text = userHistoryText(p, e)
       if (!text) continue
       const prev = byId.get(id)
       byId.set(id, {

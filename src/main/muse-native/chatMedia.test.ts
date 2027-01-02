@@ -341,6 +341,58 @@ describe('history media stitching', () => {
     expect(reply?.text).toBe('First paragraph\n\nSecond paragraph')
   })
 
+  it.each([
+    { type: 'message.user', payload: { user_message_id: 'u1', text: 'Repeat this' } },
+    { payload: { user_message_id: 'u1', display_text: 'Repeat this' } },
+    { payload: { message: { role: 'user', id: 'u1', text: 'Repeat this' } } },
+    { payload: { message: { role: 'user', content: [{ type: 'text', text: 'Repeat this' }] } }, message: { id: 'u1' } }
+  ])('uses the stored user id for wrapped history rows (%j)', (wrapped) => {
+    expect(parseHistoryTranscript({ events: [wrapped] })).toMatchObject([
+      { id: 'muse_user_u1', role: 'user', text: 'Repeat this' }
+    ])
+    const history = parseHistoryTranscript({ events: [
+      wrapped,
+      { event: 'message.user', message_id: 'u1', payload: { display_text: 'Repeat this' } },
+      { event: 'message.assistant', message_id: 'a1', content: 'Done' }
+    ] })
+    expect(history.map(({ id, role, text }) => ({ id, role, text }))).toEqual([
+      { id: 'muse_user_u1', role: 'user', text: 'Repeat this' },
+      { id: 'muse_native_a1', role: 'bot', text: 'Done' }
+    ])
+  })
+
+  it('does not let a status event or assistant quote turn into a user row', () => {
+    const history = parseHistoryTranscript({ events: [
+      { event: 'message.user', message_id: 'u1', content: 'Prompt' },
+      { event: 'agent.status', payload: { role: 'user', display_text: 'Prompt' } },
+      { event: 'message.assistant', message_id: 'a1', payload: {
+        role: 'user', message: { role: 'user', id: 'u1', text: 'Prompt' }, display_text: 'Answer'
+      } }
+    ] })
+    expect(history.map(({ id, role, text }) => ({ id, role, text }))).toEqual([
+      { id: 'muse_user_u1', role: 'user', text: 'Prompt' },
+      { id: 'muse_native_a1', role: 'bot', text: 'Answer' }
+    ])
+  })
+
+  it('retains a wrapped attachment-only turn boundary without treating its path as an assistant file', () => {
+    const picture = { type: 'image', path: 'workspace/generated/picture.png', image_id: 'same-image' }
+    const history = parseHistoryTranscript({ events: [
+      { event: 'message.user', message_id: 'u1', content: 'Generate an image' },
+      { event: 'message.assistant', message_id: 'a1', content: 'First picture', attachments: [picture] },
+      { payload: { message: { role: 'user', id: 'u2', items: [
+        { type: 'file', filename: 'reference.pdf', path: 'workspace/user/reference.pdf' }
+      ] } } },
+      { event: 'message.assistant', message_id: 'a2', content: 'Second picture', attachments: [picture] }
+    ] })
+    expect(history.map((row) => [row.id, row.text, row.media?.map((part) => part.path) ?? []])).toEqual([
+      ['muse_user_u1', 'Generate an image', []],
+      ['muse_native_a1', 'First picture', ['workspace/generated/picture.png']],
+      ['muse_user_u2', '[reference.pdf]', []],
+      ['muse_native_a2', 'Second picture', ['workspace/generated/picture.png']]
+    ])
+  })
+
   it('attaches preceding tool images to assistant rows in historyAssistants and parseHistoryTranscript', () => {
     const rawHistory = {
       ok: true,
