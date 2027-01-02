@@ -392,6 +392,9 @@ export class MuseSessionManager {
       if (released) return
       released = true
       generation.gatewayOps = Math.max(0, (generation.gatewayOps ?? 1) - 1)
+      if (this.generations.get(accountId) === generation && !generation.controller.signal.aborted) {
+        this.touch(accountId)
+      }
     }
   }
 
