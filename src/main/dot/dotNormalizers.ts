@@ -389,15 +389,22 @@ export function findDotRoomAttachment(
   fileId: string,
   fileName: string
 ): DotRoomAttachment | undefined {
+  let nameMatch: DotRoomAttachment | undefined
   for (let i = messages.length - 1; i >= 0; i--) {
     for (const attachment of messages[i]!.attachments ?? []) {
-      if (!attachment.downloadUrl) continue
-      if (
-        (fileId && (attachment.fileId === fileId || attachment.attachmentId === fileId)) ||
-        (fileName && attachment.name === fileName)
-      ) return attachment
+      if (fileId) {
+        if (attachment.downloadUrl && (attachment.fileId === fileId || attachment.attachmentId === fileId)) {
+          return attachment
+        }
+        // A supplied ID is authoritative; do not substitute a same-named file.
+      } else if (fileName && attachment.name === fileName) {
+        // Count even entries without a URL: either file could be the intended one.
+        if (nameMatch) return undefined
+        nameMatch = attachment
+      }
     }
   }
+  return nameMatch?.downloadUrl ? nameMatch : undefined
 }
 
 export function findDotLibraryFile(

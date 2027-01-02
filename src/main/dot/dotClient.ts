@@ -658,11 +658,12 @@ export async function downloadDotFile(
   }
 
   const resolveFreshUrlFromRoom = async (): Promise<string> => {
-    const listed = await listRoomMessages(accountId, {
-      roomId: opts.roomId || acc.roomId,
-      limit: 32
-    }).catch(() => ({ messages: [] as DotRoomMessage[] }))
-    const attachment = findDotRoomAttachment(listed.messages, fileId, fileName)
+    const roomId = opts.roomId || acc.roomId
+    if (!roomId) return ''
+    const listed = await listRoomMessages(accountId, { roomId, limit: 32 }).catch(() => undefined)
+    if (!listed || listed.roomId !== roomId) return ''
+    // A filename alone cannot identify a unique file in a partially returned room.
+    const attachment = findDotRoomAttachment(listed.messages, fileId, listed.hasMore ? '' : fileName)
     if (!fileName && attachment?.name) fileName = attachment.name
     return attachment?.downloadUrl || ''
   }
