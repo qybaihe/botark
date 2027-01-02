@@ -319,6 +319,60 @@ describe('Dot signed attachment normalization & polling', () => {
     ])?.map((m) => m.path)).toEqual([signed('new')])
   })
 
+  it.each([
+    ['picture.png', 'image/png', 'image'],
+    ['notes.md', 'text/markdown', 'file'],
+    ['report.pdf', 'application/pdf', 'file']
+  ])('retains late filename and MIME for the same structured file ID (%s)', (name, mimeType, kind) => {
+    const msg = normalizeRoomMessage({
+      id: 'm1', role: 'assistant', content: {
+        attachments: [{ file_id: 'file-example', type: 'file' }],
+        files: [{ file_id: 'file-example', name, mime_type: mimeType }]
+      }
+    }, 'r1')
+    expect(msg.attachments).toMatchObject([{ fileId: 'file-example', name, mimeType }])
+    expect(dotAttachmentsToMedia(msg.attachments)).toEqual([
+      { kind, path: 'dotfile://file-example', name, mimeType, imageId: 'file-example' }
+    ])
+  })
+
+  it('retains late metadata for a shared attachment ID even without a file ID', () => {
+    const url = 'https://files.oaiusercontent.com/fixture/image.png'
+    const msg = normalizeRoomMessage({ content: {
+      attachments: [{ attachment_id: 'att-1' }],
+      images: [{ attachment_id: 'att-1', name: 'image.png', mime_type: 'image/png', url }]
+    } }, 'r1')
+    expect(msg.attachments).toMatchObject([{ attachmentId: 'att-1', name: 'image.png', mimeType: 'image/png', downloadUrl: url }])
+  })
+
+  it('preserves the established name and MIME when a later duplicate conflicts', () => {
+    const msg = normalizeRoomMessage({ content: {
+      attachments: [
+        { file_id: 'file-1', name: 'report.pdf', mime_type: 'application/pdf' },
+        { file_id: 'file-2', mime_type: 'application/pdf' }
+      ],
+      files: [
+        { file_id: 'file-1', name: 'other.html', mime_type: 'text/html' },
+        { file_id: 'file-2', name: 'other.html', mime_type: 'text/html' }
+      ]
+    } }, 'r1')
+    expect(msg.attachments).toMatchObject([
+      { name: 'report.pdf', mimeType: 'application/pdf' },
+      { name: undefined, mimeType: 'application/pdf' }
+    ])
+    expect(dotAttachmentsToMedia(msg.attachments)?.map((part) => part.mimeType)).toEqual([
+      'application/pdf', 'application/pdf'
+    ])
+  })
+
+  it('does not copy additional MIME information using a filename-only match', () => {
+    const msg = normalizeRoomMessage({ content: {
+      attachments: [{ name: 'untitled' }],
+      files: [{ name: 'untitled', mime_type: 'image/png' }]
+    } }, 'r1')
+    expect(msg.attachments).toMatchObject([{ name: 'untitled', mimeType: 'application/octet-stream' }])
+  })
+
   it('keeps message signatures stable across signed URL rotations but sensitive to real edits', () => {
     const build = (sig: string, text = 'Ready', extra = false) => normalizeRoomMessage({
       id: 'm1',

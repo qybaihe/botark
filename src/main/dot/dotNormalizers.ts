@@ -200,6 +200,19 @@ export function normalizeRoomMessage(raw: Record<string, unknown>, fallbackRoomI
     if (!dedupKey) continue
     const existing = attByKey.get(dedupKey)
     if (existing) {
+      // A sparse attachment may precede its detailed file/image descriptor.
+      // Only enrich metadata with an exact shared ID, not a filename match.
+      const sameFile = fileId && existing.fileId === fileId
+      const sameAttachment = attachmentId && existing.attachmentId === attachmentId &&
+        (!fileId || !existing.fileId || existing.fileId === fileId)
+      if (sameFile || sameAttachment) {
+        const hasSpecificMime = existing.mimeType && existing.mimeType.toLowerCase() !== 'application/octet-stream'
+        // A conflicting extension would override the established MIME in dotAttachmentsToMedia.
+        if (!existing.name && name && (!hasSpecificMime || inferDotFileMimeType(name, existing.mimeType) === existing.mimeType)) {
+          existing.name = name
+        }
+        if (!hasSpecificMime) existing.mimeType = inferDotFileMimeType(existing.name, rawMime)
+      }
       if (!existing.downloadUrl && downloadUrl) existing.downloadUrl = downloadUrl
       if (!existing.fileId && fileId) existing.fileId = fileId
       continue
