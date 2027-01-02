@@ -1635,7 +1635,6 @@ export function historyAssistants(raw: unknown): HistoryRow[] {
   for (const e of list) {
     const p = asObj(e['payload']) ?? {}
     const name = museString(e['event_name']) || museString(e['event']) || museString(e['type'])
-    const role = museString(e['role']) || museString(p['role'])
     const mergedPayload = { ...e, ...p }
     if ((TOOL_EVENT.test(name) || /attachment|media|artifact/i.test(name)) && !/assistant/.test(name)) {
       const tm = parseMediaParts(mergedPayload)
@@ -1643,7 +1642,7 @@ export function historyAssistants(raw: unknown): HistoryRow[] {
       continue
     }
     if (!isAssistantHistoryEvent(name, mergedPayload)) {
-      if (/message\.user/i.test(name) || role === 'user' || isUserHistoryEvent(e)) {
+      if (isUserHistoryEvent(e)) {
         pendingToolMedia = []
         turnMediaById.clear()
       }
@@ -1757,23 +1756,65 @@ export function historyAssistantsAfterTurn(
   })
 }
 
+function historyEventName(event: Record<string, unknown>): string {
+  return museString(event['event_name']) || museString(event['event']) || museString(event['type'])
+}
+
+/** Both `payload.message` and `event.message`, without `??` shadowing one when the other is present. */
+function historyNestedMessages(
+  event: Record<string, unknown>,
+  payload: Record<string, unknown>
+): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = []
+  for (const candidate of [asObj(payload['message']), asObj(event['message'])]) {
+    if (candidate && !out.includes(candidate)) out.push(candidate)
+  }
+  return out
+}
+
 function isUserHistoryEvent(event: Record<string, unknown>): boolean {
   const payload = asObj(event['payload']) ?? {}
-  const message = asObj(payload['message']) ?? asObj(event['message']) ?? {}
-  return (event['event_name'] ?? event['event'] ?? event['type']) === 'message.user' ||
-    (event['role'] ?? payload['role'] ?? message['role']) === 'user'
+  const name = historyEventName(event)
+  if (/message\.user/i.test(name)) return true
+  // Explicit non-user events (message.assistant, delta.*, agent.status, tool events, ...) and
+  // explicit assistant rows may quote or echo the user message under payload.message /
+  // event.message; a nested user role or id must never turn them into user turn boundaries.
+  if (name && name !== 'event' && name !== 'message') return false
+  if (event['role'] === 'assistant' || payload['role'] === 'assistant') return false
+  const messages = historyNestedMessages(event, payload)
+  if (messages.some((m) => m['role'] === 'assistant')) return false
+  if (event['role'] === 'user' || payload['role'] === 'user') return true
+  if (messages.some((m) => m['role'] === 'user')) return true
+  // Wrapped user rows that carry only a user_message_id (no message_id of their own).
+  if (museString(event['message_id']) || museString(payload['message_id']) ||
+      messages.some((m) => Boolean(museString(m['message_id'])))) {
+    return false
+  }
+  return Boolean(
+    museString(event['user_message_id']) || museString(payload['user_message_id']) ||
+    messages.some((m) => Boolean(museString(m['user_message_id'])))
+  )
 }
 
 /** Match an explicit stored user-message identifier, never text or a timestamp. */
 function historyUserMessageId(event: Record<string, unknown>): string {
   const payload = asObj(event['payload']) ?? {}
-  const message = asObj(payload['message']) ?? asObj(event['message']) ?? {}
+  const messages = historyNestedMessages(event, payload)
+  // Nested ids are only trusted when the nested message is not itself an assistant message.
+  const nested = (key: string): string => {
+    for (const message of messages) {
+      if (message['role'] === 'assistant') continue
+      const value = museString(message[key])
+      if (value) return value
+    }
+    return ''
+  }
   // Preserve the existing message_id precedence; some history rows instead wrap the user
   // identifier in user_message_id or a nested message. Only call this for a user event.
   return museString(event['message_id']) || museString(payload['message_id']) ||
-    museString(message['message_id']) || museString(event['user_message_id']) ||
-    museString(payload['user_message_id']) || museString(message['user_message_id']) ||
-    museString(message['id']) || museString(event['id'])
+    nested('message_id') || museString(event['user_message_id']) ||
+    museString(payload['user_message_id']) || nested('user_message_id') ||
+    nested('id') || museString(event['id'])
 }
 
 export interface MuseHistoryMessage {
