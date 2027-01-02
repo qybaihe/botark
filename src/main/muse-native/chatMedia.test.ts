@@ -106,6 +106,148 @@ describe('parseMediaParts', () => {
     }])
   })
 
+  it('adopts the matched nested file_ref filename for an untyped attachment with an image path', () => {
+    expect(parseMediaParts({
+      attachments: [{ file_ref: { path: 'workspace/generated/img-01.png', filename: 'pretty.png' } }]
+    })).toEqual([{
+      kind: 'image', path: 'workspace/generated/img-01.png', name: 'pretty.png',
+      imageId: undefined, mimeType: undefined
+    }])
+  })
+
+  it('adopts the matched nested ref filename and MIME for an untyped file_type=image attachment with an opaque path', () => {
+    expect(parseMediaParts({
+      attachments: [{
+        file_type: 'image',
+        file_ref: { path: 'workspace/generated/opaque-1', filename: 'pretty.png', mime_type: 'image/png' }
+      }]
+    })).toEqual([{
+      kind: 'image', path: 'workspace/generated/opaque-1', name: 'pretty.png',
+      imageId: undefined, mimeType: 'image/png'
+    }])
+  })
+
+  it('resolves untyped attachments whose opaque path is only known to be an image via the nested ref', () => {
+    const nested = { path: 'workspace/generated/opaque-2', filename: 'pretty.png', mime_type: 'image/png' }
+    const expected = [{
+      kind: 'image', path: 'workspace/generated/opaque-2', name: 'pretty.png',
+      imageId: undefined, mimeType: 'image/png'
+    }]
+    expect(parseMediaParts({ attachments: [{ type: 'artifact', data: { file_ref: nested } }] })).toEqual(expected)
+    expect(parseMediaParts({ attachments: [{ file_ref: nested }] })).toEqual(expected)
+    expect(parseMediaParts({ attachments: [{ data: { file_ref: nested } }] })).toEqual(expected)
+    // Attachment at depth 4: recursion into data.file_ref would exceed the depth budget.
+    expect(parseMediaParts({ content: [{ attachments: [{ data: { file_ref: nested } }] }] })).toEqual(expected)
+  })
+
+  it('keeps outer name and MIME ahead of matched nested ref metadata on untyped attachments', () => {
+    expect(parseMediaParts({
+      attachments: [{
+        file_type: 'image', filename: 'outer.png', mime_type: 'image/jpeg',
+        file_ref: { path: 'workspace/generated/opaque-3', filename: 'nested.png', mime_type: 'image/png' }
+      }]
+    })).toEqual([{
+      kind: 'image', path: 'workspace/generated/opaque-3', name: 'outer.png',
+      imageId: undefined, mimeType: 'image/jpeg'
+    }])
+  })
+
+  it('does not borrow metadata from a sibling file_ref with a different path on untyped attachments', () => {
+    expect(parseMediaParts({
+      attachments: [{
+        file_type: 'image', path: 'workspace/generated/outer-opaque',
+        file_ref: { path: 'workspace/generated/sibling-opaque', filename: 'sibling.png', mime_type: 'image/png' }
+      }]
+    })).toEqual([
+      {
+        kind: 'image', path: 'workspace/generated/outer-opaque', name: 'outer-opaque',
+        imageId: undefined, mimeType: undefined
+      },
+      {
+        kind: 'image', path: 'workspace/generated/sibling-opaque', name: 'sibling.png',
+        imageId: undefined, mimeType: 'image/png'
+      }
+    ])
+  })
+
+  it.each(['file_ref', 'artifact'] as const)('matches nested %s metadata when the outer path only adds a leading slash or whitespace', (key) => {
+    expect(parseMediaParts({
+      attachments: [{
+        type: 'artifact', path: ' /workspace/generated/opaque-4 ',
+        [key]: { path: 'workspace/generated/opaque-4', filename: 'pretty.png', mime_type: 'image/png' }
+      }]
+    })).toEqual([{
+      kind: 'image', path: 'workspace/generated/opaque-4', name: 'pretty.png',
+      imageId: undefined, mimeType: 'image/png'
+    }])
+  })
+
+  it('trims nested ref filename and MIME, treats blank or non-string values as absent, and falls through to later keys', () => {
+    // Attachment at depth 4 keeps recursion into file_ref out of the assertion.
+    const wrap = (fileRef: Record<string, unknown>) => ({
+      content: [{ attachments: [{ type: 'artifact', file_ref: fileRef }] }]
+    })
+    expect(parseMediaParts(wrap({
+      path: 'workspace/generated/img-02.png', filename: '   ', mime_type: ' \t '
+    }))).toEqual([{
+      kind: 'image', path: 'workspace/generated/img-02.png', name: 'img-02.png',
+      imageId: undefined, mimeType: undefined
+    }])
+    expect(parseMediaParts(wrap({
+      path: 'workspace/generated/opaque-5', filename: '  pretty.png  ', mime_type: ' image/png '
+    }))).toEqual([{
+      kind: 'image', path: 'workspace/generated/opaque-5', name: 'pretty.png',
+      imageId: undefined, mimeType: 'image/png'
+    }])
+    expect(parseMediaParts(wrap({
+      path: 'workspace/generated/opaque-6', filename: 42, file_name: '  ', name: 'fallback.webp',
+      mime_type: { evil: true }, content_type: ' image/webp '
+    }))).toEqual([{
+      kind: 'image', path: 'workspace/generated/opaque-6', name: 'fallback.webp',
+      imageId: undefined, mimeType: 'image/webp'
+    }])
+  })
+
+  it('still rejects traversal paths when a leading-slash outer path matches a nested ref', () => {
+    expect(() => normalizeMuseFsPath('workspace/../../etc/passwd')).toThrow()
+    expect(() => normalizeMuseFsPath('/workspace/../../etc/passwd')).toThrow()
+    const [part] = parseMediaParts({
+      attachments: [{
+        type: 'artifact', path: '/workspace/../../etc/passwd',
+        file_ref: { path: 'workspace/../../etc/passwd', filename: 'pretty.png', mime_type: 'image/png' }
+      }]
+    })
+    expect(part?.path).toBe('workspace/../../etc/passwd')
+    expect(() => normalizeMuseFsPath(part!.path)).toThrow()
+  })
+
+  it('treats __proto__ and constructor keys in nested refs as plain data and still stops at the depth cap', () => {
+    const ref = JSON.parse(
+      '{"path":"workspace/generated/opaque-7","filename":"pretty.png","mime_type":"image/png","__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}}}'
+    ) as Record<string, unknown>
+    expect(parseMediaParts({ attachments: [{ file_type: 'image', file_ref: ref }] })).toEqual([{
+      kind: 'image', path: 'workspace/generated/opaque-7', name: 'pretty.png',
+      imageId: undefined, mimeType: 'image/png'
+    }])
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
+    expect(parseMediaParts({
+      data: { content: [{ attachments: [{ file_ref: { path: 'workspace/generated/too-deep.png', filename: 'deep.png' } }] }] }
+    })).toEqual([])
+  })
+
+  it('preserves a nested image filename and MIME on restored untyped history attachments', () => {
+    const [row] = parseHistoryTranscript({
+      messages: [{
+        id: 'reply-2', role: 'assistant', content: [{
+          file_ref: { path: 'workspace/generated/opaque-history', filename: 'history.png', mime_type: 'image/png' }
+        }]
+      }]
+    })
+    expect(row?.media).toMatchObject([{
+      kind: 'image', path: 'workspace/generated/opaque-history', name: 'history.png', mimeType: 'image/png'
+    }])
+  })
+
   it('extracts images from transcript content, attachments, tool results, and inline markdown', () => {
     const fakePngB64 = 'iVBORw0KGgo' + 'A'.repeat(64)
     const parts = parseMediaParts({

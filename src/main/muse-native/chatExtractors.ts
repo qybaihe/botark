@@ -1092,6 +1092,11 @@ function isAudioVideoHint(path: string, mime?: string): boolean {
   return /^data:(?:video|audio)\//i.test(path) || AUDIO_VIDEO_EXT_RE.test(path)
 }
 
+/** Equality key for matching a selected path back to the nested ref that supplied it (never alters the stored path). */
+function refPathKey(path: string): string {
+  return path.trim().replace(/^\/+/, '')
+}
+
 function normalizeMediaPath(raw: string): string {
   const s = raw.trim()
   if (!s) return ''
@@ -1257,11 +1262,20 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
       extractInlineImageUri(c, mime)
     // If a nested reference supplied the selected path, use its file metadata too.
     // Do not borrow metadata from another path in the same envelope.
-    const matchingRef = directPath && directPath === fileRefPath ? fileRefObj
-      : directPath && directPath === artifactPath ? artifactObj
+    const directKey = refPathKey(directPath)
+    const matchingRef = directKey && directKey === refPathKey(fileRefPath) ? fileRefObj
+      : directKey && directKey === refPathKey(artifactPath) ? artifactObj
       : undefined
-    const refName = museString(matchingRef?.['filename'] || matchingRef?.['file_name'] || matchingRef?.['name'])
-    const refMime = museString(matchingRef?.['mime_type'] || matchingRef?.['mimeType'] || matchingRef?.['media_type'] || matchingRef?.['content_type'] || matchingRef?.['mime'])
+    const refName =
+      trimStr(matchingRef?.['filename']) ||
+      trimStr(matchingRef?.['file_name']) ||
+      trimStr(matchingRef?.['name'])
+    const refMime =
+      trimStr(matchingRef?.['mime_type']) ||
+      trimStr(matchingRef?.['mimeType']) ||
+      trimStr(matchingRef?.['media_type']) ||
+      trimStr(matchingRef?.['content_type']) ||
+      trimStr(matchingRef?.['mime'])
     const mediaName = name || refName || undefined
     const mediaMime = sourceMime || refMime || undefined
 
@@ -1308,9 +1322,9 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
         const isImg = Boolean(directPath && isImageHint(directPath, effMime, typ))
         push(isImg ? 'image' : 'file', p, { name: fallbackName, mimeType: effMime, imageId: imageId || artifactId })
       }
-    } else if (directPath && (isImageHint(directPath, sourceMime, typ) || museString(c['file_type']) === 'image')) {
+    } else if (directPath && (isImageHint(directPath, mediaMime, typ) || museString(c['file_type']) === 'image')) {
       // Untyped attachment/image object carrying an image path/URL (e.g. inside images[] or attachments[])
-      push('image', directPath, { imageId, mimeType: sourceMime, name })
+      push('image', directPath, { imageId, mimeType: mediaMime, name: mediaName })
     }
 
     // Parse JSON-encoded tool_result content strings (e.g. {"path":"workspace/out.png"})
