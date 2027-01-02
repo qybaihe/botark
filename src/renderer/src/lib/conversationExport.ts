@@ -27,6 +27,7 @@ export { sanitizeExportFilename, serializeTranscriptJson, serializeTranscriptMar
 export type { TranscriptDocument }
 
 export function dateLocaleTag(locale: Locale): string {
+  if (locale === 'zh-TW') return locale
   return locale === 'zh'
     ? 'zh-CN'
     : locale === 'ja'

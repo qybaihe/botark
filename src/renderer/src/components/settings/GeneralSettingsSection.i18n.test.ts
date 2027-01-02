@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ZH_TW } from '@shared/i18n.zh-TW'
 import { CA } from '@shared/i18n.ca'
 import { ES } from '@shared/i18n.es'
 import { JA } from '@shared/i18n.ja'
@@ -15,6 +16,7 @@ export const AUTO_UPDATE_CHECK_COPY_KEYS = [
 
 const DICTIONARIES: ReadonlyArray<[Locale, Record<string, string>]> = [
   ['zh', ZH],
+  ['zh-TW', ZH_TW],
   ['ja', JA],
   ['es', ES],
   ['ko', KO],
@@ -31,7 +33,7 @@ const JA_SIMPLIFIED_TRAP_RE = /[现后为这请开关门问时间车马买读听
 const placeholders = (text: string): string[] => (text.match(/\{[^{}]+\}/g) ?? []).sort()
 
 describe('GeneralSettingsSection auto-update-check i18n', () => {
-  it('translates every key in all five non-English locales with matching placeholders', () => {
+  it('translates every key in all six non-English locales with matching placeholders', () => {
     for (const [locale, dict] of DICTIONARIES) {
       for (const key of AUTO_UPDATE_CHECK_COPY_KEYS) {
         const value = dict[key]
@@ -68,8 +70,8 @@ describe('GeneralSettingsSection auto-update-check i18n', () => {
     expect(JA['Automatically check for updates']).toBe('アップデートを自動で確認')
   })
 
-  it('interpolates {reason} cleanly across all 6 locales', () => {
-    const locales: Locale[] = ['en', 'zh', 'ja', 'es', 'ko', 'ca']
+  it('interpolates {reason} cleanly across all 7 locales', () => {
+    const locales: Locale[] = ['en', 'zh', 'zh-TW', 'ja', 'es', 'ko', 'ca']
     for (const locale of locales) {
       for (const key of AUTO_UPDATE_CHECK_COPY_KEYS) {
         const rendered = translate(locale, key, { reason: 'disk full' })

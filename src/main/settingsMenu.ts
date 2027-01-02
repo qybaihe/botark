@@ -15,7 +15,7 @@ export function settingsMenuTemplate(
         { role: 'about' },
         { type: 'separator' },
         {
-          label: displayLocale === 'zh'
+          label: displayLocale === 'zh-TW' ? '設定…' : displayLocale === 'zh'
             ? '设置…'
             : displayLocale === 'ja'
               ? '設定…'

@@ -1,3 +1,4 @@
+import { ZH_TW } from '@shared/i18n.zh-TW'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -135,11 +136,12 @@ describe('BotAvatarEditorDialog Muse portrait i18n', () => {
     }
   })
 
-  it('renders desktopCopy in all six locales with {0} interpolated', () => {
+  it('renders desktopCopy in all seven locales with {0} interpolated', () => {
     for (const { zh, en } of pairs) {
       const args = en.includes('{0}') ? ['Kai'] : undefined
       const expected: Record<Locale, string> = {
         en: args ? en.replace('{0}', 'Kai') : en,
+        'zh-TW': ZH_TW[en]!.replace('{0}', 'Kai'),
         zh: args ? zh.replace('{0}', 'Kai') : zh,
         ja: args ? JA[en]!.replace('{0}', 'Kai') : JA[en]!,
         es: args ? ES[en]!.replace('{0}', 'Kai') : ES[en]!,

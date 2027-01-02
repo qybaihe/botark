@@ -94,8 +94,8 @@ describe('buildTrayMenuModel', () => {
     expect(onQuit).toHaveBeenCalledTimes(1)
   })
 
-  it('localizes every tray menu label across all 6 locales with valid Korean/Japanese syllables', () => {
-    const locales: readonly DisplayLocale[] = ['en', 'zh', 'ja', 'es', 'ko', 'ca']
+  it('localizes every tray menu label across all 7 locales with valid Korean/Japanese syllables', () => {
+    const locales: readonly DisplayLocale[] = ['en', 'zh', 'zh-TW', 'ja', 'es', 'ko', 'ca']
     for (const locale of locales) {
       const tr = createTrayCopyTranslator(locale)
       const model = buildTrayMenuModel({

@@ -1,4 +1,5 @@
 import type { DisplayLocale } from '@shared/displayLocale'
+import { ZH_TW } from '@shared/i18n.zh-TW'
 import { CA } from '@shared/i18n.ca'
 import { ES } from '@shared/i18n.es'
 import { JA } from '@shared/i18n.ja'
@@ -32,6 +33,7 @@ export const UPDATE_WINDOW_COPY_KEYS = [
 export type UpdateWindowCopyKey = (typeof UPDATE_WINDOW_COPY_KEYS)[number]
 
 const DICTIONARIES: Record<Exclude<DisplayLocale, 'en'>, Record<string, string>> = {
+  'zh-TW': ZH_TW,
   zh: ZH,
   ja: JA,
   es: ES,

@@ -410,6 +410,7 @@ describe('LiveRunsPanel & QuotaOverviewStrip rendering and interactions', () => 
   it('renders localized empty states for Live runs and Quota across en/zh/ja/es/ko/ca', async () => {
     const expected: Record<Locale, [string, string]> = {
       en: ['Nothing is running right now.', 'No Muse, Antigravity, or Dot accounts yet.'],
+      'zh-TW': ['目前沒有正在執行的工作。', '尚無 Muse、Antigravity 或 Dot 帳號。'],
       zh: ['当前没有正在运行的任务。', '暂无 Muse、Antigravity 或 Dot 账号。'],
       ja: ['現在実行中のタスクはありません。', 'Muse・Antigravity・Dot のアカウントがありません。'],
       es: ['No hay nada en ejecución ahora mismo.', 'Aún no hay cuentas de Muse, Antigravity ni Dot.'],

@@ -1,4 +1,4 @@
-import { nativeDisplayCopy } from '../nativeDisplayCopy'
+import { getNativeDisplayLocale, nativeDisplayCopy } from '../nativeDisplayCopy'
 /**
  * Isolated per-account BrowserWindow login for Cue by Manus (`cue.im` / `app.cue.im`).
  *
@@ -465,7 +465,7 @@ export async function openCueLoginWindow(
 }
 
 function cueLoadingPageUrl(): string {
-  const html = `<!doctype html><html lang="${nativeDisplayCopy("zh-CN", "en")}"><head><meta charset="utf-8"><title>${nativeDisplayCopy("使用 Cue 登录", "Sign in to Cue")}</title>
+  const html = `<!doctype html><html lang="${getNativeDisplayLocale() === 'zh-TW' ? 'zh-TW' : nativeDisplayCopy('zh-CN', 'en')}"><head><meta charset="utf-8"><title>${nativeDisplayCopy("使用 Cue 登录", "Sign in to Cue")}</title>
 <style>html,body{margin:0;height:100%;background:#18181b;color:#e4e4e7;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
 body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
 .s{width:28px;height:28px;border-radius:50%;border:3px solid #3f3f46;border-top-color:#e4e4e7;animation:r .8s linear infinite}

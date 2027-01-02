@@ -1,3 +1,4 @@
+import { ZH_TW } from '@shared/i18n.zh-TW'
 import { describe, expect, it } from 'vitest'
 import { CA } from '@shared/i18n.ca'
 import { ES } from '@shared/i18n.es'
@@ -15,8 +16,9 @@ import { SCOPED_EN, translate, type TFn } from './i18n'
 import { ZH } from './i18n.zh'
 import type { Locale } from '@/store/prefsStore'
 
-const LOCALES: readonly Locale[] = ['en', 'zh', 'ja', 'ko', 'es', 'ca']
+const LOCALES: readonly Locale[] = ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es', 'ca']
 const DICTIONARIES: Record<Exclude<Locale, 'en'>, Record<string, string>> = {
+  'zh-TW': ZH_TW,
   zh: ZH,
   ja: JA,
   ko: KO,
@@ -42,7 +44,7 @@ function hasLoneSurrogate(text: string): boolean {
 
 const tFor = (locale: Locale): TFn => (text, vars) => translate(locale, text, vars)
 
-describe('connectivity copy 6-locale parity', () => {
+describe('connectivity copy 7-locale parity', () => {
   it('covers every failure reason in the closed enum', () => {
     expect(Object.keys(CONNECTIVITY_REASON_KEYS).sort()).toEqual([...PLATFORM_CONNECTIVITY_REASONS].sort())
   })

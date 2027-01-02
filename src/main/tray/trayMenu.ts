@@ -2,6 +2,7 @@ import type { MenuItemConstructorOptions } from 'electron'
 import { JA } from '@shared/i18n.ja'
 import { ES } from '@shared/i18n.es'
 import { KO } from '@shared/i18n.ko'
+import { ZH_TW } from '@shared/i18n.zh-TW'
 import { CA } from '@shared/i18n.ca'
 import type { DisplayLocale } from '@shared/displayLocale'
 import { clampTrayDecisionCount, type TrayServiceStates } from '@shared/tray'
@@ -28,7 +29,7 @@ export type TrayCopyFn = (zh: string, en: string, values?: unknown[]) => string
 /** Pure locale-bound translator matching `nativeDisplayCopy` lookup order (for tests and previews). */
 export function createTrayCopyTranslator(locale: DisplayLocale): TrayCopyFn {
   const table: Record<string, string> | null =
-    locale === 'ja' ? JA : locale === 'es' ? ES : locale === 'ko' ? KO : locale === 'ca' ? CA : null
+    locale === 'zh-TW' ? ZH_TW : locale === 'ja' ? JA : locale === 'es' ? ES : locale === 'ko' ? KO : locale === 'ca' ? CA : null
   return (zh, en, values) => {
     const text = locale === 'zh' ? zh : table ? (table[en] ?? en) : en
     return values

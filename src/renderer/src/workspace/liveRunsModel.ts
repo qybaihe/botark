@@ -573,7 +573,7 @@ export function formatRunElapsed(
   const prefix = approximate ? '~' : ''
   const seconds = Math.floor(elapsed / 1000)
   if (seconds < 60) {
-    return locale === 'zh'
+    return locale === 'zh' || locale === 'zh-TW'
       ? `${prefix}${seconds} 秒`
       : locale === 'ja'
         ? `${prefix}${seconds}秒`
@@ -585,8 +585,8 @@ export function formatRunElapsed(
   }
   const minutes = Math.floor(seconds / 60)
   if (minutes < 60) {
-    return locale === 'zh'
-      ? `${prefix}${minutes} 分钟`
+    return locale === 'zh' || locale === 'zh-TW'
+      ? `${prefix}${minutes} ${locale === 'zh-TW' ? '分鐘' : '分钟'}`
       : locale === 'ja'
         ? `${prefix}${minutes}分`
         : locale === 'es' || locale === 'ca'
@@ -597,7 +597,10 @@ export function formatRunElapsed(
   }
   const hours = Math.floor(minutes / 60)
   const rest = minutes % 60
-  if (locale === 'zh') return rest ? `${prefix}${hours} 小时 ${rest} 分` : `${prefix}${hours} 小时`
+  if (locale === 'zh' || locale === 'zh-TW') {
+    const unit = locale === 'zh-TW' ? '小時' : '小时'
+    return rest ? `${prefix}${hours} ${unit} ${rest} 分` : `${prefix}${hours} ${unit}`
+  }
   if (locale === 'ja') return rest ? `${prefix}${hours}時間${rest}分` : `${prefix}${hours}時間`
   if (locale === 'es' || locale === 'ca') return rest ? `${prefix}${hours} h ${rest} min` : `${prefix}${hours} h`
   if (locale === 'ko') return rest ? `${prefix}${hours}시간 ${rest}분` : `${prefix}${hours}시간`

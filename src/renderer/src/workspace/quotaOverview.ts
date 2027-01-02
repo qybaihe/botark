@@ -496,7 +496,7 @@ export function formatQuotaResetLabel(
   if (Number.isNaN(date.getTime())) return undefined
   const sameDay = date.toDateString() === new Date(now).toDateString()
   const localeTag =
-    locale === 'zh' ? 'zh-CN' : locale === 'ja' ? 'ja-JP' : locale === 'es' ? 'es-ES' : locale === 'ko' ? 'ko-KR' : locale === 'ca' ? 'ca' : 'en-US'
+    locale === 'zh' ? 'zh-CN' : locale === 'ja' ? 'ja-JP' : locale === 'es' ? 'es-ES' : locale === 'ko' ? 'ko-KR' : locale === 'ca' || locale === 'zh-TW' ? locale : 'en-US'
   const time = date.toLocaleString(
     localeTag,
     sameDay ? { hour: '2-digit', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }

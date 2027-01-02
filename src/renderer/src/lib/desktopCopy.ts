@@ -5,6 +5,7 @@ import { translate } from './i18n'
 import { JA } from '@shared/i18n.ja'
 import { ES } from '@shared/i18n.es'
 import { KO } from '@shared/i18n.ko'
+import { ZH_TW } from '@shared/i18n.zh-TW'
 import { CA } from '@shared/i18n.ca'
 
 function fillSlots(text: string, values?: readonly unknown[]): string {
@@ -14,6 +15,7 @@ function fillSlots(text: string, values?: readonly unknown[]): string {
 }
 
 function englishDictionary(locale: Locale, en: string): string | undefined {
+  if (locale === 'zh-TW') return ZH_TW[en]
   if (locale === 'ja') return JA[en]
   if (locale === 'es') return ES[en]
   if (locale === 'ko') return KO[en]

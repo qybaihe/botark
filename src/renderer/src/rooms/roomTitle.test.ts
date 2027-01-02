@@ -391,6 +391,7 @@ describe('coordinator room title localization', () => {
     expect(stored().title).toBe('Muse · 管理员调度')
     const expected: Array<[Locale, string]> = [
       ['en', 'Muse · Admin-managed'],
+      ['zh-TW', 'Muse · 由管理員管理'],
       ['ja', 'Muse · 管理者管理'],
       ['ko', 'Muse · 관리자 관리'],
       ['es', 'Muse · Gestionado por el administrador'],
