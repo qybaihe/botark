@@ -74,6 +74,44 @@ describe('Dot target ownership and credentials', () => {
     rmSync(electronState.dir, { recursive: true, force: true })
   })
 
+  it.each([
+    { label: 'successful retry', first: 403, retry: 200 },
+    { label: 'failed retry', first: 403, retry: 500 },
+    { label: 'missing refreshed URL', first: 404 },
+    { label: 'non-retriable failure', first: 500 }
+  ])('releases unsuccessful download response streams: $label', async (fixture) => {
+    const firstCancel = vi.fn()
+    const retryCancel = vi.fn()
+    const failure = (status: number, cancel: () => void) => new Response(
+      new ReadableStream({ cancel }), { status }
+    )
+    transport.mockResolvedValueOnce(failure(fixture.first, firstCancel))
+    let releasedBeforeLookup = false
+    if (fixture.first !== 500) {
+      transport.mockImplementationOnce(async () => {
+        releasedBeforeLookup = firstCancel.mock.calls.length === 1
+        return Response.json(fixture.retry ? { download_url: 'https://files.example.test/fresh' } : {})
+      })
+      if (fixture.retry) {
+        transport.mockResolvedValueOnce(fixture.retry === 200
+          ? new Response('correct file')
+          : failure(fixture.retry, retryCancel))
+      } else {
+        transport.mockResolvedValueOnce(Response.json({ items: [] }))
+      }
+    }
+
+    const result = dot.downloadDotFile(id, { url: 'https://files.example.test/expired', fileId: 'file-1', name: 'a.txt' })
+    if (fixture.retry === 200) {
+      await expect(result).resolves.toMatchObject({ text: 'correct file' })
+    } else {
+      await expect(result).rejects.toThrow(`(${fixture.retry ?? fixture.first})`)
+    }
+    expect(firstCancel).toHaveBeenCalledTimes(1)
+    if (fixture.first !== 500) expect(releasedBeforeLookup).toBe(true)
+    expect(retryCancel).toHaveBeenCalledTimes(fixture.retry === 500 ? 1 : 0)
+  })
+
   it('strips credentials from cross-origin file redirects and prefers the current proxy', async () => {
     accountProxy.mockResolvedValue('http://current-proxy.invalid:8080')
     transport.mockResolvedValueOnce(new Response(null, {
