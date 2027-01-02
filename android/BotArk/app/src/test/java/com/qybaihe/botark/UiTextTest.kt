@@ -10,6 +10,7 @@ class UiTextTest {
     private fun ja(zh: String): String = UiText.tr(zh, isJapanese = true)
     private fun ko(zh: String): String = UiText.tr(zh, AppLanguage.KO)
     private fun en(zh: String): String = UiText.tr(zh, AppLanguage.EN)
+    private fun tw(zh: String): String = UiText.tr(zh, AppLanguage.ZH_TW)
 
     @Test
     fun roomMemberCountRulesPreferSpecificPatternsOverGenericFallback() {
@@ -141,12 +142,147 @@ class UiTextTest {
         assertEquals(AppLanguage.JA, detectAppLanguage(java.util.Locale.forLanguageTag("ja-JP")))
         assertEquals(AppLanguage.KO, detectAppLanguage(java.util.Locale.KOREA))
         assertEquals(AppLanguage.KO, detectAppLanguage(java.util.Locale.forLanguageTag("ko-KR")))
-        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.SIMPLIFIED_CHINESE))
-        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-CN")))
-        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-TW")))
         assertEquals(AppLanguage.EN, detectAppLanguage(java.util.Locale.US))
         assertEquals(AppLanguage.EN, detectAppLanguage(java.util.Locale.forLanguageTag("en-GB")))
         assertEquals(AppLanguage.EN, detectAppLanguage(java.util.Locale.FRANCE))
+        assertEquals(AppLanguage.EN, detectAppLanguage(java.util.Locale.forLanguageTag("de-DE")))
+    }
+
+    @Test
+    fun detectAppLanguageResolvesTraditionalChineseByScriptThenRegion() {
+        // Explicit Hant script wins even with no region or a non-TW/HK/MO region.
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant-TW")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant-HK")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant-MO")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hant-US")))
+        // TW/HK/MO without a script subtag (Android reports empty getScript()).
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.TRADITIONAL_CHINESE))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-TW")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-HK")))
+        assertEquals(AppLanguage.ZH_TW, detectAppLanguage(java.util.Locale.forLanguageTag("zh-MO")))
+        // Explicit Hans script beats a Traditional-script region.
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hans")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hans-CN")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hans-TW")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-Hans-HK")))
+        // Other Chinese regions and bare zh stay Simplified.
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.SIMPLIFIED_CHINESE))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-CN")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-SG")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-MY")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh-US")))
+        assertEquals(AppLanguage.ZH, detectAppLanguage(java.util.Locale.forLanguageTag("zh")))
+    }
+
+    @Test
+    fun taiwanLocaleUsesTraditionalCopy() {
+        val language = detectAppLanguage(java.util.Locale.forLanguageTag("zh-TW"))
+        assertEquals("個人 AI Agent", UiText.tr("个人智能体", language))
+        assertEquals("協調員", tw("管理员"))
+        assertEquals("協調員調度", tw("管理员调度"))
+        assertEquals("離線檔案", tw("离线文件"))
+        assertEquals("最近訊息數", tw("最近消息窗口"))
+        assertEquals("3 項待核准", UiText.tr("3 审批", language))
+        assertEquals(
+            "不支援的同步封裝檔格式：botark-sync-v2",
+            UiText.tr("不支持的同步包格式：botark-sync-v2", language)
+        )
+    }
+
+    @Test
+    fun traditionalChineseDynamicRulesPreserveMultipleCapturesAndEscapedPeriods() {
+        assertEquals("第 2/5 輪 · 3 位成員", tw("第 2/5 轮 · 3 位成员"))
+        assertEquals("傳送訊息給 Orca...", tw("给 Orca 发消息..."))
+        assertEquals(
+            "@Orca：已送達，但沒有回覆（連線逾時），待回覆：@Qwen",
+            tw("@Orca：已送达，但没有回复（連線逾時），待回复：@Qwen")
+        )
+    }
+
+    @Test
+    fun traditionalChinesePolishedCopyUsesConsistentTaiwanWording() {
+        // RoomsScreen.kt:780 — empty-room subtitle in coordinator mode
+        assertEquals(
+            "傳送任務目標，開始多個 AI Agent 的協作。",
+            tw("发送任务目标，开始多智能体协作。")
+        )
+        // RoomsScreen.kt:1001 — member strip header
+        assertEquals("成員（點按以 @ 提及）", tw("成员（点击 @ 提及）"))
+        // RoomsScreen.kt:222 / :312 / :1623 — matches 创建协作群 (:1045)
+        assertEquals("建立協作群組", tw("新建协作群"))
+        assertEquals(tw("创建协作群"), tw("新建协作群"))
+        // RoomsScreen.kt:1682 — empty eligible-member notice
+        assertEquals(
+            "目前沒有可用成員，請先在電腦端 BotArk 連線至至少兩個 AI Agent（Today Bot 尚不支援協作群組聊天）。",
+            tw("暂无可用成员，请先在电脑端 BotArk 连接至少两个智能体（Today Bot 暂不支持协作群聊）。")
+        )
+        // SyncSettingsScreen.kt:438 / :485 / :490 — wipe local sync cache & keys flow
+        assertEquals("清除本機快取與金鑰", tw("清空本机缓存与密钥"))
+        assertEquals("要清除本機的同步快取與金鑰嗎？", tw("清空本机同步缓存与密钥？"))
+        assertEquals("清除", tw("清空"))
+        // BotListScreen.kt:480 — standalone mode footer
+        assertEquals("獨立直接連線 · 隔離工作階段 · 零伺服器", tw("独立直连 · 隔离会话 · 零服务器"))
+        // StandaloneWebScreen.kt:321 — WebView main-frame load failure fallback
+        assertEquals("網路連線異常，請檢查網路或代理伺服器設定", tw("网络连接异常，请检查网络或代理设置"))
+        // ChatScreen.kt:1050 / :1055 — oversize video attachment error
+        assertEquals("影片超過 8MB 上限，請修剪後再傳送", tw("视频超过 8MB 限制，请裁剪后再发"))
+        // BotArkViewModel.kt:868 / :874 and LiveRunsSection.kt:153 — Live Runs stop flow
+        assertEquals("這次執行已結束", tw("该运行已结束"))
+        assertEquals("要停止這次執行嗎？", tw("停止此运行？"))
+    }
+
+    @Test
+    fun traditionalChineseSecretFileAndPermanentAuthorizationCopyArePrecise() {
+        assertEquals(
+            "將儲存至私人暫存檔案，並於 24 小時後自動刪除。DS Bot 只能取得檔案路徑。",
+            tw("保存到 24 小时后自动删除的私有临时文件。DS Bot 只能拿到文件路径。")
+        )
+        assertEquals("一律允許", tw("始终"))
+        assertEquals("一律允許", tw("始终允许"))
+    }
+
+    @Test
+    fun traditionalChineseApprovalLabelsUseContextAppropriateNounsAndVerbs() {
+        // Approval tab/header and the generic approve option; permission buttons use 允許.
+        assertEquals("核准", tw("审批"))
+        assertEquals("核准", tw("批准"))
+        assertEquals("允許", tw("允许"))
+        assertEquals("一律允許", tw("始终"))
+    }
+
+    @Test
+    fun traditionalChineseTaiwanTermsUseNaturalWording() {
+        assertEquals(
+            "附件在重新啟動後已不在記憶體中，請重新加入附件後再傳送",
+            tw("附件在重启后已不在内存中，请重新添加后再发送")
+        )
+        assertEquals("請先連線至該 Bot，再加入群組聊天", tw("请先连接该 Bot 再加入群聊"))
+        assertEquals("正在協調…", tw("正在协调…"))
+    }
+
+    @Test
+    fun traditionalChineseRulesReferenceEveryCaptureGroup() {
+        for ((pattern, replacement) in UiText.traditionalChineseRules) {
+            val groupCount = pattern.toPattern().matcher("").groupCount()
+            val expected = if (groupCount == 0) emptySet() else (1..groupCount).toSet()
+            val actual = replacement.indices
+                .filter { index -> replacement[index] == '$' && index + 1 < replacement.length && replacement[index + 1].isDigit() }
+                .map { index -> replacement[index + 1].digitToInt() }
+                .toSet()
+            assertEquals("Capture references drifted for ${pattern.pattern}", expected, actual)
+        }
+    }
+
+    // The caller still runs content through tr(); strings matching existing keys or rules may translate.
+    @Test
+    fun unmatchedTraditionalChineseTextFallsBackAndExistingLocalesRemainCompatible() {
+        val userText = "這是使用者輸入：个人智能体"
+        assertEquals(userText, tw(userText))
+        assertEquals("个人智能体", UiText.tr("个人智能体", AppLanguage.ZH))
+        assertEquals("Personal Agents", en("个人智能体"))
+        assertEquals("パーソナルエージェント", ja("个人智能体"))
+        assertEquals("개인 에이전트", ko("个人智能体"))
     }
 
     @Test
@@ -163,18 +299,23 @@ class UiTextTest {
     }
 
     @Test
-    fun englishJapaneseAndKoreanShareIdenticalPlainKeysAndRegexRules() {
+    fun allLocalesShareIdenticalPlainKeysAndRegexRules() {
         val enKeys = UiText.englishPlain.keys
         val jaKeys = UiText.plain.keys
         val koKeys = UiText.koreanPlain.keys
+        val twKeys = UiText.traditionalChinesePlain.keys
         assertEquals("JA plain keys drifted from EN", enKeys, jaKeys)
         assertEquals("KO plain keys drifted from EN", enKeys, koKeys)
+        assertEquals("ZH_TW plain keys drifted from EN", enKeys, twKeys)
+        assertTrue(UiText.traditionalChinesePlain.values.all { it.isNotBlank() })
 
         val enPatterns = UiText.englishRules.map { it.first.pattern }
         val jaPatterns = UiText.rules.map { it.first.pattern }
         val koPatterns = UiText.koreanRules.map { it.first.pattern }
+        val twPatterns = UiText.traditionalChineseRules.map { it.first.pattern }
         assertEquals("JA regex rules drifted from EN", enPatterns, jaPatterns)
         assertEquals("KO regex rules drifted from EN", enPatterns, koPatterns)
+        assertEquals("ZH_TW regex rules drifted from EN", enPatterns, twPatterns)
     }
 
     @Test

@@ -38,7 +38,7 @@ Native **Jetpack Compose + Material 3 (Kotlin · Android 8.0+ / API 26+)** compa
    - **Transcript export & Copy as Markdown**: overflow menu in bot chats and rooms exports Markdown or JSON (`GET /api/mobile/v1/{bots|rooms}/:id/export?format=md|json`), writes it to `cacheDir/exports/` and shares via `FileProvider` + `Intent.ACTION_SEND`, or copies Markdown to the clipboard with a localized snackbar (noting when the desktop truncated the transcript).
    - **Prompt templates in the composer**: caches the desktop template library (`GET /api/mobile/v1/prompt-templates`) on connect; typing `/` in a chat or room composer opens an IME-composition-safe filtered popup (trigger/title/description/body, regex-metacharacter and CJK safe). Templates with `{{variables}}` open a fill dialog before inserting into the draft (never auto-sent), with `{{cursor}}` caret placement and `{{clipboard}}` / `{{date}}` / `{{bot}}` context expansion.
    - **Local notifications**: posts notifications for new pending decisions, approvals, and incoming bot/room messages while the app is backgrounded or another screen is open (deduped by id, with tap-to-open navigation; asks for `POST_NOTIFICATIONS` on Android 13+).
-   - **Localization**: follows the device locale — English (default), 简体中文, 日本語, and 한국어.
+   - **Localization**: follows the device locale — English (default), 简体中文, 繁體中文（台灣）, 日本語, and 한국어.
 
 2. **Channel 2 — Encrypted Offline Sync Bundle (`.botark-sync`) & Hermes Direct Mode**
    - Import **AES-256-GCM** encrypted `.botark-sync` files transferred over USB, Quick Share, or messaging apps without needing the same Wi-Fi.

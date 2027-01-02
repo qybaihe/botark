@@ -286,7 +286,7 @@ Run BotArk on **iPhone & Android** — either **standalone right out of the box*
 - **Collaboration Rooms on the Go**: Create desktop rooms (2–6 bots, auto/manual, 1–24 turns), view text attachments, follow branched rooms (**Branched from …** banner, jump to parent, **Send conclusion to parent**), and inspect read-only **Room Memory** & **Prompt Budget**.
 - **Transcript Export & `/` Prompt Templates**: Share any chat or room as **Markdown** or **JSON**, **Copy as Markdown**, and type `/` in chat or room composers for IME-safe prompt templates with `{{variable}}` fill sheets.
 - **Offline Encrypted Bundle (`.botark-sync`) & Hermes Direct**: Transfer workspaces offline via AirDrop / Quick Share, or hand off encrypted Hermes credentials into iOS Keychain / Android Keystore so mobile chat keeps working while your computer sleeps.
-- **Native Polish**: Android adds local notifications with tap-to-open, instant reconnect on app resume, and **EN / 简体中文 / 日本語 / 한국어**; iOS ships **EN / 简体中文 / 한국어 / 日本語**.
+- **Native Polish**: Android adds local notifications with tap-to-open, instant reconnect on app resume, and **EN / 简体中文 / 繁體中文（台灣） / 日本語 / 한국어**; iOS ships **EN / 简体中文 / 한국어 / 日本語**.
 
 👉 **iOS (SwiftUI)**: build & run via [**`ios/BotArk/README.md`**](ios/BotArk/README.md) · **Android (Jetpack Compose)**: build from source via [**`android/BotArk/README.md`**](android/BotArk/README.md) (signed APK releases will return once release signing secrets are configured)
 
