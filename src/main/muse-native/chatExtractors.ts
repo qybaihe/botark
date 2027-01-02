@@ -1092,6 +1092,11 @@ function isAudioVideoHint(path: string, mime?: string): boolean {
   return /^data:(?:video|audio)\//i.test(path) || AUDIO_VIDEO_EXT_RE.test(path)
 }
 
+/** Equality key for matching a selected path back to the nested ref that supplied it (never alters the stored path). */
+function refPathKey(path: string): string {
+  return path.trim().replace(/^\/+/, '')
+}
+
 function normalizeMediaPath(raw: string): string {
   const s = raw.trim()
   if (!s) return ''
@@ -1247,13 +1252,32 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
     const fileRefPath = fileRefObj
       ? museString(fileRefObj['path'] || fileRefObj['file_path'] || fileRefObj['url'])
       : ''
+    const artifactPath = museString(artifactObj?.['path'] || artifactObj?.['file_path'] || artifactObj?.['download_url'] || artifactObj?.['url'])
     const directPath =
       field('path', 'file_path', 'filePath', 'image_path', 'imagePath', 'output_path', 'outputPath', 'artifact_path') ||
       fileRefPath ||
       field('image_url', 'imageUrl', 'download_url', 'downloadUrl', 'signed_url', 'signedUrl', 'url', 'uri', 'src') ||
-      museString(artifactObj?.['path'] || artifactObj?.['file_path'] || artifactObj?.['download_url'] || artifactObj?.['url']) ||
+      artifactPath ||
       sourcePath ||
       extractInlineImageUri(c, mime)
+    // If a nested reference supplied the selected path, use its file metadata too.
+    // Do not borrow metadata from another path in the same envelope.
+    const directKey = refPathKey(directPath)
+    const matchingRef = directKey && directKey === refPathKey(fileRefPath) ? fileRefObj
+      : directKey && directKey === refPathKey(artifactPath) ? artifactObj
+      : undefined
+    const refName =
+      trimStr(matchingRef?.['filename']) ||
+      trimStr(matchingRef?.['file_name']) ||
+      trimStr(matchingRef?.['name'])
+    const refMime =
+      trimStr(matchingRef?.['mime_type']) ||
+      trimStr(matchingRef?.['mimeType']) ||
+      trimStr(matchingRef?.['media_type']) ||
+      trimStr(matchingRef?.['content_type']) ||
+      trimStr(matchingRef?.['mime'])
+    const mediaName = name || refName || undefined
+    const mediaMime = sourceMime || refMime || undefined
 
     if (
       typ === 'image' ||
@@ -1265,14 +1289,14 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
       const nestedImgUrl = asObj(c['image_url'])
       const nestedUrl = nestedImgUrl ? museString(nestedImgUrl['url']) : ''
       const p = directPath || nestedUrl
-      if (p) push('image', p, { imageId, mimeType: sourceMime, name })
+      if (p) push('image', p, { imageId, mimeType: mediaMime, name: mediaName })
     } else if (
       fileArtifactType ||
       ((typ === 'document' || typ === 'text_document') && !inlineDocText)
     ) {
       const effMime =
-        sourceMime || (typ === 'audio' ? 'audio/*' : typ === 'video' ? 'video/*' : undefined)
-      const fallbackName = name || museString(c['filename']) || artifactId
+        mediaMime || (typ === 'audio' ? 'audio/*' : typ === 'video' ? 'video/*' : undefined)
+      const fallbackName = mediaName || museString(c['filename']) || artifactId
       // Muse video/audio widgets list their real files under data.videos[] / data.audios[]
       // (each with a sandbox://workspace/... path). Those entries are pushed when we recurse
       // below, so skip the title-only placeholder that would otherwise shadow them.
@@ -1298,9 +1322,9 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
         const isImg = Boolean(directPath && isImageHint(directPath, effMime, typ))
         push(isImg ? 'image' : 'file', p, { name: fallbackName, mimeType: effMime, imageId: imageId || artifactId })
       }
-    } else if (directPath && (isImageHint(directPath, sourceMime, typ) || museString(c['file_type']) === 'image')) {
+    } else if (directPath && (isImageHint(directPath, mediaMime, typ) || museString(c['file_type']) === 'image')) {
       // Untyped attachment/image object carrying an image path/URL (e.g. inside images[] or attachments[])
-      push('image', directPath, { imageId, mimeType: sourceMime, name })
+      push('image', directPath, { imageId, mimeType: mediaMime, name: mediaName })
     }
 
     // Parse JSON-encoded tool_result content strings (e.g. {"path":"workspace/out.png"})
