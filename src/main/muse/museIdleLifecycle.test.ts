@@ -215,6 +215,41 @@ describe('MuseSessionManager connect-on-demand lifecycle', () => {
     expect(manager.getStatus('acc')).toMatchObject({ ready: false, phase: 'idle' })
   })
 
+  it('keeps a shared native client alive for all overlapping external operations', async () => {
+    const gw = fakeGateway(true)
+    installFakeNative(gw)
+    await manager.ensure('bot', 'acc', { show: true })
+    const session = internals.sessions.get('acc')!
+    session.lastUseAt = 1
+    const first = manager.acquireNativeClient('acc')
+    const second = manager.acquireNativeClient('acc')
+    expect(first.gateway).toBe(second.gateway)
+    expect(session.lastUseAt).toBeGreaterThan(1)
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(2)
+
+    session.lastUseAt = undefined
+    await manager.refreshSession('acc')
+    expect(gw.close).not.toHaveBeenCalled()
+
+    first.release()
+    first.release()
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(1)
+    await manager.refreshSession('acc')
+    expect(gw.close).not.toHaveBeenCalled()
+
+    second.release()
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(0)
+    await manager.refreshSession('acc')
+    expect(gw.close).toHaveBeenCalledTimes(1)
+    expect(manager.getStatus('acc')).toMatchObject({ ready: false, phase: 'idle' })
+  })
+
+  it('releases the shared native client lease if acquisition fails', () => {
+    internals.native.get.mockImplementation(() => { throw new Error('setup failed') })
+    expect(() => manager.acquireNativeClient('acc')).toThrow('setup failed')
+    expect(internals.generations.get('acc')?.gatewayOps).toBe(0)
+  })
+
   it('B2: touches the session and blocks idle disconnect while listSchedules (rpcNative) is in flight', async () => {
     const gw = fakeGateway(true)
     installFakeNative(gw)

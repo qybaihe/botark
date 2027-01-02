@@ -84,10 +84,11 @@ export function attachMuseSessionManager(window: BrowserWindow, views: WebConten
 
 /**
  * Shared native Muse client for main-process-only delegation (Dispatch MCP, #376).
+ * The caller must release its lease when the operation settles.
  * Returns `undefined` when no desktop window owns a Muse session manager (fail closed).
  */
-export function getSharedMuseNativeClient(accountId: string): MuseNativeClient | undefined {
-  for (const manager of managers.values()) return manager.nativeClient(accountId)
+export function acquireSharedMuseNativeClient(accountId: string): (MuseNativeClient & { release: () => void }) | undefined {
+  for (const manager of managers.values()) return manager.acquireNativeClient(accountId)
   return undefined
 }
 

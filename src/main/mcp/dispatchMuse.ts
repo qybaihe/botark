@@ -115,6 +115,8 @@ export interface DispatchMuseClient {
   nodeId: string
   gateway: MuseNativeGateway
   chat: MuseChatChannel
+  /** Release the shared gateway lease after the operation settles, when supplied. */
+  release?: () => void
 }
 
 export interface DispatchMuseStreamInput {
@@ -169,7 +171,7 @@ async function defaultIsSignedIn(accountId: string): Promise<boolean> {
 }
 
 async function defaultGetClient(accountId: string): Promise<DispatchMuseClient | undefined> {
-  return (await import('../muse/museIpc')).getSharedMuseNativeClient(accountId)
+  return (await import('../muse/museIpc')).acquireSharedMuseNativeClient(accountId)
 }
 
 /**
@@ -260,12 +262,13 @@ async function defaultStreamTask(
   }
 }
 
-/** Fail-closed proxy + sign-in + shared client connect shared by every Muse Dispatch entry point. */
-async function connectMuseClient(
+/** Fail-closed proxy + sign-in + leased shared client for every Muse Dispatch entry point. */
+async function withConnectedMuseClient<T>(
   accountId: string,
   signal: AbortSignal,
-  deps: DispatchMuseDeps
-): Promise<DispatchMuseClient> {
+  deps: DispatchMuseDeps,
+  run: (client: DispatchMuseClient) => Promise<T>
+): Promise<T> {
   const prepareProxy = deps.prepareProxy ?? defaultPrepareProxy
   const isSignedIn = deps.isSignedIn ?? defaultIsSignedIn
   const getClient = deps.getClient ?? defaultGetClient
@@ -286,11 +289,15 @@ async function connectMuseClient(
     throw new Error('Meta Muse is unavailable because no BotArk desktop window is running.')
   }
   try {
-    await abortable(signal, () => client.gateway.connect())
-  } catch (error) {
-    throw toExternalProxyError(error, signal)
+    try {
+      await abortable(signal, () => client.gateway.connect())
+    } catch (error) {
+      throw toExternalProxyError(error, signal)
+    }
+    return await run(client)
+  } finally {
+    client.release?.()
   }
-  return client
 }
 
 async function streamDelegatedTurn(
@@ -346,16 +353,16 @@ export async function runDelegatedMuseTask(
 ): Promise<string> {
   signal.throwIfAborted()
   const startSession = deps.startSession ?? defaultStartSession
-  const client = await connectMuseClient(accountId, signal, deps)
+  return withConnectedMuseClient(accountId, signal, deps, async (client) => {
+    const sessionId = await startSession(client, signal)
+    signal.throwIfAborted()
+    // Fail closed: never fall back to an implicit or previously active Muse session.
+    if (!sessionId || !sessionId.trim()) {
+      throw new Error('Meta Muse did not allocate a fresh session for the delegated task.')
+    }
 
-  const sessionId = await startSession(client, signal)
-  signal.throwIfAborted()
-  // Fail closed: never fall back to an implicit or previously active Muse session.
-  if (!sessionId || !sessionId.trim()) {
-    throw new Error('Meta Muse did not allocate a fresh session for the delegated task.')
-  }
-
-  return streamDelegatedTurn(client, sessionId.trim(), task, signal, deps, { mapMissingSession: false })
+    return streamDelegatedTurn(client, sessionId.trim(), task, signal, deps, { mapMissingSession: false })
+  })
 }
 
 /**
@@ -395,12 +402,13 @@ export async function runDelegatedMuseSessionTask(
       }
     }
     await assertIdle()
-    const client = await connectMuseClient(accountId, signal, deps)
-    // Re-check immediately before dispatching `chat.stream` to close the connect-time window.
-    return await streamDelegatedTurn(client, targetSessionId, task, signal, deps, {
-      beforeSend: assertIdle,
-      mapMissingSession: true
-    })
+    return await withConnectedMuseClient(accountId, signal, deps, (client) =>
+      // Re-check immediately before dispatching `chat.stream` to close the connect-time window.
+      streamDelegatedTurn(client, targetSessionId, task, signal, deps, {
+        beforeSend: assertIdle,
+        mapMissingSession: true
+      })
+    )
   } finally {
     activeContinuedSessions.delete(lockKey)
   }
@@ -418,9 +426,10 @@ export async function listDispatchMuseSessions(
   signal: AbortSignal = new AbortController().signal
 ): Promise<DispatchMuseSessionSnapshot[]> {
   signal.throwIfAborted()
-  const client = await connectMuseClient(accountId, signal, deps)
-  const raw = await abortable(signal, () =>
-    client.gateway.request('sessions.list', {}, MUSE_SESSIONS_LIST_TIMEOUT_MS, signal)
+  const raw = await withConnectedMuseClient(accountId, signal, deps, (client) =>
+    abortable(signal, () =>
+      client.gateway.request('sessions.list', {}, MUSE_SESSIONS_LIST_TIMEOUT_MS, signal)
+    )
   )
   const sessions = sessionsFromListResult(unwrapMuseResult(raw))
   const seen = new Set<string>()
