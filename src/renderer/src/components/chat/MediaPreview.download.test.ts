@@ -1,6 +1,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MIME_EXTENSIONS } from '@shared/mimeExtensions'
 import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { usePrefsStore } from '@/store/prefsStore'
 import type { BotAccount } from '@/types'
@@ -408,6 +409,35 @@ describe('MediaPreview download guards, filename sanitization & data URL handlin
     expect(ascii).toBe(`${'a'.repeat(200)}.pdf`)
   })
 
+  it('shares the canonical MIME map (including OOXML & aliases) and ignores prototype keys', () => {
+    for (const [mime, ext] of MIME_EXTENSIONS) {
+      expect(MediaPreviewModule.sanitizeMediaFilename('clip', mime)).toBe(`clip${ext}`)
+    }
+    expect(MediaPreviewModule.sanitizeMediaFilename('deck', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))
+      .toBe('deck.pptx')
+    expect(MediaPreviewModule.sanitizeMediaFilename('sheet', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))
+      .toBe('sheet.xlsx')
+    expect(MediaPreviewModule.sanitizeMediaFilename('voice', 'audio/opus')).toBe('voice.opus')
+    for (const key of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+      expect(MediaPreviewModule.sanitizeMediaFilename('clip', key)).toBe('clip')
+      expect(MediaPreviewModule.sanitizeMediaFilename('clip', `${key}; charset=utf-8`)).toBe('clip')
+    }
+  })
+
+  it('hardens renderer download names against spaced device names, bidi spoofing, lone surrogates, and split graphemes', () => {
+    expect(MediaPreviewModule.sanitizeMediaFilename('CON .mp4', 'video/mp4')).toBe('_CON .mp4')
+    expect(MediaPreviewModule.sanitizeMediaFilename('video\u202Emoc.mp4', 'video/mp4')).toBe('videomoc.mp4')
+    expect(MediaPreviewModule.sanitizeMediaFilename('\ufeffa\ud800b\u2066c', 'text/plain')).toBe('abc.txt')
+    expect(MediaPreviewModule.sanitizeMediaFilename('clip.', 'video/mp4')).toBe('clip.mp4')
+
+    const family = '👨‍👩‍👧'
+    const out = MediaPreviewModule.sanitizeMediaFilename(family.repeat(40), 'image/png')
+    const stem = out.slice(0, -'.png'.length)
+    expect(Buffer.byteLength(out, 'utf8')).toBeLessThanOrEqual(255)
+    expect(stem).toBe(family.repeat(11))
+    expect(stem.endsWith('\u200d')).toBe(false)
+  })
+
   it('strips query strings and hashes from WorkspaceImage and WorkspaceAV path-fallback download names', async () => {
     const anchors: Array<{ href: string; download: string; click: ReturnType<typeof vi.fn> }> = []
     const origCreateElement = originalDocument.createElement.bind(originalDocument)
@@ -449,5 +479,30 @@ describe('MediaPreview download guards, filename sanitization & data URL handlin
     audioSave.dispatchEvent(new globalThis.Event('click'))
 
     expect(anchors.map((a) => a.download)).toEqual(['chart.png', 'voice.mp3'])
+  })
+
+  it('renders .opus and .aac attachments without an explicit MIME type as audio players', async () => {
+    bridge.muse = {
+      previewWorkspaceFile: vi.fn(async (_acc: string, path: string) => ({
+        path,
+        mimeType: path.endsWith('.opus') ? 'audio/opus' : 'audio/aac',
+        dataBase64: Buffer.from('audio-bytes').toString('base64'),
+        byteLength: 11
+      }))
+    }
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:audio-preview')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+    await act(async () => {
+      root.render(createElement(MediaPreview, {
+        accountId: 'acc_muse',
+        parts: [
+          { kind: 'file', path: 'workspace/audio/voice.opus', name: 'voice.opus' },
+          { kind: 'file', path: 'workspace/audio/clip.aac', name: 'clip.aac' }
+        ]
+      }))
+    })
+
+    expect(allNodes(container).filter((n) => n.nodeName === 'AUDIO')).toHaveLength(2)
   })
 })

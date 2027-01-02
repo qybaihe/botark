@@ -81,6 +81,98 @@ describe('Muse artifact reference & filename helpers (#166)', () => {
   })
 })
 
+describe('Muse artifact filename hardening (#391 review)', () => {
+  const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
+
+  it('bounds long CJK, emoji, and mixed titles by UTF-8 bytes while preserving the extension', () => {
+    const cjk = sanitizeDownloadFilename('文'.repeat(200), undefined, 'video/mp4')
+    expect(Buffer.byteLength(cjk, 'utf8')).toBeLessThanOrEqual(240)
+    expect(Array.from(cjk).length).toBeLessThanOrEqual(120)
+    expect(cjk).toBe(`${'文'.repeat(78)}.mp4`)
+
+    const emoji = sanitizeDownloadFilename(`${'😀'.repeat(200)}.mp4`)
+    expect(Buffer.byteLength(emoji, 'utf8')).toBe(240)
+    expect(emoji).toBe(`${'😀'.repeat(59)}.mp4`)
+    expect(emoji).not.toMatch(LONE_SURROGATE)
+
+    const mixed = sanitizeDownloadFilename(`${'季度报表📊Q4'.repeat(30)}.xlsx`)
+    expect(Buffer.byteLength(mixed, 'utf8')).toBeLessThanOrEqual(240)
+    expect(mixed.endsWith('.xlsx')).toBe(true)
+    expect(mixed).not.toMatch(LONE_SURROGATE)
+  })
+
+  it('keeps multi-code-point grapheme clusters intact when truncating', () => {
+    const family = '👨‍👩‍👧'
+    const out = sanitizeDownloadFilename(family.repeat(40), undefined, 'image/png')
+    const stem = out.slice(0, -'.png'.length)
+    expect(Buffer.byteLength(out, 'utf8')).toBeLessThanOrEqual(240)
+    expect(stem).toBe(family.repeat(13))
+    expect(stem.endsWith('\u200d')).toBe(false)
+  })
+
+  it('blocks Windows device names even when padded with spaces/dots or mixed case', () => {
+    expect(sanitizeDownloadFilename('CON .mp4', undefined, 'video/mp4')).toBe('_CON .mp4')
+    expect(sanitizeDownloadFilename('com1 .TXT')).toBe('_com1 .TXT')
+    expect(sanitizeDownloadFilename('  Lpt9  ', undefined, 'text/plain')).toBe('_Lpt9.txt')
+    expect(sanitizeDownloadFilename('aux.', undefined, 'application/pdf')).toBe('_aux.pdf')
+    expect(sanitizeDownloadFilename('console.mp4', undefined, 'video/mp4')).toBe('console.mp4')
+  })
+
+  it('strips trailing dots/spaces before appending a restored extension', () => {
+    expect(sanitizeDownloadFilename('clip.', undefined, 'video/mp4')).toBe('clip.mp4')
+    expect(sanitizeDownloadFilename('clip.  ', undefined, 'video/mp4')).toBe('clip.mp4')
+    expect(sanitizeDownloadFilename('clip.mp4', undefined, 'video/mp4')).toBe('clip.mp4')
+  })
+
+  it('strips bidi/format controls and lone surrogates from suggested save names', () => {
+    expect(sanitizeDownloadFilename('video\u202Emoc.mp4', undefined, 'video/mp4')).toBe('videomoc.mp4')
+    expect(sanitizeDownloadFilename('clip\u202Egpj', undefined, 'image/jpeg')).toBe('clipgpj.jpg')
+    expect(sanitizeDownloadFilename('\ufeff\u200b节点\u2066列表\u2069\u200e\u2060', undefined, 'text/plain')).toBe(
+      '节点列表.txt'
+    )
+    const surrogate = sanitizeDownloadFilename('a\ud800b\udc00😀', undefined, 'text/plain')
+    expect(surrogate).toBe('ab😀.txt')
+    expect(surrogate).not.toMatch(LONE_SURROGATE)
+  })
+
+  it('preserves ZWNJ in Persian/Malayalam titles, blocks joiner-disguised device names, and strips all Bidi_Control', () => {
+    expect(sanitizeDownloadFilename('می\u200cروم', undefined, 'video/mp4')).toBe('می\u200cروم.mp4')
+    expect(sanitizeDownloadFilename('അവന്\u200c.mp4')).toBe('അവന്\u200c.mp4')
+    expect(sanitizeDownloadFilename('CO\u200cN', undefined, 'text/plain')).toBe('_CO\u200cN.txt')
+    expect(sanitizeDownloadFilename('CO\u200dN', undefined, 'text/plain')).toBe('_CO\u200dN.txt')
+    const allBidi = '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069'
+    expect(sanitizeDownloadFilename(`a${allBidi}b`, undefined, 'text/plain')).not.toMatch(/\p{Bidi_Control}/u)
+  })
+
+  it.each(['__proto__', 'constructor', 'toString', 'hasOwnProperty'])(
+    'ignores Object.prototype key %s as a MIME type',
+    (mime) => {
+      expect(sanitizeDownloadFilename('clip', undefined, mime)).toBe('clip')
+      expect(sanitizeDownloadFilename('clip', undefined, `${mime}; charset=utf-8`)).toBe('clip')
+    }
+  )
+
+  it.each([
+    ['audio/x-wav', '.wav'],
+    ['audio/wave', '.wav'],
+    ['audio/vnd.wave', '.wav'],
+    ['audio/x-m4a', '.m4a'],
+    ['audio/mp3', '.mp3'],
+    ['audio/opus', '.opus'],
+    ['audio/aac', '.aac'],
+    ['audio/flac', '.flac'],
+    ['video/x-quicktime', '.mov'],
+    ['video/x-matroska', '.mkv'],
+    ['video/x-msvideo', '.avi'],
+    ['image/jpg', '.jpg'],
+    ['image/avif', '.avif'],
+    ['image/bmp', '.bmp'],
+    ['application/zip', '.zip']
+  ])('maps common MIME alias %s → %s', (mime, ext) => {
+    expect(sanitizeDownloadFilename('artifact', undefined, mime)).toBe(`artifact${ext}`)
+  })
+})
+
 describe('Muse artifact presentation extraction (#166)', () => {
   it('turns a pathless artifact presentation ("节点列表") into a downloadable file part instead of dropping it', () => {
     const payload = {
@@ -215,5 +307,94 @@ describe('resolveMuseArtifactFile (#166)', () => {
       .rejects.toThrow(MuseArtifactUnavailableError)
     await expect(resolveMuseArtifactFile({ artifactId: 'art_missing', name: '节点列表' }, deps))
       .rejects.toThrow('Muse 暂未提供产物「节点列表」的文件内容下载接口')
+  })
+
+  it('trims trailing dots before probing MIME-suffixed names instead of producing clip..mp4', async () => {
+    const probed: string[] = []
+    const requestBinary = vi.fn(async (_method, params) => {
+      const path = String(params['path'])
+      probed.push(path)
+      if (path !== 'workspace/clip.mp4') throw Object.assign(new Error('HTTP 404'), { status: 404 })
+      return { status: 200, contentType: 'video/mp4', body: Buffer.from('mp4'), truncated: false }
+    })
+    const file = await resolveMuseArtifactFile({ name: 'clip.', mimeType: 'video/mp4' }, makeDeps({ requestBinary }))
+    expect(file.path).toBe('workspace/clip.mp4')
+    expect(probed.slice(0, 4)).toEqual([
+      'workspace/clip.',
+      'workspace/outputs/clip.',
+      'workspace/generated/clip.',
+      'workspace/clip.mp4'
+    ])
+    expect(probed.some((p) => p.includes('..'))).toBe(false)
+  })
+
+  it('ignores prototype-key MIME types when probing name-only artifacts', async () => {
+    const probed: string[] = []
+    const requestBinary = vi.fn(async (_method, params) => {
+      probed.push(String(params['path']))
+      throw Object.assign(new Error('HTTP 404'), { status: 404 })
+    })
+    for (const mimeType of ['__proto__', 'constructor']) {
+      probed.length = 0
+      await expect(resolveMuseArtifactFile({ name: 'clip', mimeType }, makeDeps({ requestBinary })))
+        .rejects.toThrow(MuseArtifactUnavailableError)
+      expect(probed).toEqual([
+        'workspace/clip', 'workspace/outputs/clip', 'workspace/generated/clip',
+        'workspace/clip.txt', 'workspace/outputs/clip.txt', 'workspace/generated/clip.txt',
+        'workspace/clip.md', 'workspace/outputs/clip.md', 'workspace/generated/clip.md',
+        'workspace/clip.json', 'workspace/outputs/clip.json', 'workspace/generated/clip.json',
+        'workspace/clip.csv', 'workspace/outputs/clip.csv', 'workspace/generated/clip.csv'
+      ])
+    }
+  })
+
+  it('prefers the exact name, never double-appends an explicit suffix, and keeps CJK/emoji probes verbatim', async () => {
+    const exactProbed: string[] = []
+    const exact = makeDeps({
+      requestBinary: vi.fn(async (_m, params) => {
+        exactProbed.push(String(params['path']))
+        return { status: 200, contentType: 'video/mp4', body: Buffer.from('x'), truncated: false }
+      })
+    })
+    await resolveMuseArtifactFile({ name: 'clip', mimeType: 'video/mp4' }, exact)
+    expect(exactProbed).toEqual(['workspace/clip'])
+
+    const suffixedProbed: string[] = []
+    const suffixed = makeDeps({
+      requestBinary: vi.fn(async (_m, params) => {
+        suffixedProbed.push(String(params['path']))
+        throw Object.assign(new Error('HTTP 404'), { status: 404 })
+      })
+    })
+    await expect(resolveMuseArtifactFile({ name: 'clip.mp4', mimeType: 'video/mp4' }, suffixed))
+      .rejects.toThrow(MuseArtifactUnavailableError)
+    expect(suffixedProbed).toEqual(['workspace/clip.mp4', 'workspace/outputs/clip.mp4', 'workspace/generated/clip.mp4'])
+
+    const emojiProbed: string[] = []
+    const emoji = makeDeps({
+      requestBinary: vi.fn(async (_m, params) => {
+        emojiProbed.push(String(params['path']))
+        throw Object.assign(new Error('HTTP 404'), { status: 404 })
+      })
+    })
+    await expect(resolveMuseArtifactFile({ name: '😀节点列表' }, emoji)).rejects.toThrow(MuseArtifactUnavailableError)
+    expect(emojiProbed).toContain('workspace/😀节点列表')
+    expect(emojiProbed).toContain('workspace/😀节点列表.txt')
+  })
+
+  it('recovers OOXML MIME and extension for a .docx artifact served as application/octet-stream', async () => {
+    // Minimal ZIP local-file header (PK\x03\x04) followed by placeholder bytes.
+    const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00])
+    const deps = makeDeps({
+      requestBinary: vi.fn(async () => ({
+        status: 200,
+        contentType: 'application/octet-stream',
+        body: zipBytes,
+        truncated: false
+      }))
+    })
+    const file = await resolveMuseArtifactFile('workspace/outputs/季度报表.docx', deps)
+    expect(file.mimeType).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+    expect(sanitizeDownloadFilename('季度报表', file.path, file.mimeType)).toBe('季度报表.docx')
   })
 })

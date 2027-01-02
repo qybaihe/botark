@@ -8,6 +8,12 @@
  * `fs.library`, `fs.list`) and isolated partition `session.fetch`.
  */
 import {
+  MAX_DOWNLOAD_FILENAME_CODE_POINTS,
+  MAX_DOWNLOAD_FILENAME_UTF8_BYTES,
+  sanitizeFilenameForSave
+} from '@shared/downloadFilename'
+import { extensionForMime } from '@shared/mimeExtensions'
+import {
   downloadFsRawFile,
   fetchFsRawPreview,
   fetchHttpWorkspaceFile,
@@ -94,63 +100,19 @@ export function parseMuseArtifactRef(
   return { path, artifactId, name, mimeType: extra?.mimeType, sessionId: extra?.sessionId }
 }
 
-const MIME_EXTENSIONS: Record<string, string> = {
-  'text/plain': '.txt',
-  'text/markdown': '.md',
-  'text/csv': '.csv',
-  'text/html': '.html',
-  'application/json': '.json',
-  'application/pdf': '.pdf',
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/webp': '.webp',
-  'image/gif': '.gif',
-  'image/svg+xml': '.svg',
-  'video/mp4': '.mp4',
-  'video/quicktime': '.mov',
-  'video/webm': '.webm',
-  'audio/mpeg': '.mp3',
-  'audio/mp4': '.m4a',
-  'audio/wav': '.wav',
-  'audio/ogg': '.ogg',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx'
-}
-
-const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
-
 export function sanitizeDownloadFilename(
   name?: string,
   fallbackPath?: string,
   mimeType?: string
 ): string {
-  const rawName = name?.trim() || (fallbackPath ? basenameOf(fallbackPath) : '') || 'download'
-  const baseOnly = rawName.split(/[/\\]/).pop() || 'download'
-  let candidate = baseOnly
-    .replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, '_')
-    .replace(/\.\.+/g, '_')
-    .replace(/^[.\s]+|[.\s]+$/g, '')
-  if (!candidate) candidate = 'download'
-  if (WINDOWS_RESERVED.test(candidate)) candidate = `_${candidate}`
-
-  const dotIdx = candidate.lastIndexOf('.')
-  const hasExt = dotIdx > 0 && dotIdx < candidate.length - 1 && candidate.length - dotIdx <= 11
-  if (!hasExt) {
-    const mime = (mimeType || guessMime(candidate) || '').split(';', 1)[0]!.trim().toLowerCase()
-    const ext = MIME_EXTENSIONS[mime]
-    if (ext) candidate = `${candidate}${ext}`
-  }
-
-  const chars = Array.from(candidate)
-  if (chars.length <= 120) return candidate
-  const finalDot = candidate.lastIndexOf('.')
-  if (finalDot > 0 && candidate.length - finalDot <= 11) {
-    const extChars = Array.from(candidate.slice(finalDot))
-    const stemChars = Array.from(candidate.slice(0, finalDot)).slice(0, 120 - extChars.length)
-    return `${stemChars.join('')}${extChars.join('')}`
-  }
-  return chars.slice(0, 120).join('')
+  const rawName = name?.trim() || (fallbackPath ? basenameOf(fallbackPath) : '')
+  return sanitizeFilenameForSave(rawName, {
+    fallback: 'download',
+    mimeType,
+    fallbackMimeType: guessMime(rawName),
+    maxBytes: MAX_DOWNLOAD_FILENAME_UTF8_BYTES,
+    maxCodePoints: MAX_DOWNLOAD_FILENAME_CODE_POINTS
+  })
 }
 
 function isPrivateIpv4(host: string): boolean {
@@ -463,11 +425,15 @@ export async function resolveMuseArtifactFile(
     }
 
     if (!/[/\\\0]/.test(ref.name) && ref.name !== '.' && ref.name !== '..') {
-      const ext = ref.mimeType ? MIME_EXTENSIONS[ref.mimeType.split(';', 1)[0]!.trim().toLowerCase()] : undefined
+      const ext = extensionForMime(ref.mimeType)
+      // Trim trailing dots/spaces before appending a suffix so `clip.` probes `clip.mp4`, not `clip..mp4`.
+      const probeStem = ref.name.replace(/[.\s]+$/, '')
       const names = [ref.name]
-      if (!/\.[a-z0-9]{1,10}$/i.test(ref.name)) {
-        if (ext) names.push(`${ref.name}${ext}`)
-        names.push(`${ref.name}.txt`, `${ref.name}.md`, `${ref.name}.json`, `${ref.name}.csv`)
+      if (probeStem && !/\.[a-z0-9]{1,10}$/i.test(probeStem)) {
+        if (ext) names.push(`${probeStem}${ext}`)
+        names.push(`${probeStem}.txt`, `${probeStem}.md`, `${probeStem}.json`, `${probeStem}.csv`)
+      } else if (probeStem && probeStem !== ref.name) {
+        names.push(probeStem)
       }
       for (const candidateName of names) {
         for (const prefix of ['workspace/', 'workspace/outputs/', 'workspace/generated/']) {
