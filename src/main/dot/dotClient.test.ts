@@ -319,6 +319,170 @@ describe('Dot signed attachment normalization & polling', () => {
     ])?.map((m) => m.path)).toEqual([signed('new')])
   })
 
+  it.each([
+    ['picture.png', 'image/png', 'image'],
+    ['notes.md', 'text/markdown', 'file'],
+    ['report.pdf', 'application/pdf', 'file']
+  ])('retains late filename and MIME for the same structured file ID (%s)', (name, mimeType, kind) => {
+    const msg = normalizeRoomMessage({
+      id: 'm1', role: 'assistant', content: {
+        attachments: [{ file_id: 'file-example', type: 'file' }],
+        files: [{ file_id: 'file-example', name, mime_type: mimeType }]
+      }
+    }, 'r1')
+    expect(msg.attachments).toMatchObject([{ fileId: 'file-example', name, mimeType }])
+    expect(dotAttachmentsToMedia(msg.attachments)).toEqual([
+      { kind, path: 'dotfile://file-example', name, mimeType, imageId: 'file-example' }
+    ])
+  })
+
+  it('retains late metadata for a shared attachment ID even without a file ID', () => {
+    const url = 'https://files.oaiusercontent.com/fixture/image.png'
+    const msg = normalizeRoomMessage({ content: {
+      attachments: [{ attachment_id: 'att-1' }],
+      images: [{ attachment_id: 'att-1', name: 'image.png', mime_type: 'image/png', url }]
+    } }, 'r1')
+    expect(msg.attachments).toMatchObject([{ attachmentId: 'att-1', name: 'image.png', mimeType: 'image/png', downloadUrl: url }])
+  })
+
+  it('preserves the established name and MIME when a later duplicate conflicts', () => {
+    const msg = normalizeRoomMessage({ content: {
+      attachments: [
+        { file_id: 'file-1', name: 'report.pdf', mime_type: 'application/pdf' },
+        { file_id: 'file-2', mime_type: 'application/pdf' }
+      ],
+      files: [
+        { file_id: 'file-1', name: 'other.html', mime_type: 'text/html' },
+        { file_id: 'file-2', name: 'other.html', mime_type: 'text/html' }
+      ]
+    } }, 'r1')
+    expect(msg.attachments).toMatchObject([
+      { name: 'report.pdf', mimeType: 'application/pdf' },
+      { name: undefined, mimeType: 'application/pdf' }
+    ])
+    expect(dotAttachmentsToMedia(msg.attachments)?.map((part) => part.mimeType)).toEqual([
+      'application/pdf', 'application/pdf'
+    ])
+  })
+
+  it('does not copy additional MIME information using a filename-only match', () => {
+    const msg = normalizeRoomMessage({ content: {
+      attachments: [{ name: 'untitled' }],
+      files: [{ name: 'untitled', mime_type: 'image/png' }]
+    } }, 'r1')
+    expect(msg.attachments).toMatchObject([{ name: 'untitled', mimeType: 'application/octet-stream' }])
+  })
+
+  it.each([
+    ['application/octet-stream; charset=binary', 'report.pdf', 'application/pdf'],
+    ['  application/octet-stream  ', 'payload.bin', 'application/pdf'],
+    ['   ', 'notes.md', 'text/markdown'],
+    ['\t ', 'picture.png', 'image/png']
+  ])('enriches parameterized or blank generic MIME %j from a later duplicate', (genericMime, name, mimeType) => {
+    const msg = normalizeRoomMessage({
+      id: 'm1', role: 'assistant', content: {
+        attachments: [{ file_id: 'file-generic', type: 'file', mime_type: genericMime }],
+        files: [{ file_id: 'file-generic', name, mime_type: mimeType }]
+      }
+    }, 'r1')
+    expect(msg.attachments).toMatchObject([{ fileId: 'file-generic', name, mimeType }])
+    expect(dotAttachmentsToMedia(msg.attachments)?.[0]).toMatchObject({
+      path: 'dotfile://file-generic', name, mimeType, imageId: 'file-generic'
+    })
+  })
+
+  it.each([
+    ['doc.pdf', 'Application/PDF'],
+    ['doc.pdf', 'application/pdf; charset=utf-8'],
+    ['DOC.PDF', '  Application/PDF ; charset=binary']
+  ])('adopts compatible filename %s when established MIME is %j', (name, establishedMime) => {
+    const msg = normalizeRoomMessage({
+      id: 'm1', role: 'assistant', content: {
+        attachments: [{ file_id: 'file-pdf', type: 'file', mime_type: establishedMime }],
+        files: [{ file_id: 'file-pdf', name, mime_type: 'application/pdf' }]
+      }
+    }, 'r1')
+    expect(msg.attachments).toMatchObject([{ fileId: 'file-pdf', name, mimeType: establishedMime }])
+    expect(dotAttachmentsToMedia(msg.attachments)).toEqual([
+      { kind: 'file', path: 'dotfile://file-pdf', name, mimeType: 'application/pdf', imageId: 'file-pdf' }
+    ])
+  })
+
+  it.each([
+    ['evil.exe', 'application/pdf'],
+    ['evil.exe', 'Application/PDF; charset=binary'],
+    ['evil.html', 'application/pdf; charset=utf-8'],
+    ['evil.svg', 'Application/PDF'],
+    ['page.html', 'image/png'],
+    ['vector.svg', 'image/png']
+  ])('rejects mismatched filename %s against established MIME %j', (name, establishedMime) => {
+    const msg = normalizeRoomMessage({
+      id: 'm1', role: 'assistant', content: {
+        attachments: [{ file_id: 'file-guard', type: 'file', mime_type: establishedMime }],
+        files: [{ file_id: 'file-guard', name, mime_type: 'text/html' }]
+      }
+    }, 'r1')
+    expect(msg.attachments).toMatchObject([
+      { fileId: 'file-guard', name: undefined, mimeType: establishedMime }
+    ])
+    expect(dotAttachmentsToMedia(msg.attachments)?.[0]?.name).toBe('file-guard')
+  })
+
+  it('preserves first-wins name and MIME precedence across normalized duplicates', () => {
+    const msg = normalizeRoomMessage({ content: {
+      attachments: [
+        { file_id: 'file-1', name: 'first-doc', mime_type: 'Application/PDF; charset=utf-8' },
+        { file_id: 'file-2', name: 'first.bin', mime_type: 'application/octet-stream; charset=binary' },
+        { file_id: 'file-3', mime_type: 'Application/PDF' },
+        { file_id: 'file-4', name: 'first.pdf', mime_type: 'application/pdf' }
+      ],
+      files: [
+        { file_id: 'file-1', name: 'second.html', mime_type: 'text/html' },
+        { file_id: 'file-2', name: 'second.pdf', mime_type: 'application/pdf' },
+        { file_id: 'file-3', name: 'doc.pdf', mime_type: 'text/plain' },
+        { file_id: 'file-4', name: 'second.pdf', mime_type: 'application/pdf' }
+      ]
+    } }, 'r1')
+    expect(msg.attachments).toMatchObject([
+      { fileId: 'file-1', name: 'first-doc', mimeType: 'Application/PDF; charset=utf-8' },
+      { fileId: 'file-2', name: 'first.bin', mimeType: 'application/pdf' },
+      { fileId: 'file-3', name: 'doc.pdf', mimeType: 'Application/PDF' },
+      { fileId: 'file-4', name: 'first.pdf', mimeType: 'application/pdf' }
+    ])
+  })
+
+  it('enriches duplicate descriptors without mutating deeply frozen input', () => {
+    const raw = {
+      id: 'm1',
+      role: 'assistant',
+      content: {
+        attachments: Object.freeze([
+          Object.freeze({ file_id: 'file-frozen-1', type: 'file', mime_type: 'application/octet-stream; charset=binary' }),
+          Object.freeze({ file_id: 'file-frozen-2', type: 'file', mime_type: 'Application/PDF; charset=utf-8' })
+        ]),
+        files: Object.freeze([
+          Object.freeze({
+            file_id: 'file-frozen-1',
+            file: Object.freeze({ id: 'file-frozen-1', name: 'report.pdf', mime_type: 'application/pdf' })
+          }),
+          Object.freeze({
+            file_id: 'file-frozen-2',
+            file: Object.freeze({ id: 'file-frozen-2', name: 'doc.pdf', mime_type: 'text/plain' })
+          })
+        ])
+      }
+    }
+    Object.freeze(raw.content)
+    Object.freeze(raw)
+    const snapshot = JSON.stringify(raw)
+    const msg = normalizeRoomMessage(raw, 'r1')
+    expect(msg.attachments).toMatchObject([
+      { fileId: 'file-frozen-1', name: 'report.pdf', mimeType: 'application/pdf' },
+      { fileId: 'file-frozen-2', name: 'doc.pdf', mimeType: 'Application/PDF; charset=utf-8' }
+    ])
+    expect(JSON.stringify(raw)).toBe(snapshot)
+  })
+
   it('keeps message signatures stable across signed URL rotations but sensitive to real edits', () => {
     const build = (sig: string, text = 'Ready', extra = false) => normalizeRoomMessage({
       id: 'm1',
