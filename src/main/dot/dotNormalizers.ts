@@ -1,5 +1,6 @@
 import type { MuseMediaPartView, MuseToolCallView } from '@shared/ipc'
 import { isSameMediaPart, stripUrlSignatureParams } from '@shared/mediaIdentity'
+import { normalizeMimeType } from '@shared/mimeExtensions'
 import { asArray, asObj, str, trimStr } from '@shared/parse'
 import { guessMediaMimeFromName, inferMediaMime } from '../mediaMime'
 import type { DotStoredAccount } from './dotAuth'
@@ -206,9 +207,10 @@ export function normalizeRoomMessage(raw: Record<string, unknown>, fallbackRoomI
       const sameAttachment = attachmentId && existing.attachmentId === attachmentId &&
         (!fileId || !existing.fileId || existing.fileId === fileId)
       if (sameFile || sameAttachment) {
-        const hasSpecificMime = existing.mimeType && existing.mimeType.toLowerCase() !== 'application/octet-stream'
-        // A conflicting extension would override the established MIME in dotAttachmentsToMedia.
-        if (!existing.name && name && (!hasSpecificMime || inferDotFileMimeType(name, existing.mimeType) === existing.mimeType)) {
+        const existingMime = normalizeMimeType(existing.mimeType)
+        const hasSpecificMime = Boolean(existingMime && existingMime !== 'application/octet-stream')
+        // Require explicit extension agreement so a conflicting or unknown extension cannot attach to an established MIME.
+        if (!existing.name && name && (!hasSpecificMime || inferDotFileMimeType(name) === existingMime)) {
           existing.name = name
         }
         if (!hasSpecificMime) existing.mimeType = inferDotFileMimeType(existing.name, rawMime)
