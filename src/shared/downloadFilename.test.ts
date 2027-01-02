@@ -9,7 +9,8 @@ import {
 
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
 const FORMAT_OR_BIDI =
-  /[\u00ad\u061c\u180e\u200b\u200c\u200e\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\u{e0001}\u{e0020}-\u{e007f}]/u
+  /[\u00ad\u061c\u180e\u200b\u200e\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\u{e0001}\u{e0020}-\u{e007f}]/u
+const BIDI_CONTROL = /\p{Bidi_Control}/u
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 function segmentsOf(value: string): string[] {
@@ -123,6 +124,40 @@ describe('bidi / format-character & lone-surrogate stripping', () => {
 
   it('strips bidi characters before the reserved-name check so they cannot hide CON', () => {
     expect(sanitizeFilenameForSave('CO\u202EN', { mimeType: 'text/plain' })).toBe('_CON.txt')
+  })
+
+  it('strips every Unicode Bidi_Control code point', () => {
+    const bidiControls = [
+      '\u061c', '\u200e', '\u200f',
+      '\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
+      '\u2066', '\u2067', '\u2068', '\u2069'
+    ]
+    for (const cp of bidiControls) {
+      expect(cp).toMatch(BIDI_CONTROL)
+      const out = sanitizeFilenameForSave(`a${cp}b.mp4`, { mimeType: 'video/mp4' })
+      expect(out).toBe('ab.mp4')
+      expect(out).not.toMatch(BIDI_CONTROL)
+    }
+    const combined = sanitizeFilenameForSave(`x${bidiControls.join('y')}z`, { mimeType: 'text/plain' })
+    expect(combined).not.toMatch(BIDI_CONTROL)
+  })
+
+  it('preserves ZWNJ (Persian/Malayalam) and CGJ in output while still catching joiner-disguised device names', () => {
+    // Persian half-space ("می‌روم") and Malayalam chillu ("അവൻ" written ന + ് + ZWNJ).
+    expect(sanitizeFilenameForSave('می\u200cروم.mp4', { mimeType: 'video/mp4' })).toBe('می\u200cروم.mp4')
+    expect(sanitizeFilenameForSave('می\u200cروم', { mimeType: 'audio/mpeg' })).toBe('می\u200cروم.mp3')
+    expect(sanitizeFilenameForSave('അവന്\u200c.mp4', { mimeType: 'video/mp4' })).toBe('അവന്\u200c.mp4')
+    expect(sanitizeFilenameForSave('a\u034fb.mp4')).toBe('a\u034fb.mp4')
+    expect(isWindowsReservedFilename('می\u200cروم')).toBe(false)
+    expect(isWindowsReservedFilename('അവന്\u200c')).toBe(false)
+
+    // Joiners are normalized away for the reserved-name comparison only, never removed from output.
+    expect(isWindowsReservedFilename('CO\u200cN')).toBe(true)
+    expect(isWindowsReservedFilename('CO\u200dN')).toBe(true)
+    expect(isWindowsReservedFilename('CO\u202eN')).toBe(true)
+    expect(sanitizeFilenameForSave('CO\u200cN.mp4', { mimeType: 'video/mp4' })).toBe('_CO\u200cN.mp4')
+    expect(sanitizeFilenameForSave('CO\u200dN', { mimeType: 'text/plain' })).toBe('_CO\u200dN.txt')
+    expect(sanitizeFilenameForSave('NUL\u200c .pdf')).toBe('_NUL\u200c .pdf')
   })
 
   it('removes lone surrogates while keeping valid pairs and ZWJ emoji', () => {

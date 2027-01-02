@@ -171,7 +171,7 @@ export interface MuseWorkspaceFile {
 }
 
 function previewLimit(path: string): number {
-  return /\.(mp4|m4v|webm|mov|mkv|avi|mp3|wav|m4a|ogg|flac)(?:[?#].*)?$/i.test(path)
+  return /\.(mp4|m4v|webm|mov|mkv|avi|mp3|wav|m4a|aac|ogg|opus|flac)(?:[?#].*)?$/i.test(path)
     ? VIDEO_PREVIEW_MAX
     : PREVIEW_MAX
 }

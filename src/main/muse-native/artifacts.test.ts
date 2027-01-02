@@ -135,6 +135,15 @@ describe('Muse artifact filename hardening (#391 review)', () => {
     expect(surrogate).not.toMatch(LONE_SURROGATE)
   })
 
+  it('preserves ZWNJ in Persian/Malayalam titles, blocks joiner-disguised device names, and strips all Bidi_Control', () => {
+    expect(sanitizeDownloadFilename('می\u200cروم', undefined, 'video/mp4')).toBe('می\u200cروم.mp4')
+    expect(sanitizeDownloadFilename('അവന്\u200c.mp4')).toBe('അവന്\u200c.mp4')
+    expect(sanitizeDownloadFilename('CO\u200cN', undefined, 'text/plain')).toBe('_CO\u200cN.txt')
+    expect(sanitizeDownloadFilename('CO\u200dN', undefined, 'text/plain')).toBe('_CO\u200dN.txt')
+    const allBidi = '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069'
+    expect(sanitizeDownloadFilename(`a${allBidi}b`, undefined, 'text/plain')).not.toMatch(/\p{Bidi_Control}/u)
+  })
+
   it.each(['__proto__', 'constructor', 'toString', 'hasOwnProperty'])(
     'ignores Object.prototype key %s as a MIME type',
     (mime) => {

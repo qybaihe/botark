@@ -4,11 +4,12 @@
  *
  * Guarantees:
  * - No path separators, traversal segments, NTFS-illegal characters, C0/C1 controls,
- *   lone UTF-16 surrogates, or invisible bidi/format characters (Cf) that could spoof
- *   the visible extension (e.g. RLO in `video\u202Emoc.mp4`). ZWJ (\u200D) is kept so
- *   emoji grapheme clusters stay intact.
- * - Windows device names (`CON`, `NUL`, `COM1`…) are prefixed even when padded with
- *   trailing spaces/dots before the extension (`CON .mp4`).
+ *   lone UTF-16 surrogates, Bidi_Control characters, or invisible format characters (Cf) that
+ *   could spoof the visible extension (e.g. RLO in `video\u202Emoc.mp4`). ZWJ (\u200D), ZWNJ
+ *   (\u200C), and CGJ (\u034F) are kept so emoji sequences and Persian/Malayalam words stay intact.
+ * - Windows device names (`CON`, `NUL`, `COM1`…) are prefixed even when padded with trailing
+ *   spaces/dots (`CON .mp4`) or disguised with invisible joiners (`CO\u200CN`); joiners are
+ *   normalized away for the reserved-name comparison only, never removed from the output.
  * - UTF-8 byte-bounded (and optionally code-point-bounded) truncation on grapheme
  *   cluster boundaries, preserving the extension and never leaving a trailing dot or
  *   space before it.
@@ -23,11 +24,16 @@ export const MAX_DOWNLOAD_FILENAME_CODE_POINTS = 120
 const MAX_EXT_WITH_DOT_CHARS = 11
 
 const UNSAFE_FILENAME_CHARS_RE = /[\x00-\x1f\x7f-\x9f<>:"/\\|?*]+/g
-// Bidi overrides/isolates/marks and other invisible format characters (Cf) plus line/paragraph
-// separators. ZWJ (\u200D) is deliberately excluded so emoji sequences survive.
+// All Bidi_Control characters (U+061C, U+200E/F, U+202A–U+202E, U+2066–U+2069) plus other invisible
+// format characters (ZWSP, word joiner, soft hyphen, BOM, deprecated format controls, interlinear
+// annotations, and smuggled TAG characters) and line/paragraph separators.
+// ZWJ (U+200D), ZWNJ (U+200C, used in Persian/Arabic half-spaces and Malayalam chillu forms), and
+// CGJ (U+034F) have Bidi_Class=BN or are combining marks — none can reorder or spoof an extension —
+// so they are preserved in output and only normalized away during reserved-name comparison.
 const FORMAT_AND_BIDI_CHARS_RE =
-  /[\u00ad\u034f\u061c\u180e\u200b\u200c\u200e\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\u{e0001}\u{e0020}-\u{e007f}]/gu
+  /[\u00ad\u061c\u180e\u200b\u200e\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\u{e0001}\u{e0020}-\u{e007f}]/gu
 const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
+const RESERVED_COMPARISON_JOINERS_RE = /[\u200c\u200d]/g
 // Windows also reserves superscript-digit variants such as COM¹ and LPT³.
 const WINDOWS_RESERVED_STEM_RE = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])$/i
 const LEADING_DOTS_AND_SPACES_RE = /^[.\s]+/
@@ -68,12 +74,18 @@ export function truncateUtf8Bytes(
 }
 
 /**
- * Windows treats the stem before the first dot as the device name after trimming
- * trailing spaces and dots, so `CON`, `CON.txt`, and `CON .mp4` are all reserved.
+ * Windows treats the stem before the first dot as the device name after trimming trailing
+ * spaces and dots, so `CON`, `CON.txt`, and `CON .mp4` are all reserved. Invisible format
+ * characters and joiners (ZWNJ/ZWJ) are ignored for this comparison only — never stripped
+ * from the returned filename — so `CO\u200CN` is still prefixed while `می\u200Cروم` is untouched.
  */
 export function isWindowsReservedFilename(name: string): boolean {
   const dot = name.indexOf('.')
-  const stem = (dot >= 0 ? name.slice(0, dot) : name).replace(TRAILING_DOTS_AND_SPACES_RE, '')
+  const stem = (dot >= 0 ? name.slice(0, dot) : name)
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(FORMAT_AND_BIDI_CHARS_RE, '')
+    .replace(RESERVED_COMPARISON_JOINERS_RE, '')
+    .replace(TRAILING_DOTS_AND_SPACES_RE, '')
   return WINDOWS_RESERVED_STEM_RE.test(stem)
 }
 

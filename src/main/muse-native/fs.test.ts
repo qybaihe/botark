@@ -82,4 +82,21 @@ describe('guessMime', () => {
     const file = await downloadFsRawFile(gateway, 'workspace/outputs/budget.xlsx')
     expect(file.mimeType).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
   })
+
+  it.each(['workspace/voice.opus', 'workspace/voice.aac'])(
+    'uses the 32 MiB media preview limit for %s',
+    async (path) => {
+      const requestBinary = vi.fn<MuseNativeGateway['requestBinary']>().mockResolvedValue({
+        status: 206,
+        contentRange: 'bytes 0-3/4',
+        body: new Uint8Array(4),
+        truncated: false
+      })
+      const gateway = { requestBinary } as unknown as MuseNativeGateway
+      await fetchFsRawPreview(gateway, path)
+      expect(requestBinary).toHaveBeenCalledWith(
+        'fs.raw', { path, _range: { start: 0, end: 32 * MiB - 1 } }, 120_000, 32 * MiB
+      )
+    }
+  )
 })

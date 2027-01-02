@@ -30,7 +30,7 @@ function looksLikeAudio(part: ChatMediaPart): boolean {
   const mime = (part.mimeType || '').toLowerCase()
   if (mime.startsWith('audio/')) return true
   if (/^data:audio\//i.test(part.path || '')) return true
-  return /\.(mp3|m4a|aac|wav|ogg|oga|flac)(?:[?#].*)?$/i.test(part.path || part.name || '')
+  return /\.(mp3|m4a|aac|wav|ogg|oga|opus|flac)(?:[?#].*)?$/i.test(part.path || part.name || '')
 }
 
 function looksLikeVideo(part: ChatMediaPart): boolean {

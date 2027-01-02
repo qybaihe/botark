@@ -480,4 +480,29 @@ describe('MediaPreview download guards, filename sanitization & data URL handlin
 
     expect(anchors.map((a) => a.download)).toEqual(['chart.png', 'voice.mp3'])
   })
+
+  it('renders .opus and .aac attachments without an explicit MIME type as audio players', async () => {
+    bridge.muse = {
+      previewWorkspaceFile: vi.fn(async (_acc: string, path: string) => ({
+        path,
+        mimeType: path.endsWith('.opus') ? 'audio/opus' : 'audio/aac',
+        dataBase64: Buffer.from('audio-bytes').toString('base64'),
+        byteLength: 11
+      }))
+    }
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:audio-preview')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+    await act(async () => {
+      root.render(createElement(MediaPreview, {
+        accountId: 'acc_muse',
+        parts: [
+          { kind: 'file', path: 'workspace/audio/voice.opus', name: 'voice.opus' },
+          { kind: 'file', path: 'workspace/audio/clip.aac', name: 'clip.aac' }
+        ]
+      }))
+    })
+
+    expect(allNodes(container).filter((n) => n.nodeName === 'AUDIO')).toHaveLength(2)
+  })
 })
